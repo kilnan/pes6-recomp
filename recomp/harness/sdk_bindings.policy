@@ -1,0 +1,38 @@
+# Which Sony SDK functions the headless harness replaces with PS2Recomp runtime handlers.
+# name  hle|off        ("*" = default). Addresses come from the local symbol data at generation time.
+*  off
+# game/libs print through printf: let the host show it
+printf hle
+# SIF command/RPC layer: there is no real IOP kernel to answer the low-level handshake
+sceSifGetSreg hle
+sceSifSetSreg hle
+sceSifExitCmd hle
+_sceSifSendCmd hle
+sceSifSendCmd hle
+sceSifWriteBackDCache hle
+sceSifInitRpc hle
+sceSifExitRpc hle
+_sceRpcGetPacket hle
+_sceRpcFreePacket hle
+sceSifBindRpc hle
+sceSifCallRpc hle
+sceSifCheckStatRpc hle
+sceSifSetRpcQueue hle
+sceSifRegisterRpc hle
+sceSifGetNextRequest hle
+sceSifExecRequest hle
+sceSifDmaStat hle
+sceSifSetDma hle
+isceSifSetDma hle
+sceFsReset hle
+sceSifInitIopHeap hle
+sceSifLoadIopHeap hle
+_sceSifLoadModule hle
+_sceSifLoadElfPart hle
+sceSifGetIopAddr hle
+sceSifSetIopAddr hle
+sceSifRebootIop hle
+# libkernl pieces that poke the real kernel
+InitAlarm hle
+Copy hle
+GetEntryAddress hle

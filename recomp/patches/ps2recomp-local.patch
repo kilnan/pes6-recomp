@@ -1,0 +1,145 @@
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index 4b9242c..c5115af 100644
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -384,6 +384,8 @@ public:
+     uint32_t guestHeapEnd() const;
+     uint32_t guestHeapLimit() const;
+     uint32_t reserveAsyncCallbackStack(uint32_t size, uint32_t alignment = 16u);
++    // pes6-recomp patch: keep interrupt/callback stacks below a guest stack that sits at the top of RAM.
++    void limitAsyncCallbackStackTop(uint32_t top);
+ 
+     void drainCompletedDmacHandlers(uint8_t *rdram);
+ 
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
+index 9614016..4484f20 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
+@@ -530,6 +530,13 @@ namespace ps2_syscalls
+             initialStack = stack;
+         }
+ 
++        // pes6-recomp patch: do not hand out callback stacks inside the main thread stack.
++        if (runtime && stackSize != 0u)
++        {
++            const uint32_t stackBase = (stack == 0xFFFFFFFFu) ? sp : stack;
++            runtime->limitAsyncCallbackStackTop(stackBase);
++        }
++
+         scheduler.setupCurrentThread(initialStack, stackSize, getRegU32(ctx, 28));
+         setReturnU32(ctx, sp);
+     }
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 45cb9d2..0fb6c74 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -728,6 +728,12 @@ bool PS2Runtime::initialize(const char *title)
+             std::cerr << "Failed to bind runtime core subsystems" << std::endl;
+             return false;
+         }
++        // pes6-recomp patch: PS2X_HEADLESS=1 runs without a window or an audio device.
++        if (std::getenv("PS2X_HEADLESS") != nullptr)
++        {
++            (void)title;
++            return true;
++        }
+ #if defined(PLATFORM_VITA)
+         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
+ #else
+@@ -1975,6 +1981,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
+     return m_guestHeapConfigured ? m_guestHeapLimit : m_guestHeapSuggestedBase;
+ }
+ 
++// pes6-recomp patch: SetupThread calls this with the base of the main thread stack. Without it the first
++// interrupt/callback stack is carved from the very top of RAM, i.e. out of the main stack of any program that
++// (like most SCE crt0s) puts its stack there, and handler frames overwrite the main thread's frames.
++void PS2Runtime::limitAsyncCallbackStackTop(uint32_t top)
++{
++    std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
++    top &= ~0xFu;
++    if (top > m_asyncCallbackStackFloor && top < m_asyncCallbackStackTop)
++    {
++        m_asyncCallbackStackTop = top;
++    }
++    if (std::getenv("PS2X_HEADLESS") != nullptr)
++    {
++        std::cerr << "[runtime] callback stack range: floor=0x" << std::hex << m_asyncCallbackStackFloor
++                  << " top=0x" << m_asyncCallbackStackTop << " (requested 0x" << top << ")" << std::dec << std::endl;
++    }
++}
++
+ uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
+ {
+     if (size == 0u)
+@@ -2357,6 +2381,71 @@ void PS2Runtime::run()
+ 
+     RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
+ 
++    // pes6-recomp patch: headless run. No window, no frame upload; optional wall-clock limit
++    // (PS2X_HEADLESS_SECONDS). The game thread is the only thing that runs.
++    if (std::getenv("PS2X_HEADLESS") != nullptr)
++    {
++        std::atomic<bool> headlessFinished{false};
++        std::thread headlessThread([&]()
++                                   {
++            ThreadNaming::SetCurrentThreadName("GameThread");
++            try
++            {
++                m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
++                m_eeScheduler->run();
++            }
++            catch (const std::exception &e)
++            {
++                std::cerr << "Error during program execution: " << e.what() << std::endl;
++            }
++            catch (...)
++            {
++                std::cerr << "Error during program execution: unknown exception" << std::endl;
++            }
++            headlessFinished.store(true, std::memory_order_release); });
++
++        double limitSeconds = 0.0;
++        if (const char *limit = std::getenv("PS2X_HEADLESS_SECONDS"))
++        {
++            limitSeconds = std::atof(limit);
++        }
++        const auto started = std::chrono::steady_clock::now();
++        const char *reason = "game thread returned";
++        while (!headlessFinished.load(std::memory_order_acquire))
++        {
++            if (isStopRequested())
++            {
++                reason = "stop requested";
++                break;
++            }
++            if (limitSeconds > 0.0 &&
++                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() > limitSeconds)
++            {
++                reason = "time limit";
++                break;
++            }
++            std::this_thread::sleep_for(std::chrono::milliseconds(5));
++        }
++        std::cerr << "[headless] leaving run loop: " << reason
++                  << " pc=0x" << std::hex << m_debugPc.load(std::memory_order_relaxed)
++                  << " ra=0x" << m_debugRa.load(std::memory_order_relaxed)
++                  << " sp=0x" << m_debugSp.load(std::memory_order_relaxed) << std::dec << std::endl;
++        requestStop();
++        for (int i = 0; i < 400 && !headlessFinished.load(std::memory_order_acquire); ++i)
++        {
++            std::this_thread::sleep_for(std::chrono::milliseconds(5));
++        }
++        if (headlessFinished.load(std::memory_order_acquire) && headlessThread.joinable())
++        {
++            headlessThread.join();
++        }
++        else
++        {
++            headlessThread.detach(); // caller is expected to _Exit
++        }
++        return;
++    }
++
+     // A blank image to use as a framebuffer
+     Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
+     Texture2D frameTex = LoadTextureFromImage(blank);

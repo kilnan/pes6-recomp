@@ -1,0 +1,47 @@
+#!/bin/sh
+# Regenerate everything under work/ from the user's own disc image. Nothing here is committed.
+# usage: recomp/setup.sh            (expects disc/<image>.iso and network access for the two git clones)
+# Threads: every build step uses at most 3 jobs.
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+ISO="$(ls disc/*.iso | head -1)"
+PS2RECOMP_REV=e5636981a1c9de368f6b71e819c3dc188dfedbf4   # ran-j/PS2Recomp (GPL-3.0), the revision the patch applies to
+PES6DECOMP_REV=f53cdc2ceecab0cc5187fbcda779cd24dc070420  # Subarasheese/pes6decomp: function inventories, input data only
+
+echo "== 1. extract the small disc files (the big archives are read in place from the ISO)"
+mkdir -p elf work/disc work/boot work/runs
+( cd work/disc && bsdtar -xf "$ROOT/$ISO" SYSTEM.CNF ROMLIST.DIR OVER.AFS IOP SLES_542.03 )
+cp work/disc/SLES_542.03 elf/SLES_542.03
+dd if=elf/SLES_542.03 of=work/main_seg.bin bs=2048 skip=1 2>/dev/null
+python3 -c "import os;os.truncate('work/main_seg.bin',0x2e9780)"
+python3 tools/extract_overlays.py work/disc/OVER.AFS work/overlays
+python3 recomp/tools/mk_boot_elf.py elf/SLES_542.03 work/boot/SLES_542.03
+
+echo "== 2. third-party checkouts (read them before building; neither is redistributed here)"
+mkdir -p ext
+[ -d ext/PS2Recomp ] || { git clone -q https://github.com/ran-j/PS2Recomp.git ext/PS2Recomp && git -C ext/PS2Recomp checkout -q $PS2RECOMP_REV && git -C ext/PS2Recomp apply "$ROOT/recomp/patches/ps2recomp-local.patch"; }
+[ -d ext/pes6decomp ] || { git clone -q https://github.com/Subarasheese/pes6decomp.git ext/pes6decomp && git -C ext/pes6decomp checkout -q $PES6DECOMP_REV; }
+
+echo "== 3. build the stock recompiler and the (patched) runtime library"
+cmake -S ext/PS2Recomp -B work/ps2recomp-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_BUILD_RUNTIME=OFF \
+      -DPS2X_BUILD_ANALYZER=OFF -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF > work/ps2recomp-build.log
+nice -n 10 ninja -C work/ps2recomp-build -j3 >> work/ps2recomp-build.log
+cmake -S ext/PS2Recomp -B work/ps2runtime-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_BUILD_RECOMP=OFF \
+      -DPS2X_BUILD_ANALYZER=OFF -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF -DPS2X_ENABLE_DEBUG_UI=OFF \
+      -DPS2X_ENABLE_FFMPEG=OFF -DPS2X_ENABLE_SCCACHE=OFF -DPS2X_ENABLE_AGRESSIVE_LOGS=OFF > work/ps2runtime-build.log
+nice -n 10 ninja -C work/ps2runtime-build -j3 ps2_runtime >> work/ps2runtime-build.log
+
+echo "== 4. function maps for the 27 code images, then recompile every image (C++ under work/gen/<image>/raw)"
+python3 tools/funcmaps.py elf/SLES_542.03 work/overlays work/funcmaps --inventory ext/pes6decomp > work/funcmaps/table.md
+python3 recomp/tools/recompile_images.py .
+
+echo "== 5. harness: SDK bindings, subset sources, build"
+python3 recomp/tools/gen_sdk_bindings.py .
+recomp/regen_subset.sh
+cmake -S recomp -B work/harness-build -G Ninja -DCMAKE_BUILD_TYPE=None "-DPES6_IMAGES=main;bootset;mc_conv" > work/harness-build.log
+nice -n 10 ninja -C work/harness-build -j3 >> work/harness-build.log
+
+echo "== done. Try:"
+echo "   work/harness-build/pes6_headless --selftest work/boot/SLES_542.03 work/overlays"
+echo "   recomp/run_headless.sh work/runs/boot.log 10"

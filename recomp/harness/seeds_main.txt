@@ -1,0 +1,9 @@
+# Extra roots for the harness subset of the resident image (besides the entry point's direct-call closure).
+# One hex address or lo-hi range per line.
+# GCC-built libraries are reached mostly through callbacks and function tables: take them whole.
+100000-120000   # Sony SDK libraries
+150000-180000   # CRI middleware (ADX, file system, streaming)
+1c0000-1d0000   # C runtime
+# found at run time (missing-target reports), appended by recomp/iterate.sh:
+14aa30   # VBLANK-start INTC handler registered at boot (AddIntcHandler(2, ...)); the runtime skipped it silently
+1800e0   # first vblank callback in the game's callback table (0x50D440)

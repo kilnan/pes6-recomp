@@ -1,0 +1,32 @@
+# SDK functions identified by us in SLES_542.03 (not named in the local symbol data).
+# name            address     evidence (static analysis of the resident ELF)
+sceCdInit         0x00114090  # binds SIF RPC 0x80000592, retries with delay loop
+sceCdSearchFile   0x00113868  # binds SIF RPC 0x80000597
+sceCdDiskReady    0x00114378  # binds SIF RPC 0x8000059A
+sceCdNcmdDiskReady 0x00113ce0 # N-command client (0x373C50), command 14
+sceCdRead         0x001147b0  # N-command 1
+sceCdSeek         0x00114990  # N-command 5
+sceCdGetDiskType  0x00114a60  # S-command client (0x374600), command 3
+sceCdGetError     0x00114b20  # S-command 4
+sceCdBreak        0x00114bb8  # S-command 0x16
+sceCdReadClock    0x00114e20  # S-command 1
+sceCdSync         0x00113d78  # waits on N-command busy flag + sceSifCheckStatRpc(ncmd client)
+sceCdSyncS        0x00113e18  # same on the S-command client
+sceCdCallback     0x00113718  # stores callback pointer + gp, returns previous
+sceCdInitEeCB     0x00113438  # creates the callback thread (entry 0x113368)
+sceCdStInit       0x00114ee0  # sceCdStream (0x115258) sub-command 5
+sceCdStStart      0x00114f10  # sub-command 1
+sceCdStRead       0x00114fe0  # sub-command 2 (loop with retries)
+sceCdStStop       0x00114fa8  # sub-command 3
+sceCdStSeek       0x00114f78  # sub-command 4
+sceCdStStat       0x00115210  # sub-command 6
+sceCdStPause      0x00115168  # sub-command 7
+sceCdStResume     0x001151b8  # sub-command 8
+sceCdStSeekF      0x00114f48  # sub-command 9
+sceCdStream       0x00115258  # N-command 9
+sceCdMmode        0x00114d28  # S-command 0x22
+sceSifSyncIop     0x0010ea40  # polled in a loop right after sceSifRebootIop by the game's IOP boot (0x120A00)
+sceSifAllocIopHeap  0x0010d698  # IOP heap RPC client (0x3EF500, sid 0x80000003), command 1
+sceSifFreeIopHeap   0x0010d788  # command 2
+sceSifAllocSysMemory 0x0010d708 # command 4
+sceSifFreeSysMemory 0x0010d910  # command 5

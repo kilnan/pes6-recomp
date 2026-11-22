@@ -1,0 +1,20 @@
+# Nothing derived from the game or from third-party checkouts is ever committed.
+disc/
+elf/
+work/
+ext/
+# generated code / build products, wherever they end up
+*.o
+*.a
+*.elf
+*.ELF
+*.iso
+*.ISO
+*.ovl
+*.AFS
+*.IRX
+*.PSS
+build/
+gen/
+.DS_Store
+__pycache__/

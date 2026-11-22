@@ -1,0 +1,10 @@
+#!/bin/sh
+# Build (incrementally) and run the headless harness with a hard wall-clock guard. usage: run_headless.sh <log> [seconds]
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LOG="$1"; SECS="${2:-20}"
+(cd "$ROOT/work/harness-build" && nice -n 10 ninja -j3 > build.log 2>&1) || { tail -30 "$ROOT/work/harness-build/build.log"; exit 1; }
+set +e
+perl -e 'alarm shift; exec @ARGV' $((SECS + 30)) "$ROOT/work/harness-build/pes6_headless" "$ROOT/work/boot/SLES_542.03" \
+    "$ROOT/disc/Pro Evolution Soccer 6 (Europe).iso" "$SECS" "$ROOT/work/disc" 2>&1 | head -c 20000000 > "$LOG"
+echo "rc=$? lines=$(wc -l < "$LOG")"
