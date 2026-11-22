@@ -39,10 +39,15 @@ echo "== 4. function maps for the 27 code images, then recompile every image (C+
 python3 tools/funcmaps.py elf/SLES_542.03 work/overlays work/funcmaps --inventory ext/pes6decomp > work/funcmaps/table.md
 python3 recomp/tools/recompile_images.py .
 
-echo "== 5. harness: SDK bindings, subset sources, build"
+echo "== 5. harness: SDK bindings, sources for all 22 offline images, build (about 9 minutes at 3 jobs)"
+echo "   (PES6_SUBSET=1 builds only the boot subset + two overlays in about 1 minute; it stops earlier in the boot)"
 python3 recomp/tools/gen_sdk_bindings.py .
-recomp/regen_subset.sh
-cmake -S recomp -B work/harness-build -G Ninja -DCMAKE_BUILD_TYPE=None "-DPES6_IMAGES=main;bootset;mc_conv" > work/harness-build.log
+if [ -n "$PES6_SUBSET" ]; then
+  recomp/regen_subset.sh
+  cmake -S recomp -B work/harness-build -G Ninja -DCMAKE_BUILD_TYPE=None "-DPES6_IMAGES=main;bootset;mc_conv" > work/harness-build.log
+else
+  recomp/regen_full.sh
+fi
 nice -n 10 ninja -C work/harness-build -j3 >> work/harness-build.log
 
 echo "== done. Try:"
