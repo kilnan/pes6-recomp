@@ -111,6 +111,12 @@ LEAGUE, CUP, TRAINING, EDIT, OPTIONS, INTERNATIONAL CHALLENGE, RANDOM SELECTION 
 `frame_003600.png` Player Settings; `frame_004000.png` Select Team. Overlays loaded on the way: bootset,
 defaultdataset, memorycard, ime (not linked, warning only), title, leagueWork, select, select1.
 
+**Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
+(the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
+goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
+decoding, or keep the skip; (4) speed (still a debug-heavy build); (5) small GS issue: thin seams between the two
+triangles of full-screen quads (KONAMI logo).
+
 Earlier analysis, kept for the record: `PS2X_GS_TEXDUMP=<dir>` (new) dumps every indexed
 texture through its CLUT plus prims/transfer logs. The glyph cache (PSMT4 128×128 at TBP 0x2040, re-uploaded whole
 every frame from EE RAM) is intact but every glyph sits 16 texels (8 bytes) right of where the game's UVs expect
