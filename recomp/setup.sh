@@ -11,8 +11,10 @@ PES6DECOMP_REV=f53cdc2ceecab0cc5187fbcda779cd24dc070420  # Subarasheese/pes6deco
 
 echo "== 1. extract the small disc files (the big archives are read in place from the ISO)"
 mkdir -p elf work/disc work/boot work/runs work/funcmaps work/dis
-( cd work/disc && bsdtar -xf "$ROOT/$ISO" SYSTEM.CNF ROMLIST.DIR OVER.AFS IOP SLES_542.03 )
-cp work/disc/SLES_542.03 elf/SLES_542.03
+# (extracted files are read-only; skip what is already there so the script can be re-run)
+[ -f work/disc/OVER.AFS ] || ( cd work/disc && bsdtar -xf "$ROOT/$ISO" SYSTEM.CNF ROMLIST.DIR OVER.AFS IOP SLES_542.03 )
+[ -f elf/SLES_542.03 ] || cp work/disc/SLES_542.03 elf/SLES_542.03
+chmod u+w elf/SLES_542.03
 dd if=elf/SLES_542.03 of=work/main_seg.bin bs=2048 skip=1 2>/dev/null
 python3 -c "import os;os.truncate('work/main_seg.bin',0x2e9780)"
 python3 tools/extract_overlays.py work/disc/OVER.AFS work/overlays

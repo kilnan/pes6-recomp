@@ -157,9 +157,18 @@ namespace pes6
             for (int r = 0; r < 8; ++r) saved[r] = GPR_U32(ctx, 16 + r);
             saved[8] = GPR_U32(ctx, 30);
             const uint32_t spIn = GPR_U32(ctx, 29), raIn = GPR_U32(ctx, 31);
+            const uint32_t a0In = GPR_U32(ctx, 4);
             p.orig(rdram, ctx, runtime);
             if (ctx->pc == raIn && GPR_U32(ctx, 29) == spIn)
             {
+                static uint32_t lastRet = 0xDEADBEEFu, lastA0 = 0xDEADBEEFu;
+                static int retShown = 0;
+                if ((GPR_U32(ctx, 2) != lastRet || a0In != lastA0) && retShown < 40)
+                {
+                    ++retShown;
+                    lastRet = GPR_U32(ctx, 2); lastA0 = a0In;
+                    std::cerr << "[pes6:ret] 0x" << std::hex << p.addr << "(a0=0x" << a0In << ") -> v0=0x" << lastRet << " (call #" << std::dec << p.calls << ")" << std::endl;
+                }
                 static int violations = 0;
                 for (int r = 0; r < 9 && violations < 6; ++r)
                 {
