@@ -539,6 +539,36 @@ index cf4fdc6..b6d482a 100644
              if (server.serverData != 0u)
              {
                  m_memory.write32(server.serverData + 0x20u, server.sid);
+diff --git a/ps2xRecomp/src/lib/instruction_translator.cpp b/ps2xRecomp/src/lib/instruction_translator.cpp
+index 7684097..ebb1b3e 100644
+--- a/ps2xRecomp/src/lib/instruction_translator.cpp
++++ b/ps2xRecomp/src/lib/instruction_translator.cpp
+@@ -195,10 +195,11 @@ namespace ps2recomp
+             return genWrite(16, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate), fmt::format("(uint16_t)GPR_U32(ctx, {})", inst.rt)) + ";";
+         case OPCODE_SW:
+             return genWrite(32, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate), fmt::format("GPR_U32(ctx, {})", inst.rt)) + ";";
++        // pes6-recomp patch: LQ/SQ/LQC2/SQC2 ignore the low 4 bits of the effective address on the R5900.
+         case OPCODE_LQ:
+-            return fmt::format("SET_GPR_VEC(ctx, {}, {});", inst.rt, genRead(128, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate)));
++            return fmt::format("SET_GPR_VEC(ctx, {}, {});", inst.rt, genRead(128, fmt::format("(ADD32(GPR_U32(ctx, {}), {}) & ~0xFu)", inst.rs, inst.simmediate)));
+         case OPCODE_SQ:
+-            return genWrite(128, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate), fmt::format("GPR_VEC(ctx, {})", inst.rt)) + ";";
++            return genWrite(128, fmt::format("(ADD32(GPR_U32(ctx, {}), {}) & ~0xFu)", inst.rs, inst.simmediate), fmt::format("GPR_VEC(ctx, {})", inst.rt)) + ";";
+         case OPCODE_LD:
+             return fmt::format("SET_GPR_U64(ctx, {}, {});", inst.rt, genRead(64, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate)));
+         case OPCODE_SD:
+@@ -211,9 +212,9 @@ namespace ps2recomp
+                 inst.rt,
+                 genWrite(32, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate), "bits"));
+         case OPCODE_LDC2:
+-            return fmt::format("ctx->vu0_vf[{}] = _mm_castsi128_ps({});", inst.rt, genRead(128, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate)));
++            return fmt::format("ctx->vu0_vf[{}] = _mm_castsi128_ps({});", inst.rt, genRead(128, fmt::format("(ADD32(GPR_U32(ctx, {}), {}) & ~0xFu)", inst.rs, inst.simmediate)));
+         case OPCODE_SDC2:
+-            return genWrite(128, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate), fmt::format("_mm_castps_si128(ctx->vu0_vf[{}])", inst.rt)) + ";";
++            return genWrite(128, fmt::format("(ADD32(GPR_U32(ctx, {}), {}) & ~0xFu)", inst.rs, inst.simmediate), fmt::format("_mm_castps_si128(ctx->vu0_vf[{}])", inst.rt)) + ";";
+         case OPCODE_DADDI:
+             return fmt::format(
+                 "{{ int64_t src = (int64_t)GPR_S64(ctx, {}); "
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
 index 4b9242c..c5115af 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
@@ -573,7 +603,7 @@ index f247ff9..b67919f 100644
      uint32_t m_pendingEeTimerInterrupts = 0;
      uint64_t m_eeCycle = 0;
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
-index ea86a9c..072d07e 100644
+index ea86a9c..b52e52d 100644
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
 +++ b/ps2xRuntime/include/runtime/ps2_memory.h
 @@ -306,6 +306,7 @@ public:
@@ -584,6 +614,14 @@ index ea86a9c..072d07e 100644
  
      // EE timers advance from the scheduler's emulated EE-cycle clock. The
      // returned mask uses bits 0..3 for newly raised TIM0..TIM3 interrupts.
+@@ -409,6 +410,7 @@ public:
+     bool m_path3Masked = false;
+     uint32_t m_vif1PendingPath2ImageQwc = 0u;
+     bool m_vif1PendingPath2DirectHl = false;
++    uint32_t m_vif1DirectRemainingQw = 0u; // pes6-recomp patch: qwords of a DIRECT cut off at the end of a buffer
+     std::vector<std::vector<uint8_t>> m_path3MaskedFifo;
+ 
+     struct PendingTransfer
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 index c5e31c4..0bc0fb7 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
@@ -778,11 +816,127 @@ index 5110ee2..0de421d 100644
              ee.transferIfRequested(interruptSafe);
          }
  
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+index f0ad507..5ea02a3 100644
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -12,6 +12,9 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <fstream>
++#include <set>
++#include <string>
++#include <vector>
+ #include <iostream>
+ #include <stdexcept>
+ 
+@@ -712,6 +715,51 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
+ {
+     const GSDrawState &state = batch.state;
+     const auto &ctx = state.context;
++    // pes6-recomp patch: PS2X_GS_TEXDUMP=<dir> writes each distinct indexed texture (TBP/PSM/CBP/CSA) once as raw
++    // RGBA (decoded through the current CLUT) plus a line per textured sprite to <dir>/prims.txt (first 4000).
++    static const char *texDumpDir = std::getenv("PS2X_GS_TEXDUMP");
++    if (texDumpDir != nullptr && state.prim.tme)
++    {
++        static std::set<std::string> seen;
++        static int primLines = 0;
++        const auto &tex = ctx.tex0;
++        char key[256];
++        std::snprintf(key, sizeof(key), "tex_tbp%05x_psm%02x_tbw%u_%ux%u_cbp%05x_cpsm%02x_csm%u_csa%u", tex.tbp0, tex.psm, tex.tbw,
++                      state.textureWidth, state.textureHeight, tex.cbp, tex.cpsm, tex.csm, tex.csa);
++        if (primLines < 4000)
++        {
++            ++primLines;
++            if (FILE *f = std::fopen((std::string(texDumpDir) + "/prims.txt").c_str(), "a"))
++            {
++                std::fprintf(f, "type=%u fst=%u %s tfx=%u tcc=%u filt=%d texa=%u/%u/%u clamp=0x%llx xy0=(%.3f,%.3f) xy1=(%.3f,%.3f) uv0=(%u,%u) uv1=(%u,%u) stq0=(%g,%g,%g) ofs=(%d,%d) alpha=0x%llx\n",
++                             state.prim.type, state.prim.fst, key, tex.tfx, tex.tcc, state.linearFilter ? 1 : 0, state.texa.ta0, state.texa.aem,
++                             state.texa.ta1, static_cast<unsigned long long>(ctx.clamp), batch.vertices[0].x, batch.vertices[0].y,
++                             batch.vertices[1].x, batch.vertices[1].y, batch.vertices[0].u, batch.vertices[0].v, batch.vertices[1].u,
++                             batch.vertices[1].v, batch.vertices[0].s, batch.vertices[0].t, batch.vertices[0].q, ctx.xyoffset.ofx,
++                             ctx.xyoffset.ofy, static_cast<unsigned long long>(ctx.alpha));
++                std::fclose(f);
++            }
++        }
++        if (seen.insert(key).second && seen.size() < 200u && state.textureWidth > 0 && state.textureHeight > 0)
++        {
++            std::vector<uint32_t> pixels(static_cast<size_t>(state.textureWidth) * state.textureHeight);
++            for (int y = 0; y < state.textureHeight; ++y)
++                for (int x = 0; x < state.textureWidth; ++x)
++                {
++                    uint32_t out = ReadTextureVramUnlocked(tex.psm, tex.tbp0, tex.tbw, x, y);
++                    if (isFourBitIndexedPsm(tex.psm) || isEightBitIndexedPsm(tex.psm))
++                        out = LookupCLUT(state, static_cast<uint8_t>(out), tex.cpsm, tex.csm, tex.csa, tex.psm);
++                    else if (tex.psm == GS_PSM_CT16 || tex.psm == GS_PSM_CT16S)
++                        out = Rgba5551ToRgba8888(out);
++                    pixels[static_cast<size_t>(y) * state.textureWidth + x] = out;
++                }
++            if (FILE *f = std::fopen((std::string(texDumpDir) + "/" + key + ".rgba").c_str(), "wb"))
++            {
++                std::fwrite(pixels.data(), 4, pixels.size(), f);
++                std::fclose(f);
++            }
++        }
++    }
+     PS2_IF_AGRESSIVE_LOGS({
+         const uint32_t primitiveIndex = s_debugPrimitiveCount.fetch_add(1u, std::memory_order_relaxed);
+         if (primitiveIndex < 64u)
+@@ -1463,6 +1511,19 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
+ void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
+ {
+     std::lock_guard<std::mutex> lock(m_mutex);
++    if (const char *texDumpDir = std::getenv("PS2X_GS_TEXDUMP"))
++    {
++        static int lines = 0;
++        if (lines++ < 4000)
++            if (FILE *f = std::fopen((std::string(texDumpDir) + "/transfers.txt").c_str(), "a"))
++            {
++                std::fprintf(f, "dir=%u dbp=0x%05x dbw=%u dpsm=0x%02x dsa=(%u,%u) sbp=0x%05x sbw=%u spsm=0x%02x ssa=(%u,%u) rr=(%u,%u)\n", command.direction,
++                             command.bitbltbuf.dbp, command.bitbltbuf.dbw, command.bitbltbuf.dpsm, command.trxpos.dsax, command.trxpos.dsay,
++                             command.bitbltbuf.sbp, command.bitbltbuf.sbw, command.bitbltbuf.spsm, command.trxpos.ssax, command.trxpos.ssay,
++                             command.trxreg.rrw, command.trxreg.rrh);
++                std::fclose(f);
++            }
++    }
+     m_transfer = command;
+     m_transferState.x = command.trxpos.dsax;
+     m_transferState.y = command.trxpos.dsay;
+@@ -1485,6 +1546,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+     if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
+         return;
+ 
++    if (const char *texDumpDir = std::getenv("PS2X_GS_TEXDUMP"))
++    {
++        static std::set<uint32_t> dumped;
++        if (m_transferState.copiedPixels == 0u && dumped.insert(m_transfer.bitbltbuf.dbp).second && dumped.size() < 64u)
++        {
++            char name[512];
++            std::snprintf(name, sizeof(name), "%s/upload_dbp%05x_psm%02x_%ux%u.bin", texDumpDir, m_transfer.bitbltbuf.dbp,
++                          m_transfer.bitbltbuf.dpsm, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh);
++            if (FILE *f = std::fopen(name, "wb"))
++            {
++                std::fwrite(data, 1, sizeBytes, f);
++                std::fclose(f);
++            }
++        }
++    }
+     const uint32_t dbp = m_transfer.bitbltbuf.dbp;
+     const uint32_t dbw = std::max<uint32_t>(m_transfer.bitbltbuf.dbw, 1u);
+     const uint8_t dpsm = m_transfer.bitbltbuf.dpsm;
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 37b6a4d..e14d49d 100644
+index 37b6a4d..758542f 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -1198,6 +1198,21 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -331,6 +331,7 @@ bool PS2Memory::initialize(size_t ramSize)
+     m_path3MaskedFifo.clear();
+     m_vif1PendingPath2ImageQwc = 0u;
+     m_vif1PendingPath2DirectHl = false;
++    m_vif1DirectRemainingQw = 0u;
+     resetEeTimers();
+ 
+     try
+@@ -1198,6 +1199,21 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
          return true;
      }
  
@@ -804,7 +958,15 @@ index 37b6a4d..e14d49d 100644
      if (address == 0x1000E010u)
      {
          const uint32_t current = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;
-@@ -1905,6 +1920,12 @@ void PS2Memory::processPendingTransfers()
+@@ -1231,6 +1247,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                 std::memset(&vif1_regs, 0, sizeof(vif1_regs));
+                 m_vif1PendingPath2ImageQwc = 0u;
+                 m_vif1PendingPath2DirectHl = false;
++                m_vif1DirectRemainingQw = 0u;
+                 m_path3Masked = false;
+                 if (wasPath3Masked)
+                     flushMaskedPath3Packets();
+@@ -1905,6 +1922,12 @@ void PS2Memory::processPendingTransfers()
      }
  }
  
@@ -818,10 +980,18 @@ index 37b6a4d..e14d49d 100644
  {
      std::lock_guard<std::mutex> lock(m_completedDmacMutex);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..7570bf9 100644
+index 45cb9d2..5730715 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -728,6 +728,12 @@ bool PS2Runtime::initialize(const char *title)
+@@ -10,6 +10,7 @@
+ #include "Kernel/Stubs/Audio.h"
+ #include "Kernel/Stubs/GS.h"
+ #include "Kernel/Stubs/MPEG.h"
++#include "Kernel/Stubs/Pad.h"
+ #include "ps2_host_backend.h"
+ #include "ps2_iop_host.h"
+ #include "ps2x/iop/iop_subsystem.h"
+@@ -728,6 +729,12 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to bind runtime core subsystems" << std::endl;
              return false;
          }
@@ -834,7 +1004,7 @@ index 45cb9d2..7570bf9 100644
  #if defined(PLATFORM_VITA)
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
  #else
-@@ -1975,6 +1981,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
+@@ -1975,6 +1982,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
      return m_guestHeapConfigured ? m_guestHeapLimit : m_guestHeapSuggestedBase;
  }
  
@@ -859,7 +1029,7 @@ index 45cb9d2..7570bf9 100644
  uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
  {
      if (size == 0u)
-@@ -2357,6 +2381,175 @@ void PS2Runtime::run()
+@@ -2357,6 +2382,267 @@ void PS2Runtime::run()
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
@@ -958,15 +1128,107 @@ index 45cb9d2..7570bf9 100644
 +            std::cerr << "[headless] vblank " << tick << ": " << width << "x" << height << " fbp=0x" << std::hex << displayFbp
 +                      << std::dec << " non-black pixels=" << nonBlack << (ok ? " -> " : " (write FAILED) ") << path << std::endl;
 +        };
++        // pes6-recomp patch: scripted pad input for headless runs. PS2X_PAD_SCRIPT=<file>, one press per line:
++        // "<vblank> <hold vblanks> <BUTTON>[+<BUTTON>...]" (CROSS CIRCLE SQUARE TRIANGLE START SELECT UP DOWN LEFT
++        // RIGHT L1 L2 R1 R2 L3 R3); '#' starts a comment. Port 0 sees the buttons while a press is active.
++        struct PadPress
++        {
++            uint64_t start = 0u, end = 0u;
++            uint16_t mask = 0u;
++            std::string text;
++        };
++        std::vector<PadPress> padScript;
++        if (const char *scriptPath = std::getenv("PS2X_PAD_SCRIPT"))
++        {
++            static const std::pair<const char *, uint16_t> kButtons[] = {
++                {"SELECT", 1u << 0}, {"L3", 1u << 1}, {"R3", 1u << 2}, {"START", 1u << 3}, {"UP", 1u << 4}, {"RIGHT", 1u << 5},
++                {"DOWN", 1u << 6}, {"LEFT", 1u << 7}, {"L2", 1u << 8}, {"R2", 1u << 9}, {"L1", 1u << 10}, {"R1", 1u << 11},
++                {"TRIANGLE", 1u << 12}, {"CIRCLE", 1u << 13}, {"CROSS", 1u << 14}, {"SQUARE", 1u << 15}};
++            std::ifstream script(scriptPath);
++            std::string line;
++            while (std::getline(script, line))
++            {
++                line = line.substr(0, line.find('#'));
++                std::istringstream in(line);
++                PadPress press;
++                uint64_t hold = 0u;
++                std::string names;
++                if (!(in >> press.start >> hold >> names))
++                    continue;
++                press.end = press.start + std::max<uint64_t>(hold, 1u);
++                press.text = names;
++                size_t pos = 0u;
++                while (pos <= names.size())
++                {
++                    const size_t plus = names.find('+', pos);
++                    const std::string name = names.substr(pos, plus == std::string::npos ? std::string::npos : plus - pos);
++                    for (const auto &[label, bit] : kButtons)
++                        if (name == label)
++                            press.mask |= bit;
++                    if (plus == std::string::npos)
++                        break;
++                    pos = plus + 1u;
++                }
++                padScript.push_back(press);
++            }
++            std::cerr << "[headless] pad script " << scriptPath << ": " << padScript.size() << " presses" << std::endl;
++            ps2_stubs::setPadOverrideState(0xFFFFu, 0x80u, 0x80u, 0x80u, 0x80u);
++        }
++        uint16_t padLast = 0xFFFFu;
++        // PS2X_HEADLESS_FRAME_ON_CHANGE=1: also write a frame whenever the picture changes noticeably (checked every
++        // 10 vblanks; more than 2% of sampled pixels differ from the last frame written).
++        const bool frameOnChange = std::getenv("PS2X_HEADLESS_FRAME_ON_CHANGE") != nullptr;
++        std::vector<uint8_t> lastWritten;
++        uint64_t nextChangeCheck = 10u;
 +        while (!headlessFinished.load(std::memory_order_acquire))
 +        {
++            if (!padScript.empty())
++            {
++                const uint64_t tick = m_eeScheduler->currentVSyncTick();
++                uint16_t pressed = 0u;
++                for (const PadPress &press : padScript)
++                    if (tick >= press.start && tick < press.end)
++                        pressed |= press.mask;
++                const uint16_t buttons = static_cast<uint16_t>(~pressed);
++                if (buttons != padLast)
++                {
++                    ps2_stubs::setPadOverrideState(buttons, 0x80u, 0x80u, 0x80u, 0x80u);
++                    std::cerr << "[headless] vblank " << tick << ": pad buttons=0x" << std::hex << pressed << std::dec << std::endl;
++                    padLast = buttons;
++                }
++            }
 +            if (frameDir != nullptr)
 +            {
 +                const uint64_t tick = m_eeScheduler->currentVSyncTick();
 +                if (tick >= nextFrameTick)
 +                {
 +                    captureFrame(tick);
++                    lastWritten = framePixels;
 +                    nextFrameTick = tick + frameEvery;
++                }
++                else if (frameOnChange && tick >= nextChangeCheck)
++                {
++                    nextChangeCheck = tick + 10u;
++                    std::vector<uint8_t> current;
++                    uint32_t width = 0u, height = 0u;
++                    gs().latchHostPresentationFrame();
++                    if (gs().copyLatchedHostPresentationFrame(current, width, height, nullptr, nullptr, nullptr) && !current.empty())
++                    {
++                        size_t differ = 0u, sampled = 0u;
++                        for (size_t i = 0; i + 3u < current.size(); i += 4u * 97u)
++                        {
++                            ++sampled;
++                            if (lastWritten.size() != current.size() ||
++                                std::abs(int(current[i]) - int(lastWritten[i])) + std::abs(int(current[i + 1u]) - int(lastWritten[i + 1u])) +
++                                        std::abs(int(current[i + 2u]) - int(lastWritten[i + 2u])) > 48)
++                                ++differ;
++                        }
++                        if (sampled != 0u && differ * 50u > sampled)
++                        {
++                            captureFrame(tick);
++                            lastWritten = framePixels;
++                        }
++                    }
 +                }
 +            }
 +            if (isStopRequested())
@@ -1035,3 +1297,80 @@ index 45cb9d2..7570bf9 100644
      // A blank image to use as a framebuffer
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index f872edd..e31c494 100644
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -1,3 +1,5 @@
++#include <cstdio>
++#include <cstdlib>
+ // Based on Blackline Interactive implementation
+ #include "runtime/ps2_memory.h"
+ #include <cstring>
+@@ -304,7 +306,11 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+ 
+     while (pos + 4 <= sizeBytes)
+     {
+-        if (m_vif1PendingPath2ImageQwc != 0u)
++        // pes6-recomp patch: image data still owed to a GIF IMAGE tag only arrives through DIRECT/DIRECTHL. Take it
++        // here only for the rest of a DIRECT that was cut off at the end of the previous buffer; otherwise the next
++        // VIFcodes (e.g. the NOP + DIRECTHL in a DMA tag's upper half) were sent to the GS as pixels, which shifted
++        // PES6's glyph cache by 8 bytes and garbled all text.
++        if (m_vif1PendingPath2ImageQwc != 0u && m_vif1DirectRemainingQw != 0u)
+         {
+             const uint32_t availableQw = (sizeBytes - pos) / 16u;
+             if (availableQw == 0u)
+@@ -312,7 +318,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+                 break;
+             }
+ 
+-            const uint32_t chunkQw = std::min<uint32_t>(m_vif1PendingPath2ImageQwc, availableQw);
++            const uint32_t chunkQw = std::min<uint32_t>(std::min<uint32_t>(m_vif1PendingPath2ImageQwc, availableQw), m_vif1DirectRemainingQw);
++            m_vif1DirectRemainingQw -= chunkQw;
+             std::vector<uint8_t> imagePacket(16u + static_cast<size_t>(chunkQw) * 16u, 0u);
+             const uint64_t imageTag =
+                 static_cast<uint64_t>(chunkQw & 0x7FFFu) |
+@@ -495,8 +502,43 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+             if (qwCount > availableQw)
+                 qwCount = availableQw;
+ 
++            if (truncated)
++                m_vif1DirectRemainingQw = (imm == 0 ? 65536u : imm) - qwCount;
++            if (qwCount > 0 && m_vif1PendingPath2ImageQwc != 0u)
++            {
++                // continuation of an IMAGE transfer started by an earlier DIRECT: wrap it in an IMAGE GIFtag
++                const uint32_t chunkQw = std::min<uint32_t>(m_vif1PendingPath2ImageQwc, qwCount);
++                std::vector<uint8_t> imagePacket(16u + static_cast<size_t>(chunkQw) * 16u, 0u);
++                const uint64_t imageTag =
++                    static_cast<uint64_t>(chunkQw & 0x7FFFu) |
++                    ((m_vif1PendingPath2ImageQwc == chunkQw) ? (1ull << 15) : 0ull) |
++                    (static_cast<uint64_t>(kGifFmtImage) << 58);
++                std::memcpy(imagePacket.data(), &imageTag, sizeof(imageTag));
++                std::memcpy(imagePacket.data() + 16u, data + pos, static_cast<size_t>(chunkQw) * 16u);
++                submitGifPacket(GifPathId::Path2, imagePacket.data(), static_cast<uint32_t>(imagePacket.size()), true,
++                                m_vif1PendingPath2DirectHl);
++                m_vif1PendingPath2ImageQwc -= chunkQw;
++                if (m_vif1PendingPath2ImageQwc == 0u)
++                    m_vif1PendingPath2DirectHl = false;
++                pos += chunkQw * 16u;
++                qwCount -= chunkQw;
++            }
+             if (qwCount > 0)
+             {
++                if (std::getenv("PS2X_VIF_TRACE_DIRECT") != nullptr)
++                {
++                    static int shown = 0;
++                    if (shown++ < 40)
++                    {
++                        std::fprintf(stderr, "[vif1] DIRECT%s qw=%u pos=%u size=%u first:", opcode == VIF_DIRECTHL ? "HL" : "", qwCount, pos, sizeBytes);
++                        for (uint32_t i = 0; i < 16u && pos + i < sizeBytes; ++i)
++                            std::fprintf(stderr, " %02x", data[pos + i]);
++                        std::fprintf(stderr, " prev8:");
++                        for (uint32_t i = (pos >= 8u ? pos - 8u : 0u); i < pos; ++i)
++                            std::fprintf(stderr, " %02x", data[i]);
++                        std::fprintf(stderr, "\n");
++                    }
++                }
+                 const bool directHl = (opcode == VIF_DIRECTHL);
+                 submitGifPacket(GifPathId::Path2, data + pos, qwCount * 16, true, directHl);
+ 

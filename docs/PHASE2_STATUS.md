@@ -56,6 +56,34 @@ so font texture upload/sampling (4-bit CLUT glyphs or the capture of the interla
 Next steps, in order: (1) pad input (the dialog needs a confirm; or a debug switch to auto-press), (2) the
 garbled text, (3) title overlay / movie, (4) speed.
 
+### Session 3 (overnight, autonomous)
+
+**Pad input works [F].** The game uses Sony libpad (EE) talking to `PADMAN.IRX` over RPC 0x80000100/101 and
+opens 2 ports × 4 multitap slots; our IOP has no SIO2, so the real PADMAN never sees a controller. The runtime's
+own libpad is now bound at the game's libpad addresses (`sdk_extra_bindings.txt`, 23 functions, identified by
+behaviour: Init binds 0x80000100, PortOpen called 8×, GetState 8× per frame, Read copies the buffer and returns
+its length, Set/GetReqState write/read byte 0x71). Headless input: `PS2X_PAD_SCRIPT=<file>`, lines
+`<vblank> <hold> <BUTTON>[+BUTTON]` (examples in `recomp/harness/pad/`). With `CROSS` at vblank 400 the PAL dialog
+closes, scene 2 (Boot) starts and loads `defaultdataset`, `memorycard` and `ime` (ime is a network-group image and
+not linked: warning only so far). Next screens: memory-card dialogs ("MEMORY CARD (PS2) slot 1 ...", Yes/No):
+`work/frames_p/frame_000540.png`, `work/frames_p/frame_000710.png`. Also `PS2X_HEADLESS_FRAME_ON_CHANGE=1` writes a
+frame when the picture changes (threshold still too sensitive).
+
+**Garbled text: FIXED [F].** Real cause (the LQ/SQ fix below was a genuine bug but not this one): the VIF1
+interpreter, after a DIRECT that leaves a GIF IMAGE transfer unfinished, sent *every following byte* to the GS as
+pixels, including the next DMA tag's VIFcodes (NOP + DIRECTHL 0x200). The upload dump starts with
+`00000000 51000200`. So every glyph-cache upload was 8 bytes (16 texels) late. Now the continuation is only
+taken from DIRECT/DIRECTHL payloads (or from the rest of a DIRECT cut at a buffer end); `ps2_vif1_interpreter.cpp`.
+Text and colours are right: `work/frames_s/frame_000300.png` (PAL dialog: "Start Game / Test NTSC(60Hz) / ..."),
+`work/frames_s/frame_000600.png` ("MEMORY CARD slot 1-A / Memory card (PS2) not found. ...").
+
+Earlier analysis, kept for the record: `PS2X_GS_TEXDUMP=<dir>` (new) dumps every indexed
+texture through its CLUT plus prims/transfer logs. The glyph cache (PSMT4 128×128 at TBP 0x2040, re-uploaded whole
+every frame from EE RAM) is intact but every glyph sits 16 texels (8 bytes) right of where the game's UVs expect
+it. Cause: the recompiler's LQ/SQ/LQC2/SQC2 did not clear the low 4 address bits (the R5900 ignores them), so code
+relying on that wrote 8 bytes off. Fixed in `ps2xRecomp` `instruction_translator.cpp` (patch); needs all images
+recompiled.
+
 Also added (diagnostics, all env-gated, in the patch): formatted IOP `printf` (was printing the raw format
 string), `PS2X_IOP_TRACE_HW` (SPU2/DMA register writes), `PS2X_IOP_TRACE_WAKE`, `PS2X_IOP_BREAK=addr,...`
 (+`_MAX`, logs IOP registers at given PCs), timer-handler and DMA-completion lines under `PS2X_IOP_TRACE`.

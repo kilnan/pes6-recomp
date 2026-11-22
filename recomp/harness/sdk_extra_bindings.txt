@@ -31,3 +31,30 @@ sceSifFreeIopHeap   0x0010d788  # command 2
 sceSifAllocSysMemory 0x0010d708 # command 4
 sceSifFreeSysMemory 0x0010d910  # command 5
 sceFsInit         0x0010a1e8  # EE FILEIO client init: binds IOP RPC 0x80000001 (no such server here) and loops until bound; the game retries it at 0x2CE068 (scene 1)
+# libpad (EE side, SDK libpad talking to PADMAN.IRX over RPC 0x80000100/0x80000101). The IOP has no SIO2, so the
+# real PADMAN never sees a controller; bind the runtime's libpad instead (input from PS2X_PAD_SCRIPT or host pad).
+# Identified by behaviour: Init binds 0x80000100; PortOpen is called 8x (2 ports x 4 multitap slots); GetState 8x
+# per frame; Read copies the buffer from 0x111D48 and returns its length; Set/GetReqState write/read byte 0x71.
+scePadInit          0x00111650
+scePadPortOpen      0x00111aa8
+scePadPortClose     0x00111c90
+scePadRead          0x00111ef8
+scePadGetState      0x00111f70
+scePadSetReqState   0x00112020
+scePadGetReqState   0x001120d8
+scePadInfoAct       0x00112168
+scePadInfoComb      0x00112280
+scePadInfoMode      0x00112398
+scePadSetMainMode   0x001124d0
+scePadSetActDirect  0x00112588
+scePadSetActAlign   0x00112650
+scePadGetButtonMask 0x00112728
+scePadSetButtonInfo 0x001127d8
+scePadInfoPressMode 0x00112888
+scePadEnterPressMode 0x00112908
+scePadExitPressMode 0x00112960
+scePadSetVrefParam  0x001129b8
+scePadGetPortMax    0x00112a88
+scePadGetSlotMax    0x00112af0
+scePadGetModVersion 0x00112b58
+scePadSetWarningLevel 0x00112bc0

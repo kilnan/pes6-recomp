@@ -1,0 +1,6 @@
+# vblank hold buttons -- PAL video-mode dialog is up by vblank ~300
+400  8 CROSS
+700  8 CROSS
+1000 8 START
+1300 8 CROSS
+1600 8 START
