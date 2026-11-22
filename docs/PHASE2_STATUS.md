@@ -13,7 +13,7 @@ Nothing is left running. No pictures other than black frames yet.
 | 4. Full offline link | **Done [F].** 22 images, 24,958 functions, 0 errors, about 9 minutes at 3 jobs, 192 MB binary |
 | 5. First frames as PNG | **Capture works [F]; frames are black.** Checked against a VRAM dump: the display buffer (512×512, 16-bit, at FBP 0x80) really is cleared to black |
 | PCSX2 reference run | **Blocked [F]:** macOS has not yet been told to open the app (see "For the user") |
-| `recomp/setup.sh` on a clean clone | Steps 1–3 passed (clone, patch applies, recompiler and runtime build). Two script bugs fixed (missing `mkdir`, not re-runnable). Result of the full re-run: see the end of this file |
+| `recomp/setup.sh` on a clean clone | **Proven [F]** after fixing four script bugs; the scratch build reaches the same point as the working tree |
 
 ## The wall
 
@@ -118,6 +118,13 @@ tested; the ini keys are from the binary's strings and may need adjusting.
 3. First non-black frame; then the movie (skip or FFmpeg) and pad input.
 4. Speed.
 
-## setup.sh on a scratch clone
+## setup.sh on a scratch clone [F]
 
-(filled in below when the run finished)
+Run on a fresh `git clone` of this repository with only the ISO linked in (under a different file name).
+Result: all five steps pass, the self-test passes 9 of 9, and a 100-second boot mounts the five archives,
+does 12 disc reads and activates bootset.ovl, the same as the working tree.
+
+Four bugs in my scripts surfaced and are fixed: a missing `mkdir`; extraction failing on a second run
+(read-only files); the runtime patch not being re-applied when it changed; and `run_headless.sh` assuming
+the ISO's file name. Times on this (busy) machine at 3 jobs: clones and tool builds about 12 minutes, the
+full harness build 18–25 minutes (9 minutes when the machine was quieter).
