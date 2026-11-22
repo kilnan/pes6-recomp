@@ -42,6 +42,7 @@ namespace pes6
         std::unordered_map<uint32_t, PS2Runtime::RecompiledFunction> g_traceOrig;
         std::unordered_map<uint32_t, uint64_t> g_traceCount;
         std::vector<uint32_t> g_traceOrder;
+        std::unordered_map<uint64_t, uint64_t> g_traceByThread;
 
         void rangeTraceThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
@@ -55,6 +56,11 @@ namespace pes6
             }
             if (++g_traceCount[addr] == 1u)
                 g_traceOrder.push_back(addr);
+            {
+                // per-thread totals of the same dispatches (PES6_RANGE_TRACE), keyed thread:address
+                const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(runtime->eeScheduler().currentThreadId())) << 32u) | addr;
+                ++g_traceByThread[key];
+            }
             // PES6_WATCH_MEM=<hex guest address>: report between which two dispatches a 32-bit word changed.
             static const uint32_t watch = std::getenv("PES6_WATCH_MEM") ? (uint32_t)std::strtoul(std::getenv("PES6_WATCH_MEM"), nullptr, 16) : 0u;
             if (watch != 0u)
@@ -295,6 +301,25 @@ namespace pes6
                 if ((n++ % 8u) == 0u)
                     os << "\n[pes6:trace]  ";
                 os << " " << std::hex << a << std::dec << ":" << g_traceCount[a];
+            }
+            os << std::endl;
+            // busiest entries per thread
+            std::vector<std::pair<uint64_t, uint64_t>> rows(g_traceByThread.begin(), g_traceByThread.end());
+            std::sort(rows.begin(), rows.end(), [](const auto &l, const auto &r)
+                      { return (l.first >> 32u) != (r.first >> 32u) ? (l.first >> 32u) < (r.first >> 32u) : l.second > r.second; });
+            uint32_t lastTid = 0xFFFFFFFFu;
+            int shown = 0;
+            for (const auto &[key, count] : rows)
+            {
+                const uint32_t tid = static_cast<uint32_t>(key >> 32u);
+                if (tid != lastTid)
+                {
+                    os << "\n[pes6:trace] thread " << tid << ":";
+                    lastTid = tid;
+                    shown = 0;
+                }
+                if (shown++ < 14)
+                    os << " " << std::hex << static_cast<uint32_t>(key) << std::dec << ":" << count;
             }
             os << std::endl;
         }

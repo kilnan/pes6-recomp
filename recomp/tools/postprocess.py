@@ -83,6 +83,13 @@ for b, syms_ in sorted(buckets.items()):
         body = "\n".join(l for l in body.split("\n") if not l.startswith("#include"))
         body = re.sub(r"#ifdef PS2_FUNCTION_LOG_TRACKER\s*\n#endif\n", "", body)
         referenced.update(re.findall(r"\b(\w+)\(rdram, ctx, runtime\);", body))
+        # A tail jump (`j func`) comes out of the stock recompiler as a direct C++ call, which bypasses
+        # PS2Runtime::replaceFunction: SDK handlers, overlay hooks and probes never see calls that arrive this
+        # way (PES6's own sceSifAllocIopHeap ran instead of the runtime's, so its sound driver got a 0-byte
+        # IOP buffer). Route tail jumps to a function start through the dispatch table instead.
+        body = re.sub(r"(ctx->pc = 0x([0-9A-Fa-f]+)u;\n\s*)(\w+)\(rdram, ctx, runtime\); return;",
+                      lambda m: (m.group(1) + "runtime->lookupFunction(0x%su)(rdram, ctx, runtime); return;" % m.group(2))
+                      if start_of.get(m.group(3)) == int(m.group(2), 16) else m.group(0), body)
         parts.append(body + "\n")
     parts.append("}\n")
     write_if_changed(os.path.join(src, "%s_chunk_%05x.cpp" % (name, b)), "".join(parts))

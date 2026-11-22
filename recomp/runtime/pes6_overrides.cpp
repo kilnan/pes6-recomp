@@ -65,7 +65,7 @@ namespace pes6
         void sdkThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const uint64_t n = ++g_sdkCalls[I];
-            if (g_trace && n <= 4)
+            if (g_trace && n <= (k_sdk[I].addr >= 0x00113000u && k_sdk[I].addr < 0x00115400u ? 60u : 4u))
                 std::cerr << "[pes6:sdk] " << k_sdk[I].why << " #" << n << " a0=0x" << std::hex << GPR_U32(ctx, 4) << " a1=0x"
                           << GPR_U32(ctx, 5) << " a2=0x" << GPR_U32(ctx, 6) << " ra=0x" << GPR_U32(ctx, 31) << std::dec << std::endl;
             if (k_sdk[I].addr == 0x00108048u && n <= 200) // printf: show the raw format string

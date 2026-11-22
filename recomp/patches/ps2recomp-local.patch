@@ -1,5 +1,5 @@
 diff --git a/ps2xIOP/src/emulator/core/iop_kernel.cpp b/ps2xIOP/src/emulator/core/iop_kernel.cpp
-index 4832d8f..eb47d78 100644
+index 4832d8f..9541c65 100644
 --- a/ps2xIOP/src/emulator/core/iop_kernel.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_kernel.cpp
 @@ -1,3 +1,5 @@
@@ -16,7 +16,22 @@ index 4832d8f..eb47d78 100644
              setV0(0);
              return true;
          }
-@@ -669,6 +672,16 @@ namespace ps2x::iop::detail
+@@ -196,6 +199,14 @@ namespace ps2x::iop::detail
+         {
+             const int id = static_cast<int>(cpu.gpr[4]);
+             const auto it = m_threads.find(id);
++            if (std::getenv("PS2X_IOP_TRACE_WAKE") != nullptr)
++            {
++                static int shown = 0;
++                if (shown++ < 200)
++                    std::fprintf(stderr, "[IOP:wake] %sWakeupThread(%d) from thread %d: %s state=%d count=%d\n", ordinal == 26 ? "i" : "", id,
++                                 m_currentThread ? m_currentThread->id : 0, it == m_threads.end() ? "unknown" : "found",
++                                 it == m_threads.end() ? -1 : static_cast<int>(it->second.state), it == m_threads.end() ? 0 : it->second.wakeupCount);
++            }
+             if (it == m_threads.end())
+             {
+                 setV0(-1);
+@@ -669,6 +680,16 @@ namespace ps2x::iop::detail
          cpu.yielded = true;
      }
  
@@ -33,7 +48,7 @@ index 4832d8f..eb47d78 100644
      IopThread *IopKernel::beginNextReady(uint64_t currentCycle)
      {
          for (auto &[id, thread] : m_threads)
-@@ -689,6 +702,57 @@ namespace ps2x::iop::detail
+@@ -689,6 +710,57 @@ namespace ps2x::iop::detail
          if (next == nullptr)
              return nullptr;
  
@@ -112,7 +127,7 @@ index 4977102..4ddde90 100644
          [[nodiscard]] bool dispatchThreadImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle);
          [[nodiscard]] bool dispatchSemaphoreImport(uint16_t ordinal, IopCpuState &cpu);
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
-index 25e9b36..fd2586b 100644
+index 25e9b36..033c6bf 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
 @@ -1,3 +1,5 @@
@@ -121,7 +136,30 @@ index 25e9b36..fd2586b 100644
  #include "iop_memory.h"
  
  #include <algorithm>
-@@ -269,10 +271,27 @@ namespace ps2x::iop::detail
+@@ -246,6 +248,22 @@ namespace ps2x::iop::detail
+             break;
+         }
+ 
++        // pes6-recomp patch: PS2X_IOP_TRACE_HW=1 logs writes to the SPU2 DMA channels and SPU2 transfer registers.
++        static const bool traceHw = std::getenv("PS2X_IOP_TRACE_HW") != nullptr;
++        if (traceHw)
++        {
++            static const bool traceCore1 = std::getenv("PS2X_IOP_TRACE_HW_CORE1") != nullptr;
++            const bool dmaReg = (address >= 0x1F8010C0u && address < 0x1F8010D0u) ||
++                                (traceCore1 && address >= 0x1F801500u && address < 0x1F801510u) ||
++                                address == 0x1F8010F0u || address == 0x1F8010F4u || address == 0x1F801570u || address == 0x1F801574u;
++            const uint32_t spuOffset = address - 0x1F900000u;
++            const bool spuReg = address >= 0x1F900000u && address < 0x1F900800u &&
++                                ((spuOffset & 0x3FFu) >= 0x1A0u && (spuOffset & 0x3FFu) < 0x1B4u || (spuOffset & 0x3FFu) == 0x344u ||
++                                 (spuOffset & 0x3FFu) == 0x19Cu);
++            static int shown = 0;
++            if ((dmaReg || spuReg) && shown++ < 4000)
++                std::fprintf(stderr, "[IOP:hw] w32 %08x <- %08x\n", address, value);
++        }
+         m_hardware[address] = value;
+         if ((address != kDmaSpu0Chcr && address != kDmaSpu1Chcr) || (value & kDmaStart) == 0u)
+             return;
+@@ -269,10 +287,27 @@ namespace ps2x::iop::detail
          const uint32_t wordsPerBlock = std::max<uint32_t>(blockControl & 0xFFFFu, 1u);
          const uint32_t blockCount = std::max<uint32_t>(blockControl >> 16u, 1u);
          const uint64_t transferWords = static_cast<uint64_t>(wordsPerBlock) * blockCount;
@@ -141,8 +179,8 @@ index 25e9b36..fd2586b 100644
          };
 +        if (std::getenv("PS2X_IOP_TRACE") != nullptr)
 +        {
-+            static int shown = 0;
-+            if (shown++ < 12)
++            static int shownAuto = 0, shownBlock = 0;
++            if (admas != 0u ? shownAuto++ < 12 : shownBlock++ < 60)
 +                std::fprintf(stderr, "[IOP:spu2] DMA start core=%d words=%llu admas=0x%x delay=%llu\n", secondCore ? 1 : 0,
 +                             static_cast<unsigned long long>(transferWords), admas,
 +                             static_cast<unsigned long long>(admas != 0u ? playbackDelay : busDelay));
@@ -150,17 +188,229 @@ index 25e9b36..fd2586b 100644
      }
  
      std::optional<IopMemory::DmaStart> IopMemory::takeDmaStart() noexcept
-diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index e5f63a9..6308d0f 100644
---- a/ps2xIOP/src/emulator/iop_emulator.cpp
-+++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -1,3 +1,5 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_stdio.cpp b/ps2xIOP/src/emulator/imports/iop_stdio.cpp
+index eed2b61..7609e4e 100644
+--- a/ps2xIOP/src/emulator/imports/iop_stdio.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_stdio.cpp
+@@ -4,7 +4,9 @@
+ #include "../core/iop_memory.h"
+ #include "ps2x/iop/iop_host.h"
+ 
++#include <cstdio>
+ #include <string>
++#include <string_view>
+ 
+ namespace ps2x::iop::detail
+ {
+@@ -31,8 +33,75 @@ namespace ps2x::iop::detail
+         switch (ordinal)
+         {
+         case 4: // printf
+-            logString("[IOP printf] ", a0);
++        {
++            // pes6-recomp patch: format the common conversions (o32: a1..a3, then the stack from sp+16) so
++            // driver messages such as "SPU CORE Number = %d" show their values.
++            const std::string format = m_memory.readString(a0, 2048u);
++            uint32_t argIndex = 1u;
++            const auto nextArg = [&]() -> uint32_t
++            {
++                const uint32_t index = argIndex++;
++                if (index < 4u)
++                    return cpu.gpr[4u + index];
++                return m_memory.read32(cpu.gpr[29] + 16u + (index - 4u) * 4u);
++            };
++            std::string out;
++            for (size_t i = 0; i < format.size(); ++i)
++            {
++                if (format[i] != '%' || i + 1u >= format.size())
++                {
++                    out += format[i];
++                    continue;
++                }
++                size_t j = i + 1u;
++                std::string spec = "%";
++                while (j < format.size() && std::string_view("-+ #0123456789.lh").find(format[j]) != std::string_view::npos)
++                {
++                    if (format[j] != 'l' && format[j] != 'h')
++                        spec += format[j];
++                    ++j;
++                }
++                if (j >= format.size())
++                    break;
++                const char conv = format[j];
++                char buffer[512];
++                switch (conv)
++                {
++                case 'd':
++                case 'i':
++                    std::snprintf(buffer, sizeof(buffer), (spec + "d").c_str(), static_cast<int32_t>(nextArg()));
++                    out += buffer;
++                    break;
++                case 'u':
++                case 'x':
++                case 'X':
++                case 'o':
++                    std::snprintf(buffer, sizeof(buffer), (spec + conv).c_str(), nextArg());
++                    out += buffer;
++                    break;
++                case 'p':
++                    std::snprintf(buffer, sizeof(buffer), "0x%08x", nextArg());
++                    out += buffer;
++                    break;
++                case 'c':
++                    out += static_cast<char>(nextArg() & 0xFFu);
++                    break;
++                case 's':
++                    out += m_memory.readString(nextArg(), 256u);
++                    break;
++                case '%':
++                    out += '%';
++                    break;
++                default:
++                    out += format.substr(i, j - i + 1u);
++                    break;
++                }
++                i = j;
++            }
++            m_host.log(LogLevel::Info, std::string("[IOP printf] ") + out);
++            setV0(static_cast<uint32_t>(out.size()));
+             return true;
++        }
+         case 5: // getchar
+         case 10:
+             setV0(0xFFFFFFFFu);
+diff --git a/ps2xIOP/src/emulator/imports/iop_sysclib.cpp b/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
+index 0517478..ae5023e 100644
+--- a/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
+@@ -73,8 +73,28 @@ namespace ps2x::iop::detail
+         case 7:
+             setV0(static_cast<uint32_t>(std::tolower(static_cast<unsigned char>(a0))));
+             return true;
+-        case 8:
+-        case 9: // ctype table is optional for most IRXs.
++        case 8: // look_ctype_table(c)
++        {
++            // pes6-recomp patch: return the C library class bits (upper 1, lower 2, digit 4, space 8, punct 0x10,
++            // control 0x20, hex digit 0x40, blank 0x80). Returning 0 made every isdigit() false, so CRI_ADXI.IRX
++            // ignored its "spucore=1" option and shared SPU2 core 0 with the game's own sound driver.
++            const int c = static_cast<int>(a0 & 0xFFu);
++            uint32_t bits = 0u;
++            if (c < 0x80)
++            {
++                if (std::isupper(c)) bits |= 0x01u;
++                if (std::islower(c)) bits |= 0x02u;
++                if (std::isdigit(c)) bits |= 0x04u;
++                if (std::isspace(c)) bits |= 0x08u;
++                if (std::ispunct(c)) bits |= 0x10u;
++                if (std::iscntrl(c)) bits |= 0x20u;
++                if (std::isxdigit(c) && !std::isdigit(c)) bits |= 0x40u;
++                if (c == ' ') bits |= 0x80u;
++            }
++            setV0(bits);
++            return true;
++        }
++        case 9: // get_ctype_table: no table in guest memory yet.
+             setV0(0);
+             return true;
+         case 10: // memchr
+diff --git a/ps2xIOP/src/emulator/imports/iop_timrman.cpp b/ps2xIOP/src/emulator/imports/iop_timrman.cpp
+index 3d80897..e3f77cd 100644
+--- a/ps2xIOP/src/emulator/imports/iop_timrman.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_timrman.cpp
+@@ -4,6 +4,8 @@
+ #include "../services/iop_rpc.h"
+ 
+ #include <algorithm>
 +#include <cstdio>
 +#include <cstdlib>
+ #include <array>
+ #include <limits>
+ 
+@@ -447,6 +449,14 @@ namespace ps2x::iop::detail
+                                                                                   callback.gp,
+                                                                                   100000u)
+                                         : 0u;
++            if (std::getenv("PS2X_IOP_TRACE") != nullptr)
++            {
++                static int shown = 0;
++                if (shown++ < 40 || result == 0u)
++                    std::fprintf(stderr, "[IOP:timer] %s handler 0x%x(0x%x) at cycle %llu -> 0x%x running=%d\n",
++                                 compareDue ? "compare" : "overflow", callback.function, callback.common,
++                                 static_cast<unsigned long long>(currentCycle), result, timer.running ? 1 : 0);
++            }
+             if (!timer.running)
+                 continue;
+             if (result == 0u)
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index e5f63a9..d37a0de 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -1,3 +1,8 @@
++#include <cstdio>
++#include <cstdlib>
++#include <algorithm>
++#include <map>
++#include <string>
  #include "iop_emulator.h"
  #include "imports/iop_cdvd.h"
  #include "core/iop_cpu.h"
-@@ -558,6 +560,13 @@ namespace ps2x::iop::detail
+@@ -378,6 +383,36 @@ namespace ps2x::iop::detail
+             if (checkInterrupt(cpu))
+                 return true;
+ 
++            // pes6-recomp patch: PS2X_IOP_BREAK=addr,addr,... logs the registers each time the IOP reaches one of
++            // these addresses (first PS2X_IOP_BREAK_MAX hits per address, default 20). Diagnostics only.
++            {
++                static const std::vector<uint32_t> breaks = []
++                {
++                    std::vector<uint32_t> list;
++                    if (const char *env = std::getenv("PS2X_IOP_BREAK"))
++                    {
++                        std::string text(env);
++                        size_t pos = 0u;
++                        while (pos < text.size())
++                        {
++                            size_t end = text.find(',', pos);
++                            if (end == std::string::npos)
++                                end = text.size();
++                            list.push_back(static_cast<uint32_t>(std::strtoul(text.substr(pos, end - pos).c_str(), nullptr, 16)));
++                            pos = end + 1u;
++                        }
++                    }
++                    return list;
++                }();
++                static const uint64_t breakMax = std::getenv("PS2X_IOP_BREAK_MAX") ? std::strtoull(std::getenv("PS2X_IOP_BREAK_MAX"), nullptr, 10) : 20u;
++                static std::map<uint32_t, uint64_t> breakHits;
++                if (!breaks.empty() && std::find(breaks.begin(), breaks.end(), cpu.pc) != breaks.end() && ++breakHits[cpu.pc] <= breakMax)
++                    std::fprintf(stderr, "[IOP:break] pc=0x%x #%llu cycle=%llu a0=0x%x a1=0x%x a2=0x%x a3=0x%x v0=0x%x v1=0x%x ra=0x%x sp=0x%x [sp+16]=0x%x [sp+20]=0x%x\n", cpu.pc,
++                                 static_cast<unsigned long long>(breakHits[cpu.pc]), static_cast<unsigned long long>(totalCycles), cpu.gpr[4], cpu.gpr[5],
++                                 cpu.gpr[6], cpu.gpr[7], cpu.gpr[2], cpu.gpr[3], cpu.gpr[31], cpu.gpr[29],
++                                 memory.read32(cpu.gpr[29] + 16u), memory.read32(cpu.gpr[29] + 20u));
++            }
++
+             if (const auto import = imports.decode(cpu.pc))
+             {
+                 const ImportDisposition disposition = dispatchImport(*import, cpu);
+@@ -502,7 +537,16 @@ namespace ps2x::iop::detail
+             try
+             {
+                 for (const int irq : completed)
+-                    (void)intrman.dispatchInterrupt(irq, *this);
++                {
++                    const bool handled = intrman.dispatchInterrupt(irq, *this);
++                    if (std::getenv("PS2X_IOP_TRACE") != nullptr)
++                    {
++                        static int shown = 0;
++                        if (shown++ < 80)
++                            std::fprintf(stderr, "[IOP:dma] irq 0x%x completion at cycle %llu handled=%d\n", irq,
++                                         static_cast<unsigned long long>(totalCycles), handled ? 1 : 0);
++                    }
++                }
+             }
+             catch (...)
+             {
+@@ -558,6 +602,13 @@ namespace ps2x::iop::detail
              try
              {
                  const uint64_t target = totalCycles + cycles;
@@ -174,7 +424,7 @@ index e5f63a9..6308d0f 100644
                  while (totalCycles < target)
                  {
                      servicePendingDmaInterrupts();
-@@ -582,9 +591,18 @@ namespace ps2x::iop::detail
+@@ -582,9 +633,18 @@ namespace ps2x::iop::detail
                          ++totalCycles;
                  }
              }
@@ -194,6 +444,82 @@ index e5f63a9..6308d0f 100644
              }
          }
  
+@@ -614,17 +674,52 @@ namespace ps2x::iop::detail
+             module.entry = loaded.entry;
+             module.gp = loaded.gp;
+ 
+-            uint32_t args = 0u;
++            // pes6-recomp patch: an IRX entry point is start(int argc, char *argv[]) as built by MODLOAD:
++            // argv[0] is the module path, then one string per NUL-separated item of the argument buffer, then NULL.
++            // This used to pass (argument byte count, raw bytes), so options such as CRI_ADXI.IRX's
++            // "spucore=1" were never seen and the module fell back to its defaults.
++            std::vector<std::string> argStrings{module.path};
+             if (arguments && argumentSize)
+             {
+-                args = allocate(argumentSize + 1u, 16u);
+-                if (args)
++                const char *text = static_cast<const char *>(arguments);
++                size_t start = 0u;
++                for (size_t i = 0u; i <= argumentSize; ++i)
++                {
++                    if (i == argumentSize || text[i] == '\0')
++                    {
++                        if (i > start)
++                            argStrings.emplace_back(text + start, i - start);
++                        start = i + 1u;
++                    }
++                }
++            }
++            size_t stringBytes = 0u;
++            for (const std::string &item : argStrings)
++                stringBytes += item.size() + 1u;
++            const uint32_t pointerBytes = static_cast<uint32_t>((argStrings.size() + 1u) * sizeof(uint32_t));
++            uint32_t args = allocate(static_cast<uint32_t>(pointerBytes + stringBytes), 16u);
++            uint32_t argc = 0u;
++            if (args)
++            {
++                uint32_t cursor = args + pointerBytes;
++                for (const std::string &item : argStrings)
+                 {
+-                    writeRam(args, arguments, argumentSize);
+-                    write8(args + argumentSize, 0u);
++                    write32(args + argc * sizeof(uint32_t), cursor);
++                    writeRam(cursor, item.data(), item.size());
++                    write8(cursor + static_cast<uint32_t>(item.size()), 0u);
++                    cursor += static_cast<uint32_t>(item.size() + 1u);
++                    ++argc;
+                 }
++                write32(args + argc * sizeof(uint32_t), 0u);
+             }
+-            const uint32_t startResult = callFunction(module.entry, argumentSize, args, 0u, 0u, module.gp);
++            if (std::getenv("PS2X_IOP_TRACE") != nullptr && argStrings.size() > 1u)
++            {
++                std::string joined;
++                for (size_t i = 1u; i < argStrings.size(); ++i)
++                    joined += (i > 1u ? " " : "") + argStrings[i];
++                std::fprintf(stderr, "[IOP] module %s argc=%u args: %s\n", module.name.c_str(), argc, joined.c_str());
++            }
++            const uint32_t startResult = callFunction(module.entry, argc, args, 0u, 0u, module.gp);
+             if (args)
+                 freeAllocation(args);
+             module.resident = startResult == 0u || startResult == 2u;
+@@ -741,7 +836,16 @@ namespace ps2x::iop::detail
+ 
+     void IopEmulator::runEeCycles(uint64_t eeCycles) noexcept
+     {
++        // pes6-recomp patch: the EE scheduler reports cycles at every guest call (a few dozen at a time). Each
++        // call here scanned the whole IOP thread table twice (65 threads in PES6) to advance 4 IOP cycles; that
++        // was most of the host time. Advance the IOP in batches of 2048 cycles (56 microseconds of IOP time).
++        constexpr uint64_t kBatchIopCycles = 2048u;
+         const uint64_t total = m_impl->eeCycleCarry + eeCycles;
++        if (total < kBatchIopCycles * 8u)
++        {
++            m_impl->eeCycleCarry = total;
++            return;
++        }
+         const uint64_t iopCycles = total / 8u;
+         m_impl->eeCycleCarry = total % 8u;
+         if (iopCycles)
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 index cf4fdc6..b6d482a 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp

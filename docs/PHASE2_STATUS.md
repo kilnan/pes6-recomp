@@ -3,6 +3,54 @@
 Date: 2026-11-22/23. Legend: **[F]** verified here, **[I]** inference, **[?]** not determined.
 Nothing is left running. No pictures other than black frames yet.
 
+## Session 2 update (read this first; the sections further down are the earlier state)
+
+**"Queue 2 never drains" was not the wall [F].** With probes on the loader functions, the loader pipeline works:
+thread 8 (prio 28) reads, thread 9 (29) processes, thread 10 (30) runs callbacks, and the main thread yields to
+them every frame because `0x1210E0` (frame start) does `WaitSema(sem[0])`, which thread 8 only signals after a
+vblank callback (`0x1800E0`) has released it. All six boot files go through and `Pes6File_AllChannelsIdle`
+returns 1 (call 18, about 20 s of guest time). The earlier "never" came from runs that were too short / slower.
+
+**The real wall: boot sub-state 8 waits for a sound upload that never finishes [F].** Scene 0 (`0x1B4850`) is a
+10-step machine (sub-state at `0x510FD8`); step 8 polls `0x2D32A0` → `0x26DFF0`, which waits for the sound
+upload machine at `0x2558D0` (state at `0x58C5E8`). That machine sends commands to Konami's `AUDIO.IRX`
+(RPC 0x770): `0x21` chunk size, `0x23` start, then polls `0x1B` until the IOP says the chunk is in SPU2 RAM.
+The third chunk never completes: the IOP side calls `sceSdVoiceTrans(0, 0, iop=0, spu=0x5400, size=0)`, gets
+-100 and retries forever. Address and size come from EE globals `0x5843A0/0x5843A8`, filled by
+`0x251A70(0x8000)` → `0x255B80` → `j sceSifAllocIopHeap`.
+
+Three causes, all fixed:
+
+1. **Tail jumps bypassed every runtime override [F].** The stock recompiler turns `j func` into a direct C++ call,
+   so `replaceFunction` (SDK handlers, overlay hooks, probes) never saw those calls. 1,134 such sites in main
+   alone. `0x255B80` reached the game's own `sceSifAllocIopHeap` (an RPC to a heap server the runtime does not
+   emulate), which returned 0. Fix: `recomp/tools/postprocess.py` routes tail jumps to a function start through
+   `runtime->lookupFunction()`. Needs a full regeneration + rebuild (`recomp/regen_full.sh`, then ninja).
+2. **IRX modules got the wrong `start(argc, argv)` [F].** The IOP loader passed (argument byte count, raw bytes);
+   MODLOAD passes argv[0] = path plus one string per NUL-separated item. `CRI_ADXI.IRX` is loaded with
+   `thpri=39 sdinit=0 spucore=1` and saw none of it. Fixed in `iop_emulator.cpp` (patch).
+3. **`look_ctype_table` returned 0 [F]**, so `isdigit()` was false in every IRX: even with proper argv, CRI could
+   not parse `spucore=1`. Now returns the class bits. Result: CRI prints "SPU CORE Number = 1" and its AutoDMA
+   moved to core 1 (DMA 0x1F801500), leaving core 0 to `AUDIO.IRX`'s voice transfers, as on the console [I: the
+   game asks for core 1 explicitly, so sharing core 0 cannot have been intended].
+
+Also added (diagnostics, all env-gated, in the patch): formatted IOP `printf` (was printing the raw format
+string), `PS2X_IOP_TRACE_HW` (SPU2/DMA register writes), `PS2X_IOP_TRACE_WAKE`, `PS2X_IOP_BREAK=addr,...`
+(+`_MAX`, logs IOP registers at given PCs), timer-handler and DMA-completion lines under `PS2X_IOP_TRACE`.
+`tools/pes6_state.py <ram.bin>` prints scene stack, loaded modules, boot/sound states and loader channels.
+
+The patch also now contains the previous session's uncommitted IOP batching change (advance the IOP in
+2,048-cycle batches); it is why guest time runs near 46 frames per host second on this machine now.
+
+**PCSX2 [F]:** still unusable from the command line after the user opened it once. Even `PCSX2 -help` sits at
+0% CPU with a 204 KB footprint; `sample` shows the main thread inside "Rosetta Runtime Routines" before any
+PCSX2 code runs, inside and outside the tool sandbox. A freshly built x86_64 test binary runs fine under Rosetta,
+so Rosetta itself works. While it hangs, `syspolicyd` logs `Unable to initialize qtn_proc: 3` and
+`dispatch_mig_server returned 268435459` (exec policy check for the quarantined app). The quarantine flag is
+still `0181` (the "user approved" bit 0x40 is not set), and still no `~/Library/Application Support/PCSX2`
+exists, i.e. the app never got as far as writing settings when opened by hand either [I]. Route stopped as
+instructed; quarantine not touched.
+
 ## Where things stand
 
 | Goal | State |
