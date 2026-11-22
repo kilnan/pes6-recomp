@@ -113,7 +113,28 @@ namespace pes6
             if (++p.calls <= g_probeMax)
                 std::cerr << "[pes6:probe] t" << runtime->eeScheduler().currentThreadId() << " 0x" << std::hex << p.addr << " #" << std::dec << p.calls << std::hex << " a0=0x" << GPR_U32(ctx, 4)
                           << " a1=0x" << GPR_U32(ctx, 5) << " a2=0x" << GPR_U32(ctx, 6) << " a3=0x" << GPR_U32(ctx, 7) << " ra=0x"
-                          << GPR_U32(ctx, 31) << " sp=0x" << GPR_U32(ctx, 29) << std::dec << std::endl;
+                          << GPR_U32(ctx, 31) << " sp=0x" << GPR_U32(ctx, 29) << " s0=0x" << GPR_U32(ctx, 16) << " s2=0x" << GPR_U32(ctx, 18)
+                          << " s5=0x" << GPR_U32(ctx, 21) << std::dec << std::endl;
+            // PES6_WATCH_S2=<hex>: report the first probe calls on the main stack where $s2 differs from <hex>
+            static const uint32_t watchS2 = std::getenv("PES6_WATCH_S2") ? (uint32_t)std::strtoul(std::getenv("PES6_WATCH_S2"), nullptr, 16) : 0u;
+            static int watchHits = 0;
+            if (watchS2 != 0u && GPR_U32(ctx, 29) >= 0x01FF8000u)
+            {
+                static uint32_t lastGood = 0;
+                static uint64_t lastGoodCall = 0;
+                if (GPR_U32(ctx, 18) == watchS2)
+                {
+                    lastGood = p.addr;
+                    lastGoodCall = p.calls;
+                }
+                else if (lastGood != 0u && watchHits < 3)
+                {
+                    ++watchHits;
+                    std::cerr << "[pes6:watch] $s2=0x" << std::hex << GPR_U32(ctx, 18) << " at entry of 0x" << p.addr << " (call #" << std::dec
+                              << p.calls << ", ra=0x" << std::hex << GPR_U32(ctx, 31) << "); last probe of THIS function that saw the expected value: 0x"
+                              << lastGood << " call #" << std::dec << lastGoodCall << std::endl;
+                }
+            }
             // also report calls that arrive with an unusual stack pointer or return address (first 12)
             static uint32_t firstSp = 0, firstRa = 0, odd = 0;
             const uint32_t sp = GPR_U32(ctx, 29), ra = GPR_U32(ctx, 31);
@@ -124,7 +145,33 @@ namespace pes6
                 std::cerr << "[pes6:probe] 0x" << std::hex << p.addr << " call #" << std::dec << p.calls << std::hex << " differs: sp=0x" << sp
                           << " (first 0x" << firstSp << ") ra=0x" << ra << " (first 0x" << firstRa << ")" << std::dec << std::endl;
             }
+            // PES6_PROBE_ABI=1: check that the probed function preserves the callee-saved registers. Only judged
+            // when it comes back in one piece (pc == the return address it was called with, sp unchanged).
+            static const bool abi = std::getenv("PES6_PROBE_ABI") != nullptr;
+            if (!abi)
+            {
+                p.orig(rdram, ctx, runtime);
+                return;
+            }
+            uint32_t saved[9];
+            for (int r = 0; r < 8; ++r) saved[r] = GPR_U32(ctx, 16 + r);
+            saved[8] = GPR_U32(ctx, 30);
+            const uint32_t spIn = GPR_U32(ctx, 29), raIn = GPR_U32(ctx, 31);
             p.orig(rdram, ctx, runtime);
+            if (ctx->pc == raIn && GPR_U32(ctx, 29) == spIn)
+            {
+                static int violations = 0;
+                for (int r = 0; r < 9 && violations < 6; ++r)
+                {
+                    const int reg = r < 8 ? 16 + r : 30;
+                    if (GPR_U32(ctx, reg) != saved[r])
+                    {
+                        ++violations;
+                        std::cerr << "[pes6:abi] function 0x" << std::hex << p.addr << " returned to 0x" << raIn << " with $" << std::dec << reg
+                                  << std::hex << " changed 0x" << saved[r] << " -> 0x" << GPR_U32(ctx, reg) << " (call #" << std::dec << p.calls << ")" << std::endl;
+                    }
+                }
+            }
         }
         template <size_t... I>
         constexpr std::array<PS2Runtime::RecompiledFunction, sizeof...(I)> makeProbes(std::index_sequence<I...>)

@@ -10,13 +10,14 @@ PS2RECOMP_REV=e5636981a1c9de368f6b71e819c3dc188dfedbf4   # ran-j/PS2Recomp (GPL-
 PES6DECOMP_REV=f53cdc2ceecab0cc5187fbcda779cd24dc070420  # Subarasheese/pes6decomp: function inventories, input data only
 
 echo "== 1. extract the small disc files (the big archives are read in place from the ISO)"
-mkdir -p elf work/disc work/boot work/runs
+mkdir -p elf work/disc work/boot work/runs work/funcmaps work/dis
 ( cd work/disc && bsdtar -xf "$ROOT/$ISO" SYSTEM.CNF ROMLIST.DIR OVER.AFS IOP SLES_542.03 )
 cp work/disc/SLES_542.03 elf/SLES_542.03
 dd if=elf/SLES_542.03 of=work/main_seg.bin bs=2048 skip=1 2>/dev/null
 python3 -c "import os;os.truncate('work/main_seg.bin',0x2e9780)"
 python3 tools/extract_overlays.py work/disc/OVER.AFS work/overlays
 python3 recomp/tools/mk_boot_elf.py elf/SLES_542.03 work/boot/SLES_542.03
+mips-linux-gnu-objdump -D -b binary -m mips:5900 -EL --adjust-vma=0x100000 --stop-address=0x372900 work/main_seg.bin > work/dis/main.dis 2>/dev/null || echo "(objdump for MIPS not found: work/dis/main.dis skipped; only the analysis helpers need it)"
 
 echo "== 2. third-party checkouts (read them before building; neither is redistributed here)"
 mkdir -p ext

@@ -246,8 +246,20 @@ index f247ff9..b67919f 100644
      bool m_insideInterrupt = false;
      uint32_t m_pendingEeTimerInterrupts = 0;
      uint64_t m_eeCycle = 0;
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+index ea86a9c..072d07e 100644
+--- a/ps2xRuntime/include/runtime/ps2_memory.h
++++ b/ps2xRuntime/include/runtime/ps2_memory.h
+@@ -306,6 +306,7 @@ public:
+     // Hardware register interface
+     bool writeIORegister(uint32_t address, uint32_t value);
+     uint32_t readIORegister(uint32_t address);
++    void raiseIntcStat(uint32_t bits); // pes6-recomp patch
+ 
+     // EE timers advance from the scheduler's emulated EE-cycle clock. The
+     // returned mask uses bits 0..3 for newly raised TIM0..TIM3 interrupts.
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..0af7f72 100644
+index c5e31c4..0bc0fb7 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,3 +1,4 @@
@@ -390,6 +402,22 @@ index c5e31c4..0af7f72 100644
      processDueDeadlines();
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
+@@ -1867,6 +1946,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+         requestStop();
+         break;
+     case EeEventType::VBlankStart:
++        m_runtime.memory().raiseIntcStat(1u << 2u); // pes6-recomp patch
+         ++m_vsyncTick;
+         m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
+         if ((m_vsyncTick & 1u) != 0u)
+@@ -1906,6 +1986,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+         completeExternalWait(event.id, event.value, KE_OK);
+         break;
+     case EeEventType::VBlankEnd:
++        m_runtime.memory().raiseIntcStat(1u << 3u); // pes6-recomp patch
+         dispatchIrq(false, 3u);
+         break;
+     case EeEventType::Dmac:
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 index 9614016..4484f20 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
@@ -424,8 +452,47 @@ index 5110ee2..0de421d 100644
              ee.transferIfRequested(interruptSafe);
          }
  
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 37b6a4d..e14d49d 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -1198,6 +1198,21 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+         return true;
+     }
+ 
++    // pes6-recomp patch: INTC_STAT is write-one-to-clear and INTC_MASK is write-one-to-toggle. Stored as plain
++    // values, the SDK's "clear the VBLANK bit, then wait for it" loop (libgraph vsync wait) saw the bit it had
++    // just written and returned at once, leaving its SetVSyncFlag pointers (stack locals) registered; the next
++    // vblank then wrote the flag and tick count into whatever frames occupied that stack by then.
++    if (address == 0x1000F000u)
++    {
++        m_ioRegisters[address] = (m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u) & ~value;
++        return true;
++    }
++    if (address == 0x1000F010u)
++    {
++        m_ioRegisters[address] = (m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u) ^ (value & 0xFFFFu);
++        return true;
++    }
++
+     if (address == 0x1000E010u)
+     {
+         const uint32_t current = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;
+@@ -1905,6 +1920,12 @@ void PS2Memory::processPendingTransfers()
+     }
+ }
+ 
++// pes6-recomp patch: interrupt sources latch their bit in INTC_STAT.
++void PS2Memory::raiseIntcStat(uint32_t bits)
++{
++    m_ioRegisters[0x1000F000u] |= bits;
++}
++
+ void PS2Memory::queueCompletedDmacCause(uint32_t cause)
+ {
+     std::lock_guard<std::mutex> lock(m_completedDmacMutex);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..edcb25d 100644
+index 45cb9d2..7570bf9 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -728,6 +728,12 @@ bool PS2Runtime::initialize(const char *title)
@@ -466,7 +533,7 @@ index 45cb9d2..edcb25d 100644
  uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
  {
      if (size == 0u)
-@@ -2357,6 +2381,166 @@ void PS2Runtime::run()
+@@ -2357,6 +2381,175 @@ void PS2Runtime::run()
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
@@ -594,6 +661,15 @@ index 45cb9d2..edcb25d 100644
 +                  << " ra=0x" << m_debugRa.load(std::memory_order_relaxed)
 +                  << " sp=0x" << m_debugSp.load(std::memory_order_relaxed) << std::dec << std::endl;
 +        {
++            if (const char *ramPath = std::getenv("PS2X_HEADLESS_RAMDUMP"))
++            {
++                if (FILE *f = std::fopen(ramPath, "wb"))
++                {
++                    std::fwrite(m_memory.getRDRAM(), 1, PS2_RAM_SIZE, f);
++                    std::fclose(f);
++                    std::cerr << "[headless] guest RAM written to " << ramPath << std::endl;
++                }
++            }
 +            static const std::pair<const char *, uint32_t> kRegs[] = {
 +                {"D_CTRL", 0x1000E000u}, {"D_STAT", 0x1000E010u}, {"D_PCR", 0x1000E020u}, {"D_ENABLER", 0x1000F520u},
 +                {"D1_CHCR", 0x10009000u}, {"D1_MADR", 0x10009010u}, {"D1_QWC", 0x10009020u}, {"D1_TADR", 0x10009030u},
