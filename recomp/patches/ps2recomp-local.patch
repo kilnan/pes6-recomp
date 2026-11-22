@@ -1,3 +1,218 @@
+diff --git a/ps2xIOP/src/emulator/core/iop_kernel.cpp b/ps2xIOP/src/emulator/core/iop_kernel.cpp
+index 4832d8f..eb47d78 100644
+--- a/ps2xIOP/src/emulator/core/iop_kernel.cpp
++++ b/ps2xIOP/src/emulator/core/iop_kernel.cpp
+@@ -1,3 +1,5 @@
++#include <cstdlib>
++#include <cstdio>
+ #include "iop_kernel.h"
+ 
+ #include "iop_memory.h"
+@@ -99,6 +101,7 @@ namespace ps2x::iop::detail
+             thread.cpu.gpr[29] = alignUp(thread.stackBase + thread.stackSize, 16u) - 16u;
+             thread.cpu.gpr[31] = kThreadReturnSentinel;
+             thread.state = IopThreadState::Ready;
++            thread.lastScheduledCycle = currentCycle;
+             setV0(0);
+             return true;
+         }
+@@ -669,6 +672,16 @@ namespace ps2x::iop::detail
+         cpu.yielded = true;
+     }
+ 
++    // pes6-recomp patch: diagnostics only (PS2X_IOP_TRACE)
++    void IopKernel::debugDumpThreads(const char *tag, uint64_t cycle) const
++    {
++        std::fprintf(stderr, "[IOP:threads] %s cycle=%llu\n", tag, static_cast<unsigned long long>(cycle));
++        for (const auto &[id, thread] : m_threads)
++            std::fprintf(stderr, "[IOP:threads]   id=%d prio=%u state=%d entry=0x%06x pc=0x%06x ra=0x%06x wait=%d wake=%llu\n", id,
++                         thread.priority, static_cast<int>(thread.state), thread.entry, thread.cpu.pc, thread.cpu.gpr[31],
++                         thread.waitId, static_cast<unsigned long long>(thread.wakeCycle));
++    }
++
+     IopThread *IopKernel::beginNextReady(uint64_t currentCycle)
+     {
+         for (auto &[id, thread] : m_threads)
+@@ -689,6 +702,57 @@ namespace ps2x::iop::detail
+         if (next == nullptr)
+             return nullptr;
+ 
++        // pes6-recomp patch (deviation from strict IOP priority scheduling): a Ready thread that has not been
++        // given the CPU for 300k cycles gets a 100k-cycle quantum even if a higher-priority thread is still Ready.
++        // In PES6 the CRI ADX thread (priority 39) never goes idle under this emulator and would otherwise
++        // starve Konami's AUDIO.IRX threads (40/41) forever, so their RPC server is never registered.
++        static const bool reliefEnabled = std::getenv("PS2X_IOP_STARVATION_RELIEF") != nullptr; // off by default
++        if (!reliefEnabled)
++        {
++            next->lastScheduledCycle = currentCycle;
++            m_currentThread = next;
++            next->state = IopThreadState::Running;
++            next->cpu.stopped = false;
++            next->cpu.yielded = false;
++            return next;
++        }
++        constexpr uint64_t kStarvationCycles = 300000u;
++        constexpr uint64_t kReliefQuantum = 100000u; // the caller hands out very short slices; keep the pick
++        static int reliefThreadId = 0;
++        static uint64_t reliefUntil = 0;
++        if (reliefThreadId != 0 && currentCycle < reliefUntil)
++        {
++            const auto relief = m_threads.find(reliefThreadId);
++            if (relief != m_threads.end() && relief->second.state == IopThreadState::Ready)
++            {
++                next = &relief->second;
++                next->lastScheduledCycle = currentCycle;
++                m_currentThread = next;
++                next->state = IopThreadState::Running;
++                next->cpu.stopped = false;
++                next->cpu.yielded = false;
++                return next;
++            }
++            reliefThreadId = 0;
++        }
++        IopThread *const strict = next;
++        for (auto &[id, thread] : m_threads)
++        {
++            if (thread.state == IopThreadState::Ready && &thread != next &&
++                currentCycle > thread.lastScheduledCycle + kStarvationCycles &&
++                (next->lastScheduledCycle + kStarvationCycles >= currentCycle ||
++                 thread.lastScheduledCycle < next->lastScheduledCycle))
++            {
++                next = &thread;
++            }
++        }
++        if (next != strict)
++        {
++            reliefThreadId = next->id;
++            reliefUntil = currentCycle + kReliefQuantum;
++        }
++        next->lastScheduledCycle = currentCycle;
++
+         m_currentThread = next;
+         next->state = IopThreadState::Running;
+         next->cpu.stopped = false;
+diff --git a/ps2xIOP/src/emulator/core/iop_kernel.h b/ps2xIOP/src/emulator/core/iop_kernel.h
+index 4977102..4ddde90 100644
+--- a/ps2xIOP/src/emulator/core/iop_kernel.h
++++ b/ps2xIOP/src/emulator/core/iop_kernel.h
+@@ -41,6 +41,7 @@ namespace ps2x::iop::detail
+         uint32_t waitMode = 0;
+         uint32_t waitResultAddress = 0;
+         int wakeupCount = 0;
++        uint64_t lastScheduledCycle = 0; // pes6-recomp patch: starvation relief
+     };
+ 
+     class IopKernel
+@@ -49,6 +50,7 @@ namespace ps2x::iop::detail
+         explicit IopKernel(IopMemory &memory) noexcept;
+ 
+         void reset();
++        void debugDumpThreads(const char *tag, uint64_t cycle) const; // pes6-recomp patch: diagnostics
+ 
+         [[nodiscard]] bool dispatchThreadImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle);
+         [[nodiscard]] bool dispatchSemaphoreImport(uint16_t ordinal, IopCpuState &cpu);
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index 25e9b36..fd2586b 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -1,3 +1,5 @@
++#include <cstdio>
++#include <cstdlib>
+ #include "iop_memory.h"
+ 
+ #include <algorithm>
+@@ -269,10 +271,27 @@ namespace ps2x::iop::detail
+         const uint32_t wordsPerBlock = std::max<uint32_t>(blockControl & 0xFFFFu, 1u);
+         const uint32_t blockCount = std::max<uint32_t>(blockControl >> 16u, 1u);
+         const uint64_t transferWords = static_cast<uint64_t>(wordsPerBlock) * blockCount;
++        // pes6-recomp patch: in AutoDMA (streaming input) mode the SPU2 drains the block at playback rate,
++        // 48 kHz stereo 16-bit = 192,000 bytes/s, i.e. 192 IOP cycles per byte at 36.864 MHz. Completing it at
++        // bus speed makes a streaming driver (CRI ADX here) refill without pause and occupy the IOP forever.
++        const uint32_t admasAddress = 0x1F9001B0u + (secondCore ? 0x400u : 0u);
++        uint32_t admas = 0u;
++        if (const auto current = m_hardware.find(admasAddress & ~3u); current != m_hardware.end())
++            admas = (current->second >> ((admasAddress & 2u) * 8u)) & 0xFFFFu;
++        const uint64_t busDelay = std::max<uint64_t>(transferWords * 2u, 64u);
++        const uint64_t playbackDelay = transferWords * 4u * 192u;
+         m_dmaStart = DmaStart{
+             secondCore ? kDmaSpu1Irq : kDmaSpu0Irq,
+-            std::max<uint64_t>(transferWords * 2u, 64u),
++            admas != 0u ? playbackDelay : busDelay,
+         };
++        if (std::getenv("PS2X_IOP_TRACE") != nullptr)
++        {
++            static int shown = 0;
++            if (shown++ < 12)
++                std::fprintf(stderr, "[IOP:spu2] DMA start core=%d words=%llu admas=0x%x delay=%llu\n", secondCore ? 1 : 0,
++                             static_cast<unsigned long long>(transferWords), admas,
++                             static_cast<unsigned long long>(admas != 0u ? playbackDelay : busDelay));
++        }
+     }
+ 
+     std::optional<IopMemory::DmaStart> IopMemory::takeDmaStart() noexcept
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index e5f63a9..6308d0f 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -1,3 +1,5 @@
++#include <cstdio>
++#include <cstdlib>
+ #include "iop_emulator.h"
+ #include "imports/iop_cdvd.h"
+ #include "core/iop_cpu.h"
+@@ -558,6 +560,13 @@ namespace ps2x::iop::detail
+             try
+             {
+                 const uint64_t target = totalCycles + cycles;
++                static const bool traceThreads = std::getenv("PS2X_IOP_TRACE") != nullptr; // pes6-recomp patch
++                static uint64_t nextDump = 0;
++                if (traceThreads && totalCycles >= nextDump)
++                {
++                    kernel.debugDumpThreads("periodic", totalCycles);
++                    nextDump = totalCycles + 4000000ull;
++                }
+                 while (totalCycles < target)
+                 {
+                     servicePendingDmaInterrupts();
+@@ -582,9 +591,18 @@ namespace ps2x::iop::detail
+                         ++totalCycles;
+                 }
+             }
+-            catch (...)
++            catch (const std::exception &e)
+             {
+                 // Runtime scheduling must never throw through EeScheduler::accountCycles().
++                static int reported = 0; // pes6-recomp patch: do not swallow silently
++                if (reported++ < 5)
++                    std::fprintf(stderr, "[IOP] exception in runCycles: %s\n", e.what());
++            }
++            catch (...)
++            {
++                static int reported = 0;
++                if (reported++ < 5)
++                    std::fprintf(stderr, "[IOP] unknown exception in runCycles\n");
+             }
+         }
+ 
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index cf4fdc6..b6d482a 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -1,3 +1,5 @@
++#include <cstdio>
++#include <cstdlib>
+ #include "iop_rpc.h"
+ 
+ #include "../core/iop_cpu.h"
+@@ -221,6 +223,8 @@ namespace ps2x::iop::detail
+             server.callbackBuffer = m_memory.read32(stackPointer + 20u);
+             server.queue = m_memory.read32(stackPointer + 24u);
+             m_servers[server.sid] = server;
++            if (std::getenv("PS2X_IOP_TRACE") != nullptr) // pes6-recomp patch: diagnostics only
++                std::fprintf(stderr, "[IOP:rpc] sceSifRegisterRpc sid=0x%08x func=0x%08x\n", server.sid, server.function);
+             if (server.serverData != 0u)
+             {
+                 m_memory.write32(server.serverData + 0x20u, server.sid);
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
 index 4b9242c..c5115af 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
@@ -11,6 +226,170 @@ index 4b9242c..c5115af 100644
  
      void drainCompletedDmacHandlers(uint8_t *rdram);
  
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index f247ff9..b67919f 100644
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -382,6 +382,7 @@ private:
+     void makeReady(GuestThread &thread, int result, bool interruptSafe);
+     void requestPreemptionIfHigher(const GuestThread &readyThread, bool interruptSafe);
+     void applyPendingPreemption();
++    bool currentThreadInsideInterrupt(); // pes6-recomp patch
+     void processPendingEvents();
+     void processDueDeadlines();
+     void processEvent(const EeEvent &event);
+@@ -423,6 +424,7 @@ private:
+     int m_currentThreadId = 0;
+     bool m_rescheduleRequested = false;
+     bool m_timeSliceExpired = false;
++    int m_reliefSkipThreadId = 0; // pes6-recomp patch (experiment)
+     bool m_insideInterrupt = false;
+     uint32_t m_pendingEeTimerInterrupts = 0;
+     uint64_t m_eeCycle = 0;
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index c5e31c4..0af7f72 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "runtime/ee_scheduler.h"
+ 
+ #include "ps2_log.h"
+@@ -314,6 +315,13 @@ void EeScheduler::run()
+         }
+ 
+         processPendingEvents();
++        // pes6-recomp patch: an interrupt handler runs to completion before any thread switch. Without this a
++        // handler that readies a higher-priority thread is itself descheduled half-way, and if its owner thread
++        // has a low priority the handler never finishes (seen: timer handler parked on a starved thread).
++        if (m_rescheduleRequested && m_currentThreadId != 0 && currentThreadInsideInterrupt())
++        {
++            continue;
++        }
+         if (m_rescheduleRequested && m_currentThreadId != 0)
+         {
+             GuestThread *preempted = currentThread();
+@@ -384,6 +392,17 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+         return true;
+     }
+ 
++    // pes6-recomp patch, EXPERIMENT (off unless PS2X_EE_STARVATION_RELIEF is set; not real EE behaviour): at the
++    // end of a time slice let the best lower-priority Ready thread run for one slice.
++    static const bool relief = std::getenv("PS2X_EE_STARVATION_RELIEF") != nullptr;
++    if (relief && running != nullptr && running->invocations.empty() && hasReadyAtOrAbovePriority(kPriorityCount - 1))
++    {
++        m_reliefSkipThreadId = running->id;
++        m_rescheduleRequested = true;
++        m_timeSliceExpired = true;
++        return true;
++    }
++
+     renewTimeSlice();
+     return false;
+ }
+@@ -1240,6 +1259,16 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+     if (cause < 32u)
+     {
+         uint32_t &mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
++        if (dmac && cause < 10u)
++        {
++            // pes6-recomp patch: keep the D_STAT mask bit in step (writing 1 toggles it).
++            const uint32_t bit = 1u << (16u + cause);
++            const bool current = (m_runtime.memory().readIORegister(0x1000E010u) & bit) != 0u;
++            if (current != enabled)
++            {
++                m_runtime.memory().write32(0x1000E010u, bit);
++            }
++        }
+         if (enabled)
+         {
+             mask |= 1u << cause;
+@@ -1255,7 +1284,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+ void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
+ {
+     assertExecutor();
+-    const uint32_t mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
++    uint32_t mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
++    if (dmac)
++    {
++        // pes6-recomp patch: the D_STAT mask bits are what really gates DMAC interrupts. PES6 calls
++        // DisableDmac(1) and later re-enables channel 1 by toggling the D_STAT mask bit itself.
++        mask |= (m_runtime.memory().readIORegister(0x1000E010u) >> 16u) & 0x3FFu;
++    }
+     if (cause < 32u && (mask & (1u << cause)) == 0u)
+     {
+         return;
+@@ -1613,6 +1648,25 @@ void EeScheduler::removeReady(GuestThread &item)
+ 
+ GuestThread *EeScheduler::selectReady()
+ {
++    const int skip = m_reliefSkipThreadId;
++    m_reliefSkipThreadId = 0;
++    if (skip != 0)
++    {
++        for (auto &queue : m_readyQueues)
++        {
++            for (auto it = queue.begin(); it != queue.end(); ++it)
++            {
++                if (*it != skip)
++                {
++                    const int id = *it;
++                    queue.erase(it);
++                    GuestThread *selected = thread(id);
++                    assert(selected != nullptr);
++                    return selected;
++                }
++            }
++        }
++    }
+     for (auto &queue : m_readyQueues)
+     {
+         if (queue.empty())
+@@ -1720,12 +1774,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
+     }
+ }
+ 
++bool EeScheduler::currentThreadInsideInterrupt()
++{
++    GuestThread *self = currentThread();
++    if (self == nullptr)
++    {
++        return false;
++    }
++    for (const GuestInvocation &invocation : self->invocations)
++    {
++        if (invocation.kind == GuestInvocationKind::Interrupt)
++        {
++            return true;
++        }
++    }
++    return false;
++}
++
+ void EeScheduler::applyPendingPreemption()
+ {
+     if (!m_rescheduleRequested)
+     {
+         return;
+     }
++    if (currentThreadInsideInterrupt())
++    {
++        return; // pes6-recomp patch: see the run loop
++    }
+     if (m_currentThreadId == 0)
+     {
+         m_rescheduleRequested = false;
+@@ -1743,6 +1818,10 @@ void EeScheduler::applyPendingPreemption()
+ void EeScheduler::processPendingEvents()
+ {
+     assertExecutor();
++    // pes6-recomp patch: DMA completions raised outside a guest store to a DMAC register (deferred VIF1/GIF
++    // processing) were only turned into handler calls by the NEXT such store. A program that then waits for
++    // the completion without touching DMAC registers (PES6's display-list queue) waited forever.
++    m_runtime.drainCompletedDmacHandlers(m_rdram);
+     processDueDeadlines();
+     const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
+     m_pendingEeTimerInterrupts = 0u;
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 index 9614016..4484f20 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
@@ -29,8 +408,24 @@ index 9614016..4484f20 100644
          scheduler.setupCurrentThread(initialStack, stackSize, getRegU32(ctx, 28));
          setReturnU32(ctx, sp);
      }
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
+index 5110ee2..0de421d 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
+@@ -112,7 +112,10 @@ namespace ps2_syscalls
+             const int priority = static_cast<int>(getRegU32(ctx, 5));
+             int oldPriority = 0;
+             const int result = ee.changePriority(id, priority, interruptSafe, oldPriority);
+-            setReturnS32(ctx, result);
++            // pes6-recomp patch: the EE kernel returns the PREVIOUS priority on success. CRI ADX saves that
++            // value when it raises the caller's priority for a critical section and passes it back to restore;
++            // with 0 returned the restore is rejected and the caller keeps the raised priority for good.
++            setReturnS32(ctx, result == KE_OK ? oldPriority : result);
+             ee.transferIfRequested(interruptSafe);
+         }
+ 
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..0fb6c74 100644
+index 45cb9d2..edcb25d 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -728,6 +728,12 @@ bool PS2Runtime::initialize(const char *title)
@@ -71,7 +466,7 @@ index 45cb9d2..0fb6c74 100644
  uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
  {
      if (size == 0u)
-@@ -2357,6 +2381,71 @@ void PS2Runtime::run()
+@@ -2357,6 +2381,166 @@ void PS2Runtime::run()
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
@@ -105,8 +500,82 @@ index 45cb9d2..0fb6c74 100644
 +        }
 +        const auto started = std::chrono::steady_clock::now();
 +        const char *reason = "game thread returned";
++        // Frame capture: PS2X_HEADLESS_FRAME_DIR=<dir> writes the GS presentation frame as PNG every
++        // PS2X_HEADLESS_FRAME_EVERY vblanks (default 50). stb_image_write via raylib; no window involved.
++        const char *frameDir = std::getenv("PS2X_HEADLESS_FRAME_DIR");
++        uint64_t frameEvery = 50u;
++        if (const char *every = std::getenv("PS2X_HEADLESS_FRAME_EVERY"))
++        {
++            frameEvery = std::max<uint64_t>(1u, std::strtoull(every, nullptr, 10));
++        }
++        uint64_t nextFrameTick = frameEvery;
++        uint32_t framesWritten = 0u;
++        std::vector<uint8_t> framePixels;
++        auto captureFrame = [&](uint64_t tick)
++        {
++            framePixels.clear();
++            uint32_t width = 0u, height = 0u, displayFbp = 0u, sourceFbp = 0u;
++            bool preferred = false;
++            gs().latchHostPresentationFrame();
++            if (!gs().copyLatchedHostPresentationFrame(framePixels, width, height, &displayFbp, &sourceFbp, &preferred) ||
++                width == 0u || height == 0u || framePixels.size() < static_cast<size_t>(width) * height * 4u)
++            {
++                std::cerr << "[headless] vblank " << tick << ": no presentation frame" << std::endl;
++                return;
++            }
++            size_t nonBlack = 0u;
++            for (size_t i = 0; i + 3u < static_cast<size_t>(width) * height * 4u; i += 4u)
++            {
++                nonBlack += (framePixels[i] | framePixels[i + 1u] | framePixels[i + 2u]) != 0u ? 1u : 0u;
++                framePixels[i + 3u] = 255u; // the GS alpha channel is not coverage; make the PNG opaque
++            }
++            if (std::getenv("PS2X_HEADLESS_VRAM") != nullptr)
++            {
++                // Diagnostics: is anything in GS memory at all, and where is the display reading from?
++                const uint8_t *vram = m_memory.getGSVRAM();
++                size_t used = 0u;
++                size_t perMb[4] = {0u, 0u, 0u, 0u};
++                for (size_t i = 0; vram != nullptr && i < PS2_GS_VRAM_SIZE; i += 4u)
++                {
++                    if ((vram[i] | vram[i + 1u] | vram[i + 2u]) != 0u)
++                    {
++                        ++used;
++                        ++perMb[i >> 20u];
++                    }
++                }
++                const GSRegisters &regs = m_memory.gs();
++                std::cerr << "[headless] vram non-zero RGB words=" << used << " per MB=" << perMb[0] << "/" << perMb[1] << "/"
++                          << perMb[2] << "/" << perMb[3] << std::hex << " pmode=0x" << regs.pmode << " dispfb1=0x" << regs.dispfb1
++                          << " display1=0x" << regs.display1 << " dispfb2=0x" << regs.dispfb2 << " display2=0x" << regs.display2
++                          << " bgcolor=0x" << regs.bgcolor << std::dec << std::endl;
++                char raw[1024];
++                std::snprintf(raw, sizeof(raw), "%s/vram_%06llu.bin", frameDir, static_cast<unsigned long long>(tick));
++                if (FILE *f = std::fopen(raw, "wb"))
++                {
++                    std::fwrite(vram, 1, PS2_GS_VRAM_SIZE, f);
++                    std::fclose(f);
++                }
++            }
++            char path[1024];
++            std::snprintf(path, sizeof(path), "%s/frame_%06llu.png", frameDir, static_cast<unsigned long long>(tick));
++            Image image{framePixels.data(), static_cast<int>(width), static_cast<int>(height), 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
++            SetTraceLogLevel(LOG_WARNING);
++            const bool ok = ExportImage(image, path);
++            ++framesWritten;
++            std::cerr << "[headless] vblank " << tick << ": " << width << "x" << height << " fbp=0x" << std::hex << displayFbp
++                      << std::dec << " non-black pixels=" << nonBlack << (ok ? " -> " : " (write FAILED) ") << path << std::endl;
++        };
 +        while (!headlessFinished.load(std::memory_order_acquire))
 +        {
++            if (frameDir != nullptr)
++            {
++                const uint64_t tick = m_eeScheduler->currentVSyncTick();
++                if (tick >= nextFrameTick)
++                {
++                    captureFrame(tick);
++                    nextFrameTick = tick + frameEvery;
++                }
++            }
 +            if (isStopRequested())
 +            {
 +                reason = "stop requested";
@@ -124,6 +593,27 @@ index 45cb9d2..0fb6c74 100644
 +                  << " pc=0x" << std::hex << m_debugPc.load(std::memory_order_relaxed)
 +                  << " ra=0x" << m_debugRa.load(std::memory_order_relaxed)
 +                  << " sp=0x" << m_debugSp.load(std::memory_order_relaxed) << std::dec << std::endl;
++        {
++            static const std::pair<const char *, uint32_t> kRegs[] = {
++                {"D_CTRL", 0x1000E000u}, {"D_STAT", 0x1000E010u}, {"D_PCR", 0x1000E020u}, {"D_ENABLER", 0x1000F520u},
++                {"D1_CHCR", 0x10009000u}, {"D1_MADR", 0x10009010u}, {"D1_QWC", 0x10009020u}, {"D1_TADR", 0x10009030u},
++                {"D2_CHCR", 0x1000A000u}, {"D2_QWC", 0x1000A020u}, {"D2_TADR", 0x1000A030u},
++                {"VIF1_STAT", 0x10003C00u}, {"VIF1_ERR", 0x10003C20u}, {"GIF_STAT", 0x10003020u}};
++            std::cerr << "[headless] io:" << std::hex;
++            for (const auto &[name, address] : kRegs)
++            {
++                std::cerr << " " << name << "=0x" << m_memory.readIORegister(address);
++            }
++            std::cerr << std::dec << " dmaStarts=" << m_memory.dmaStartCount() << " gifCopies=" << m_memory.gifCopyCount()
++                      << " gsWrites=" << m_memory.gsWriteCount() << " vifWrites=" << m_memory.vifWriteCount() << std::endl;
++            const auto snap = m_eeScheduler->snapshot();
++            for (const auto &t : snap.threads)
++            {
++                std::cerr << "[headless] EE thread " << t.id << " status=" << static_cast<int>(t.status) << " prio=" << t.currentPriority
++                          << " wait=" << static_cast<int>(t.waitReason) << ":" << t.waitId << std::hex << " entry=0x" << t.entry
++                          << " pc=0x" << t.pc << " ra=0x" << t.ra << " sp=0x" << t.sp << std::dec << " inv=" << t.invocationDepth << std::endl;
++            }
++        }
 +        requestStop();
 +        for (int i = 0; i < 400 && !headlessFinished.load(std::memory_order_acquire); ++i)
 +        {

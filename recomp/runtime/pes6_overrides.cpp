@@ -4,6 +4,7 @@
 #include "ps2_runtime_macros.h"
 #include "ps2_stubs.h"
 #include "ps2_syscalls.h"
+#include "runtime/ee_scheduler.h"
 
 #include <array>
 #include <cstdlib>
@@ -72,7 +73,20 @@ namespace pes6
                 const uint32_t fmt = GPR_U32(ctx, 4) & 0x01FFFFFFu;
                 std::cerr << "[guest printf] " << std::string((const char *)rdram + fmt, strnlen((const char *)rdram + fmt, 240)) << std::endl;
             }
+            const uint32_t a0 = GPR_U32(ctx, 4), a1 = GPR_U32(ctx, 5);
+            // Same contract as the wrapper stock PS2Recomp generates around a bound handler: the return address
+            // goes into ctx->pc BEFORE the handler runs. Handlers that wait or run guest callbacks save the
+            // context and unwind; if pc still pointed at the handler, the thread would re-enter it on resume
+            // (seen: 36 million sceSifBindRpc calls and 500,000 sceSifCallRpc calls from single call sites).
+            ctx->pc = GPR_U32(ctx, 31);
             k_sdk[I].fn(rdram, ctx, runtime);
+            if (g_trace && k_sdk[I].addr == 0x001090C8u && (n % 4000000u) == 0u) // sceSifBindRpc retry loops
+            {
+                uint32_t server = 0;
+                std::memcpy(&server, rdram + ((a0 + 36u) & 0x01FFFFFFu), 4);
+                std::cerr << "[pes6:sdk] sceSifBindRpc #" << n << " sid=0x" << std::hex << a1 << " client=0x" << a0 << " -> v0=0x"
+                          << GPR_U32(ctx, 2) << " client.server=0x" << server << std::dec << std::endl;
+            }
         }
 
         template <size_t... I>
@@ -90,13 +104,14 @@ namespace pes6
         struct Probe { uint32_t addr; PS2Runtime::RecompiledFunction orig; uint64_t calls; };
         Probe g_probes[kMaxProbe] = {};
         size_t g_probeCount = 0;
+        uint64_t g_probeMax = 6;
 
         template <size_t I>
         void probeThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             Probe &p = g_probes[I];
-            if (++p.calls <= 6)
-                std::cerr << "[pes6:probe] 0x" << std::hex << p.addr << " #" << std::dec << p.calls << std::hex << " a0=0x" << GPR_U32(ctx, 4)
+            if (++p.calls <= g_probeMax)
+                std::cerr << "[pes6:probe] t" << runtime->eeScheduler().currentThreadId() << " 0x" << std::hex << p.addr << " #" << std::dec << p.calls << std::hex << " a0=0x" << GPR_U32(ctx, 4)
                           << " a1=0x" << GPR_U32(ctx, 5) << " a2=0x" << GPR_U32(ctx, 6) << " a3=0x" << GPR_U32(ctx, 7) << " ra=0x"
                           << GPR_U32(ctx, 31) << " sp=0x" << GPR_U32(ctx, 29) << std::dec << std::endl;
             // also report calls that arrive with an unusual stack pointer or return address (first 12)
@@ -124,6 +139,8 @@ namespace pes6
         const char *env = std::getenv("PES6_PROBE");
         if (!env)
             return;
+        if (const char *m = std::getenv("PES6_PROBE_MAX"))
+            g_probeMax = std::strtoull(m, nullptr, 10);
         std::string list(env);
         size_t pos = 0;
         while (pos < list.size() && g_probeCount < kMaxProbe)

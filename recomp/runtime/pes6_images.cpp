@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <cstdlib>
+#include <iterator>
+#include <unordered_map>
 #include <vector>
 
 // The dense table the PS2Recomp runtime dispatches through. The stock recompiler emits one per ELF;
@@ -31,6 +34,45 @@ namespace pes6
         uint32_t g_activations = 0;
 
         inline uint32_t slotOf(uint32_t addr) { return (addr - kTableBase) >> 2; }
+
+        // PES6_RANGE_TRACE=lo-hi (hex): count every dispatch into [lo,hi) by entry address. All entries in the
+        // range share one thunk; ctx->pc at entry is the address being dispatched (function start or resume point).
+        uint32_t g_traceLo = 0, g_traceHi = 0;
+        std::unordered_map<uint32_t, PS2Runtime::RecompiledFunction> g_traceOrig;
+        std::unordered_map<uint32_t, uint64_t> g_traceCount;
+        std::vector<uint32_t> g_traceOrder;
+
+        void rangeTraceThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t addr = ctx->pc;
+            const auto it = g_traceOrig.find(addr);
+            if (it == g_traceOrig.end())
+            {
+                runtime->reportMissingFunction(rdram, ctx, addr, addr, PS2Runtime::GuestBranchKind::DirectJump, "range-trace");
+                runtime->requestStop();
+                return;
+            }
+            if (++g_traceCount[addr] == 1u)
+                g_traceOrder.push_back(addr);
+            it->second(rdram, ctx, runtime);
+        }
+
+        void applyRangeTrace(uint32_t lo, uint32_t hi)
+        {
+            if (g_traceHi == 0u)
+                return;
+            lo = std::max({lo, g_traceLo, kTableBase}) & ~3u;
+            hi = std::min({hi, g_traceHi, kTableEnd});
+            for (uint32_t a = lo; a < hi; a += 4u)
+            {
+                PS2Runtime::RecompiledFunction &e = g_ps2RecompiledFunctionTable[slotOf(a)];
+                if (e != nullptr && e != rangeTraceThunk)
+                {
+                    g_traceOrig[a] = e;
+                    e = rangeTraceThunk;
+                }
+            }
+        }
 
         void writeEntries(const Image &im)
         {
@@ -135,9 +177,16 @@ namespace pes6
             std::cerr << "[pes6] loader routine 0x1FCEE0 is not in this build" << std::endl;
             return false;
         }
+        if (const char *range = std::getenv("PES6_RANGE_TRACE"))
+        {
+            g_traceLo = static_cast<uint32_t>(std::strtoul(range, nullptr, 16));
+            const char *dash = std::strchr(range, '-');
+            g_traceHi = dash ? static_cast<uint32_t>(std::strtoul(dash + 1, nullptr, 16)) : 0u;
+        }
         runtime.replaceFunction(kOverlayPostLoad, hookPostLoad);
         if (g_origSlotRelease)
             runtime.replaceFunction(kSlotRelease, hookSlotRelease);
+        applyRangeTrace(res->textLo, res->textHi);
         std::cerr << "[pes6] " << registry().size() << " image(s) linked:";
         for (const Image &im : registry())
             std::cerr << " " << im.name << "(" << im.functionsBuilt << "/" << im.functionsTotal << ")";
@@ -167,7 +216,10 @@ namespace pes6
         {
             if (im.mwId == id && im.load == load)
             {
+                for (auto it = g_traceOrig.begin(); it != g_traceOrig.end();)
+                    it = (it->first >= load && it->first < end) ? g_traceOrig.erase(it) : std::next(it);
                 writeEntries(im);
+                applyRangeTrace(im.textLo, im.textHi);
                 g_active.push_back(&im);
                 std::cerr << "[pes6] activated " << im.name << ": " << im.entryCount << " table entries, "
                           << im.functionsBuilt << "/" << im.functionsTotal << " functions built" << std::endl;
@@ -185,6 +237,19 @@ namespace pes6
         for (const Image *im : g_active)
             os << " " << im->name;
         os << std::endl;
+        if (g_traceHi != 0u)
+        {
+            os << "[pes6:trace] " << g_traceOrder.size() << " distinct entries dispatched in [0x" << std::hex << g_traceLo << ",0x"
+               << g_traceHi << "), in first-seen order (addr:count):" << std::dec;
+            size_t n = 0;
+            for (uint32_t a : g_traceOrder)
+            {
+                if ((n++ % 8u) == 0u)
+                    os << "\n[pes6:trace]  ";
+                os << " " << std::hex << a << std::dec << ":" << g_traceCount[a];
+            }
+            os << std::endl;
+        }
     }
 
     void missingDirect(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t address, const char *image)
