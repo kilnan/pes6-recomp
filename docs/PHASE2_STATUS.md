@@ -77,6 +77,40 @@ taken from DIRECT/DIRECTHL payloads (or from the rest of a DIRECT cut at a buffe
 Text and colours are right: `work/frames_s/frame_000300.png` (PAL dialog: "Start Game / Test NTSC(60Hz) / ..."),
 `work/frames_s/frame_000600.png` ("MEMORY CARD slot 1-A / Memory card (PS2) not found. ...").
 
+**Past the memory-card check to the logos [F].** Script `recomp/harness/pad/to_title_c.txt`: CROSS on the PAL
+dialog, CROSS on "Memory card (PS2) not found", DOWN+CROSS = Cancel on "Check memory card (PS2) again? Retry/Cancel"
+(Retry loops). Then `title.ovl` loads, scene 3 runs the logo sequence: KONAMI logo (`work/frames_u/frame_001350.png`,
+`frame_001550.png`; thin diagonal seam between its two triangles = minor rasteriser gap) and the JFA licence screen
+(`work/frames_v/frame_003000.png`).
+
+**Freeze on the JFA screen: scheduler livelock [F].** The vblank handler (main thread, prio 24) was dispatched
+over and over at `0x14AA58` without progress: its time slice had run out while CRI's threads (prio 16/18) were
+Ready, so every call inside the handler hit `checkpointDue()` → "reschedule", but the local patch that never
+deschedules an interrupt handler sent it straight back → same checkpoint. Vblank counter frozen, all per-frame work
+stopped. Fix: `checkpointDue()` renews the slice instead of asking for a reschedule while an interrupt handler runs.
+Found with the new `PS2X_SCHED_TRACE_LIVELOCK=1` / `PS2X_SCHED_TRACE_AFTER=<vblank>` traces. (Also made the deadline
+batch exception-safe; it was not the cause but could lose events.)
+
+**MAIN MENU REACHED [F]** (run `work/runs/m_03.log`, 200 s, script `recomp/harness/pad/to_menu_a.txt`).
+Two more fixes were needed after the logos:
+1. *Movie.* The intro movie is a Sony ezmpeg-style player (`0x135C40`: setup `0x1354E0` creates an idle thread
+   and a decode thread at prio 41, play loop `0x135840`, cleanup `0x135370`). The decoder only gets CPU on a console
+   because the feeding main thread (prio 21) blocks on disc reads; here reads finish at once, the decoder starves,
+   the movie never advances and START is ignored (skip needs ≥11 decoded frames). For now the play loop returns
+   at once ("movie finished"; `recomp/runtime/pes6_overrides.cpp`, `PES6_PLAY_MOVIES=1` restores it). [I: no
+   IPU/MPEG decode exists in the runtime yet, so playing it is future work.]
+2. *Vblank lost after the movie.* The movie cleanup does `DisableIntc(VBLANK_START)` and re-enables it only if its
+   own `EnableIntc` had returned 0 ("already enabled") and `RemoveIntcHandler` returned non-zero (handlers left).
+   The runtime returned `KE_OK` (0) for both, so VBLANK_START stayed off and the game's own vsync handler (same
+   cause) died: frozen black screen. Now Enable/DisableIntc/Dmac return 1 when the state changed, 0 otherwise, and
+   RemoveIntcHandler returns the handlers left for that cause, as the BIOS does.
+
+Screens, all looked at (`work/frames_m2/`): `frame_001900.png` title "PES 6 / PRESS ANY BUTTON";
+`frame_002400.png` "Game Level" (Beginner … Top Player); `frame_002800.png` **main menu** (MATCH, MASTER LEAGUE,
+LEAGUE, CUP, TRAINING, EDIT, OPTIONS, INTERNATIONAL CHALLENGE, RANDOM SELECTION MATCH, NETWORK);
+`frame_003600.png` Player Settings; `frame_004000.png` Select Team. Overlays loaded on the way: bootset,
+defaultdataset, memorycard, ime (not linked, warning only), title, leagueWork, select, select1.
+
 Earlier analysis, kept for the record: `PS2X_GS_TEXDUMP=<dir>` (new) dumps every indexed
 texture through its CLUT plus prims/transfer logs. The glyph cache (PSMT4 128×128 at TBP 0x2040, re-uploaded whole
 every frame from EE RAM) is intact but every glyph sits 16 texels (8 bytes) right of where the game's UVs expect

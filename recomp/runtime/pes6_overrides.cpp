@@ -111,7 +111,7 @@ namespace pes6
         {
             Probe &p = g_probes[I];
             if (++p.calls <= g_probeMax)
-                std::cerr << "[pes6:probe] t" << runtime->eeScheduler().currentThreadId() << " 0x" << std::hex << p.addr << " #" << std::dec << p.calls << std::hex << " a0=0x" << GPR_U32(ctx, 4)
+                std::cerr << "[pes6:probe] vb" << runtime->eeScheduler().currentVSyncTick() << " t" << runtime->eeScheduler().currentThreadId() << " 0x" << std::hex << p.addr << " #" << std::dec << p.calls << std::hex << " a0=0x" << GPR_U32(ctx, 4)
                           << " a1=0x" << GPR_U32(ctx, 5) << " a2=0x" << GPR_U32(ctx, 6) << " a3=0x" << GPR_U32(ctx, 7) << " ra=0x"
                           << GPR_U32(ctx, 31) << " sp=0x" << GPR_U32(ctx, 29) << " s0=0x" << GPR_U32(ctx, 16) << " s2=0x" << GPR_U32(ctx, 18)
                           << " s5=0x" << GPR_U32(ctx, 21) << std::dec << std::endl;
@@ -229,6 +229,16 @@ namespace pes6
         {
             runtime.replaceFunction(o.addr, o.fn);
             std::cerr << "[pes6] override 0x" << std::hex << o.addr << std::dec << ": " << o.why << std::endl;
+        }
+        // Movies (Sony ezmpeg-style player, 0x135C40: setup 0x1354E0, play loop 0x135840, cleanup 0x135370). The
+        // decode thread (prio 41) only gets CPU on a console because the feeding main thread blocks on disc reads;
+        // here reads finish at once and the decoder starves, so the movie never advances and cannot be skipped.
+        // Until IPU/MPEG decoding is done, the play loop returns at once ("movie finished"); setup and cleanup still
+        // run. PES6_PLAY_MOVIES=1 keeps the original loop.
+        if (std::getenv("PES6_PLAY_MOVIES") == nullptr)
+        {
+            runtime.replaceFunction(0x00135840u, ret0);
+            std::cerr << "[pes6] override 0x135840: movie play loop -> finished at once (PES6_PLAY_MOVIES=1 to play)" << std::endl;
         }
         unsigned n = 0;
         for (size_t i = 0; i < sizeof(k_sdk) / sizeof(k_sdk[0]) && i < kMaxSdk; ++i)

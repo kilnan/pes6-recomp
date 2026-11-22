@@ -1,0 +1,9 @@
+400  8 CROSS   # PAL dialog: Start Game
+700  8 CROSS   # "Memory card (PS2) not found" message
+850  8 DOWN    # "Check memory card (PS2) again?" Retry/Cancel -> Cancel
+950  8 CROSS
+2300 8 START   # title screen: press start
+2700 8 CROSS
+3100 8 CROSS
+3500 8 CROSS
+3900 8 CROSS

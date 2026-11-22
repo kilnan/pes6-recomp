@@ -623,15 +623,51 @@ index ea86a9c..b52e52d 100644
  
      struct PendingTransfer
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..0bc0fb7 100644
+index c5e31c4..33493ae 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,5 @@
++#include <cstdio>
 +#include <cstdlib>
  #include "runtime/ee_scheduler.h"
  
  #include "ps2_log.h"
-@@ -314,6 +315,13 @@ void EeScheduler::run()
+@@ -286,6 +288,34 @@ void EeScheduler::run()
+             continue;
+         }
+         PS2Runtime::RecompiledFunction function = m_runtime.lookupFunction(context.pc);
++        {
++            // pes6-recomp patch: PS2X_SCHED_TRACE_AFTER=<vblank> logs the next 300 dispatches after that vblank.
++            static const uint64_t traceAfter = std::getenv("PS2X_SCHED_TRACE_AFTER") ? std::strtoull(std::getenv("PS2X_SCHED_TRACE_AFTER"), nullptr, 10) : 0u;
++            static const bool traceLivelock = std::getenv("PS2X_SCHED_TRACE_LIVELOCK") != nullptr;
++            static int traced = 0;
++            // also trace when the same (thread, pc) is dispatched 2000 times in a row (a livelock)
++            static uint32_t lastPc = 0u;
++            static int lastThread = 0;
++            static uint64_t repeats = 0u;
++            if (context.pc == lastPc && running->id == lastThread)
++                ++repeats;
++            else
++            {
++                lastPc = context.pc;
++                lastThread = running->id;
++                repeats = 0u;
++            }
++            if (((traceAfter != 0u && currentVSyncTick() >= traceAfter) || (traceLivelock && repeats >= 2000u)) && traced < 300)
++            {
++                ++traced;
++                std::fprintf(stderr, "[sched] vb%llu t%d inv=%zu kind=%d pc=0x%x ra=0x%x sp=0x%x status=0x%x s0=0x%x s1=0x%x v0=0x%x | events=%zu pendInv=%zu cpPending=%d eeCycle=%llu nextDl=%llu sliceEnd=%llu\n",
++                             static_cast<unsigned long long>(currentVSyncTick()), running->id, running->invocations.size(),
++                             running->invocations.empty() ? -1 : static_cast<int>(running->invocations.back().kind), context.pc,
++                             getRegU32(&context, 31), getRegU32(&context, 29), context.cop0_status, getRegU32(&context, 16), getRegU32(&context, 17), getRegU32(&context, 2), m_events.size(), m_pendingInvocations.size(),
++                             m_checkpointPending.load() ? 1 : 0, static_cast<unsigned long long>(m_eeCycle),
++                             static_cast<unsigned long long>(m_nextDeadlineCycle.load()), static_cast<unsigned long long>(m_sliceEndCycle));
++            }
++        }
+ 
+         if (checkpointDue(kGuestDispatchCycles))
+         {
+@@ -314,6 +344,13 @@ void EeScheduler::run()
          }
  
          processPendingEvents();
@@ -645,7 +681,23 @@ index c5e31c4..0bc0fb7 100644
          if (m_rescheduleRequested && m_currentThreadId != 0)
          {
              GuestThread *preempted = currentThread();
-@@ -384,6 +392,17 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+@@ -377,6 +414,15 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+     }
+ 
+     const GuestThread *running = currentThread();
++    // pes6-recomp patch: an interrupt handler is never descheduled (see run()), so asking for a reschedule from
++    // inside one only sends it back to the dispatcher, which resumes it, which asks again: a livelock as soon as
++    // a slice expires mid-handler while a higher-priority thread is Ready (PES6: CRI threads 16/18 vs. the vblank
++    // handler on the main thread; the game froze on the JFA logo). Let the handler finish on a fresh slice.
++    if (running != nullptr && currentThreadInsideInterrupt())
++    {
++        renewTimeSlice();
++        return false;
++    }
+     if (running != nullptr && hasReadyAtOrAbovePriority(running->currentPriority))
+     {
+         m_rescheduleRequested = true;
+@@ -384,6 +430,17 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
          return true;
      }
  
@@ -663,7 +715,26 @@ index c5e31c4..0bc0fb7 100644
      renewTimeSlice();
      return false;
  }
-@@ -1240,6 +1259,16 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1219,7 +1276,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
+     {
+         handlers.erase(it);
+     }
+-    return KE_OK;
++    // pes6-recomp patch: the BIOS returns how many handlers are left for this cause (PES6's movie cleanup only
++    // re-enables VBLANK_START when another handler, its own vsync callback, is still registered).
++    int remaining = 0;
++    for (const auto &[otherId, handler] : handlers)
++    {
++        if (handler.cause == cause)
++        {
++            ++remaining;
++        }
++    }
++    return remaining;
+ }
+ 
+ int EeScheduler::setIrqHandlerEnabled(bool dmac, int id, bool enabled)
+@@ -1240,6 +1307,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
      if (cause < 32u)
      {
          uint32_t &mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
@@ -677,10 +748,20 @@ index c5e31c4..0bc0fb7 100644
 +                m_runtime.memory().write32(0x1000E010u, bit);
 +            }
 +        }
++        // pes6-recomp patch: like the BIOS, return 1 when the state changed and 0 when it already was as asked.
++        const bool wasEnabled = (mask & (1u << cause)) != 0u;
          if (enabled)
          {
              mask |= 1u << cause;
-@@ -1255,7 +1284,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1248,6 +1327,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+         {
+             mask &= ~(1u << cause);
+         }
++        return wasEnabled != enabled ? 1 : 0;
+     }
+     return KE_OK;
+ }
+@@ -1255,7 +1335,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
  void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
  {
      assertExecutor();
@@ -695,7 +776,7 @@ index c5e31c4..0bc0fb7 100644
      if (cause < 32u && (mask & (1u << cause)) == 0u)
      {
          return;
-@@ -1613,6 +1648,25 @@ void EeScheduler::removeReady(GuestThread &item)
+@@ -1613,6 +1699,25 @@ void EeScheduler::removeReady(GuestThread &item)
  
  GuestThread *EeScheduler::selectReady()
  {
@@ -721,7 +802,7 @@ index c5e31c4..0bc0fb7 100644
      for (auto &queue : m_readyQueues)
      {
          if (queue.empty())
-@@ -1720,12 +1774,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
+@@ -1720,12 +1825,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
      }
  }
  
@@ -755,7 +836,7 @@ index c5e31c4..0bc0fb7 100644
      if (m_currentThreadId == 0)
      {
          m_rescheduleRequested = false;
-@@ -1743,6 +1818,10 @@ void EeScheduler::applyPendingPreemption()
+@@ -1743,6 +1869,10 @@ void EeScheduler::applyPendingPreemption()
  void EeScheduler::processPendingEvents()
  {
      assertExecutor();
@@ -766,7 +847,48 @@ index c5e31c4..0bc0fb7 100644
      processDueDeadlines();
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
-@@ -1867,6 +1946,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1843,8 +1973,13 @@ void EeScheduler::processDueDeadlines()
+             return;
+         }
+ 
+-        for (ScheduledEvent &scheduled : due)
++        // pes6-recomp patch: processEvent() may leave by exception (EeDispatcherTransfer when an event starts a
++        // guest handler). The events of this batch not yet processed were already taken off m_deadlines and were
++        // lost, including a VBlankStart that re-arms the next vblank: from then on there were no vblanks at all and
++        // PES6 froze on its logo screens (timing-dependent). Put the rest back before the exception leaves.
++        for (size_t index = 0; index < due.size(); ++index)
+         {
++            ScheduledEvent &scheduled = due[index];
+             if (scheduled.event.type == EeEventType::VBlankStart)
+             {
+                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
+@@ -1854,7 +1989,24 @@ void EeScheduler::processDueDeadlines()
+                               scheduled.hostDeadline + kVBlankPeriod,
+                               EeEvent{EeEventType::VBlankStart, 0, 0});
+             }
+-            processEvent(scheduled.event);
++            try
++            {
++                processEvent(scheduled.event);
++            }
++            catch (...)
++            {
++                {
++                    std::unique_lock lock(m_eventMutex);
++                    static int reported = 0;
++                    if (due.size() > index + 1u && reported++ < 5)
++                        std::fprintf(stderr, "[sched] event batch interrupted at vblank %llu: %zu event(s) put back\n",
++                                     static_cast<unsigned long long>(m_vsyncTick), due.size() - index - 1u);
++                    for (size_t rest = index + 1u; rest < due.size(); ++rest)
++                        m_deadlines.push_back(std::move(due[rest]));
++                    updateNextDeadline();
++                }
++                throw;
++            }
+         }
+     }
+ }
+@@ -1867,6 +2019,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
@@ -774,7 +896,7 @@ index c5e31c4..0bc0fb7 100644
          ++m_vsyncTick;
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
-@@ -1906,6 +1986,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1906,6 +2059,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          completeExternalWait(event.id, event.value, KE_OK);
          break;
      case EeEventType::VBlankEnd:
@@ -980,7 +1102,7 @@ index 37b6a4d..758542f 100644
  {
      std::lock_guard<std::mutex> lock(m_completedDmacMutex);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..5730715 100644
+index 45cb9d2..c04cbe7 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -10,6 +10,7 @@
@@ -1029,7 +1151,7 @@ index 45cb9d2..5730715 100644
  uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
  {
      if (size == 0u)
-@@ -2357,6 +2382,267 @@ void PS2Runtime::run()
+@@ -2357,6 +2382,268 @@ void PS2Runtime::run()
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
@@ -1270,6 +1392,7 @@ index 45cb9d2..5730715 100644
 +            }
 +            std::cerr << std::dec << " dmaStarts=" << m_memory.dmaStartCount() << " gifCopies=" << m_memory.gifCopyCount()
 +                      << " gsWrites=" << m_memory.gsWriteCount() << " vifWrites=" << m_memory.vifWriteCount() << std::endl;
++            std::cerr << "[headless] last dispatches: " << formatDispatchHistory() << std::endl;
 +            const auto snap = m_eeScheduler->snapshot();
 +            for (const auto &t : snap.threads)
 +            {
