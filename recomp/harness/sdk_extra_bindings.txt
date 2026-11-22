@@ -30,3 +30,4 @@ sceSifAllocIopHeap  0x0010d698  # IOP heap RPC client (0x3EF500, sid 0x80000003)
 sceSifFreeIopHeap   0x0010d788  # command 2
 sceSifAllocSysMemory 0x0010d708 # command 4
 sceSifFreeSysMemory 0x0010d910  # command 5
+sceFsInit         0x0010a1e8  # EE FILEIO client init: binds IOP RPC 0x80000001 (no such server here) and loops until bound; the game retries it at 0x2CE068 (scene 1)

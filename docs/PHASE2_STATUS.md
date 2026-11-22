@@ -34,6 +34,28 @@ Three causes, all fixed:
    moved to core 1 (DMA 0x1F801500), leaving core 0 to `AUDIO.IRX`'s voice transfers, as on the console [I: the
    game asks for core 1 explicitly, so sharing core 0 cannot have been intended].
 
+**After those fixes [F]:** the upload finishes, scene 0 returns, the game enters scene 1 (`0x2CBE20`) and then
+loops at `0x2CE068` retrying the EE FILEIO client init `0x10A1E8` (it binds IOP RPC 0x80000001, which nothing
+serves here). Bound to the runtime's `sceFsInit` (`sdk_extra_bindings.txt`). Next stop [F]: bootset code runs and
+returns to `0x8F9A44`, which was never recompiled: **every overlay's text range was 0x40 bytes short**
+(`tools/funcmaps.py` ended text at `load + tsz`; the MWo3 size counts from `load + 0x40`, so text really ends at
+`load + 0x40 + tsz`, checked against the header's bss address for all 35 overlays). Fixed; this needs step 4 of
+`setup.sh` (function maps + recompile all images) and a full rebuild.
+
+The same off-by-0x40 was in `recomp/tools/mk_image_elf.py` (the ELF wrapper's .text section); fixed too, all 21
+offline overlays recompiled (`recompile_images.py . <names>`; note zsh does not word-split `$VAR`, list them).
+
+**FIRST PICTURE [F]** (run `work/runs/q3_05.log`, 150 s): scene 1 runs for 3,665 frames and shows the PAL
+video-mode dialog: a framed box with "Current Video Mode: PAL (50Hz)" and four options (Continue / PAL 50Hz /
+change to PAL 60Hz / ...). Frames: `work/frames_o/frame_000300.png` (already up at frame 300) and
+`work/frames_o/frame_002900.png` (identical: the game is waiting for a button). Box, borders, gradients and the
+red selection outline render; **the text is garbled** (glyphs lose columns/strokes, e.g. "Cuuren?Mrdo dir M:zAL(50H;"),
+so font texture upload/sampling (4-bit CLUT glyphs or the capture of the interlaced field) needs a look [?].
+`bootset.ovl` is still the only overlay loaded; title comes after this dialog.
+
+Next steps, in order: (1) pad input (the dialog needs a confirm; or a debug switch to auto-press), (2) the
+garbled text, (3) title overlay / movie, (4) speed.
+
 Also added (diagnostics, all env-gated, in the patch): formatted IOP `printf` (was printing the raw format
 string), `PS2X_IOP_TRACE_HW` (SPU2/DMA register writes), `PS2X_IOP_TRACE_WAKE`, `PS2X_IOP_BREAK=addr,...`
 (+`_MAX`, logs IOP registers at given PCs), timer-handler and DMA-completion lines under `PS2X_IOP_TRACE`.

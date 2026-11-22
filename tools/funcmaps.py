@@ -58,8 +58,11 @@ def load_images(elf, ovdir):
         code = tsz > 0xc0
         loaded = 0x40 + tsz + dsz  # header(0x40) + text(incl. 0x40 pad) + data == file bytes actually used
         imgs.append(dict(name=name, index=idx, slot=slot, load=addr, bytes=b, mw_id=oid, afs=fid & 0xffff,
-                         text=(addr + 0x80, addr + tsz) if code else (addr + 0x80, addr + 0x80),
-                         data=(addr + tsz, addr + loaded), bss=(addr + loaded, addr + loaded + bsz),
+                         # The file maps 1:1 at addr; the 0x40-byte MWo3 header field tsz counts from addr + 0x40,
+                         # so text ends (and data starts) at addr + 0x40 + tsz. Ending it at addr + tsz cut the last
+                         # 0x40 bytes of code off every overlay (bootset: the epilogue at 0x8F9A44 was never built).
+                         text=(addr + 0x80, addr + 0x40 + tsz) if code else (addr + 0x80, addr + 0x80),
+                         data=(addr + 0x40 + tsz, addr + loaded), bss=(addr + loaded, addr + loaded + bsz),
                          static_init=(si, sie), code=code))
     return imgs, slots
 

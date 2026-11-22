@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Wrap an MWo3 overlay as a minimal MIPS ELF so the stock PS2Recomp recompiler can read it.
 The whole overlay file is one PT_LOAD at its load address; sections: .ovlhdr (header, 0x80),
-.text [load+0x80, load+text_end) AX, .data (rest) WA, .shstrtab.
+.text [load+0x80, load+0x40+tsz) AX, .data (rest) WA, .shstrtab.
 usage: mk_image_elf.py <overlay.ovl> <out.elf>"""
 import struct, sys
 
@@ -18,7 +18,7 @@ def wrap(b):
     ph = struct.pack("<IIIIIIII", 1, off, addr, addr, len(b), len(b) + bsz, 7, 0x1000)
     def sh(name, typ, flags, a, o, size, align=16):
         return struct.pack("<IIIIIIIIII", shstr.index(name), typ, flags, a, o, size, 0, 0, align, 0)
-    data_start = min(tsz, len(b))
+    data_start = min(0x40 + tsz, len(b))  # the MWo3 text size counts from load + 0x40 (see tools/funcmaps.py)
     secs = (bytes(40) +
             sh(b".ovlhdr", 1, 2, addr, off, 0x80) +
             sh(b".text", 1, 6, addr + 0x80, off + 0x80, max(0, data_start - 0x80)) +
