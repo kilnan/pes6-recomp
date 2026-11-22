@@ -8,7 +8,7 @@ Nothing is left running. No pictures other than black frames yet.
 | Goal | State |
 |---|---|
 | 1. CRI file read completes | **Done [F].** All five AFS archives mount; 12 disc reads in the first minute |
-| 2. Return-address corruption (jump to 0x54) | **Found and fixed [F].** 0 occurrences in 20 runs since; 6 of 6 affected logs were before the fix |
+| 2. Return-address corruption (jump to 0x54) | **Cause found and fixed [F].** The jump showed in 6 run logs, all before the fix; the 5 runs since (25 s to 7 min) are clean, and the archive that the same bug made the game skip now mounts |
 | 3. First real overlay loads through 0x1FCEE0 | **bootset done [F]**; title not reached |
 | 4. Full offline link | **Done [F].** 22 images, 24,958 functions, 0 errors, about 9 minutes at 3 jobs, 192 MB binary |
 | 5. First frames as PNG | **Capture works [F]; frames are black.** Checked against a VRAM dump: the display buffer (512×512, 16-bit, at FBP 0x80) really is cleared to black |
@@ -67,8 +67,8 @@ Two switches are experiments and off by default: `PS2X_EE_STARVATION_RELIEF`, `P
 
 crt0 → libkernl → IOP reboot → 17 original IRX modules in the IOP emulator (the 16 from before plus
 `AUDIO.IRX`, whose server now registers) → GS set to PAL interlaced → pad and memory-card binds → CRI file
-system mounts 0_SOUND, 0_TEXT, E_SOUND, E_TEXT, OVER → Konami audio driver initialises (status 7 reached) →
-VIF1 display lists are sent and completed (about 1,900 DMA completions per minute) → the game requests
+system mounts 0_SOUND, 0_TEXT, E_SOUND, E_TEXT, OVER → Konami audio driver initialises (its status poll loop exits [I: status 7 not read directly]) →
+VIF1 display lists are sent and completed (1,890 completion-handler calls in one 45-second run) → the game requests
 overlay 9 → bootset.ovl is read from OVER.AFS by the game's loader and passes through `0x1FCEE0`, where our
 hook activates it (434 table entries) → the boot state machine continues to its "all loads finished" wait.
 

@@ -23,7 +23,14 @@ mips-linux-gnu-objdump -D -b binary -m mips:5900 -EL --adjust-vma=0x100000 --sto
 
 echo "== 2. third-party checkouts (read them before building; neither is redistributed here)"
 mkdir -p ext
-[ -d ext/PS2Recomp ] || { git clone -q https://github.com/ran-j/PS2Recomp.git ext/PS2Recomp && git -C ext/PS2Recomp checkout -q $PS2RECOMP_REV && git -C ext/PS2Recomp apply "$ROOT/recomp/patches/ps2recomp-local.patch"; }
+[ -d ext/PS2Recomp ] || { git clone -q https://github.com/ran-j/PS2Recomp.git ext/PS2Recomp && git -C ext/PS2Recomp checkout -q $PS2RECOMP_REV; }
+# (re)apply our patch whenever it changed since it was last applied to this checkout
+PATCH_SHA="$(shasum recomp/patches/ps2recomp-local.patch | cut -d' ' -f1)"
+if [ "$(cat ext/PS2Recomp/.pes6_patch_sha 2>/dev/null)" != "$PATCH_SHA" ]; then
+  git -C ext/PS2Recomp checkout -q -- . && git -C ext/PS2Recomp apply "$ROOT/recomp/patches/ps2recomp-local.patch"
+  echo "$PATCH_SHA" > ext/PS2Recomp/.pes6_patch_sha
+  echo "   patch applied ($PATCH_SHA)"
+fi
 [ -d ext/pes6decomp ] || { git clone -q https://github.com/Subarasheese/pes6decomp.git ext/pes6decomp && git -C ext/pes6decomp checkout -q $PES6DECOMP_REV; }
 
 echo "== 3. build the stock recompiler and the (patched) runtime library"

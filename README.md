@@ -2,8 +2,9 @@
 
 Private project: a static recompilation of **Pro Evolution Soccer 6 for PlayStation 2 (Europe,
 SLES-54203)** into a native program, starting with the offline game (PAL, exhibition match, network
-stubbed). Status: early. The code translates and boots headless through console and middleware start-up;
-nothing is drawn yet. See `docs/`.
+stubbed). Status: early. All 22 offline code images are translated and linked; headless, the game boots
+through console and middleware start-up, mounts its archives and loads its first overlay. The screen is
+still black. See `docs/PHASE2_STATUS.md` for the current state.
 
 **This repository contains no game data and no generated code.** Everything derived from the disc lives
 under ignored folders and is regenerated from your own disc image.
@@ -12,13 +13,14 @@ under ignored folders and is regenerated from your own disc image.
 
 | Path | Committed | Content |
 |---|---|---|
-| `docs/` | yes | `PHASE0_REPORT.md` (feasibility), `DESIGN_OVERLAYS.md`, `PHASE1_REPORT.md` |
+| `docs/` | yes | `PHASE0_REPORT.md` (feasibility), `DESIGN_OVERLAYS.md`, `PHASE1_REPORT.md`, `PHASE2_STATUS.md` |
 | `tools/` | yes | analysis scripts: AFS, overlays, code census, function maps |
 | `recomp/tools/` | yes | per-image recompilation and post-processing |
 | `recomp/runtime/` | yes | multi-image dispatch, loader hook, ISO file lookup, game overrides |
 | `recomp/harness/` | yes | headless test program, SDK binding lists, subset seeds |
 | `recomp/patches/` | yes | our changes to PS2Recomp, as a patch |
 | `disc/` | no | your disc image (`*.iso`) |
+| `bios/` | no | your console BIOS dump, only for PCSX2 reference runs |
 | `elf/` | no | `SLES_542.03` copied from the disc |
 | `work/` | no | extracted files, function maps, generated C++, builds, logs |
 | `ext/` | no | third-party checkouts: PS2Recomp, pes6decomp |
@@ -36,11 +38,11 @@ recomp/run_headless.sh work/runs/boot.log 10
 
 `setup.sh` extracts the small disc files, clones the two third-party projects at pinned revisions, builds
 the stock recompiler and the patched runtime, writes function maps for the 27 code images, recompiles
-them to C++ and builds the headless harness from a subset. It was assembled from the commands used during
-development and has not yet been run end to end on a clean checkout.
+them to C++ and builds the headless harness with all 22 offline images (about 9 minutes at 3 jobs;
+`PES6_SUBSET=1` builds a 1-minute boot subset instead). It can be re-run.
 
-Useful switches for the harness: `PES6_TRACE_SDK=1` (log bound SDK calls), `PES6_PROBE=addr,addr`
-(count and log calls of any guest function), `recomp/iterate.sh` (add functions the run asks for).
+Frames: `PS2X_HEADLESS_FRAME_DIR=<dir> recomp/run_headless.sh <log> <seconds>` writes a PNG every 50 vblanks.
+Debug switches are listed in `docs/PHASE2_STATUS.md`.
 
 ## Third-party code and licences
 
