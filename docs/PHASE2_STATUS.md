@@ -34,7 +34,8 @@ clamping, FTOI saturation, DIV by zero, CLIP and other flag latencies, the VIF d
 VU0 multiply-accumulate broadcast, the FPU multiply-add ACC, and the libvu0 matrix inverse.
 
 **Open (next):**
-1. Run longer, or skip the entrance, and check the players at kick-off and in play.
+1. Get past the entrance (session 18: runs are too slow to sit through it, and the skip override did not take
+   effect), then check the players at kick-off and in play.
 2. Speed: with full scenes the guest runs well below real time.
 3. The remaining 5 bad GIF packets per run (VU address 0x3f10).
 4. PMADDW (wrong but unused).
@@ -711,6 +712,32 @@ created fresh in `mc0/`.
     consequence of the broken normalisation; re-check with the fix in place;
   - no AFS/option-file parameter problem was involved: the pitch was wrong from the first frame of the menus on;
   - the cause was a single mistranslated instruction.
+
+### Session 18: toward kick-off; speed is now the wall
+
+- **Long runs [F].**
+  - s_47 (900 s, `mc_kickoff_long.txt`: CROSS every 150 vblanks), s_49 (900 s) and s_50 (1,500 s, both with
+    `PES6_SKIP_ENTRANCE=1`) all show the full front end and the match entrance in detail.
+  - The front end: KONAMI/JFA logos, title, main menu, team select, strip selection, general settings.
+  - The match entrance: a night fly-over of the city lights to the stadium ("Haze Hills"), then stands with crowd,
+    banners, flares and smoke, a KONAMI scoreboard, floodlights, the goal with net, Reebok/Canon ad boards, a
+    corner flag, stewards next to the goal (small 3D people), and the stadium captions ("Nakhon Ratchasima",
+    "Estadio Gran Chaco", random stadium per match).
+  - Frames: `work/snap14/`, `work/snap15/`, `work/snap16/` (e.g. `snap16/snap_01951.png`, `snap15/snap_02301.png`).
+- **Kick-off not reached [F].** No run got past the entrance.
+  - Guest speed with full scenes is about 1.5–2.5 displayed frames per host second (2,150–2,400 display copies in
+    900–1,500 s), and the entrance alone lasts several thousand guest frames.
+  - The CROSS presses do not end the entrance early.
+  - `PES6_SKIP_ENTRANCE=1` (new override in `recomp/runtime/pes6_images.cpp`: enter.ovl's skip check 0x9087F0
+    reports Cross) is installed when enter.ovl activates, but the entrance still plays. Either the sequencer only
+    honours the skip at shot boundaries, or calls reach the original body; not determined [?].
+- **So players are not yet confirmed.** Small 3D people (stewards) do render, which suggests skinned/character
+  models work in principle [I].
+- **Next:**
+  1. Make the entrance skip effective: set the skip flag 0x1000 in 0x92F0D0 directly, or turn "Entrance Scene"
+     off in General Settings via the pad script (it is the first row on that screen).
+  2. Then players at kick-off.
+  3. Then speed: profile the GS CPU rasteriser and the VU1 interpreter, which now carry ~700k vertices per 2M kicks.
 
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
