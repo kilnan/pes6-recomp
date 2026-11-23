@@ -602,6 +602,51 @@ index f247ff9..b67919f 100644
      bool m_insideInterrupt = false;
      uint32_t m_pendingEeTimerInterrupts = 0;
      uint64_t m_eeCycle = 0;
+diff --git a/ps2xRuntime/include/runtime/gs/gs_texture_page_cache.h b/ps2xRuntime/include/runtime/gs/gs_texture_page_cache.h
+index 1cb1540..144c0b6 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_texture_page_cache.h
++++ b/ps2xRuntime/include/runtime/gs/gs_texture_page_cache.h
+@@ -12,9 +12,13 @@ namespace GSMem
+     public:
+         static constexpr uint32_t kPageSize = 8192u;
+ 
++        // pes6-recomp patch: 16 pages (direct-mapped by page index) instead of one. Bilinear sampling and textures
++        // spanning several pages made the single entry miss constantly, and every miss copies 8 KB.
++        static constexpr uint32_t kSlots = 16u;
++
+         void Invalidate() noexcept
+         {
+-            m_pageBase = UINT32_MAX;
++            m_pageBase.fill(UINT32_MAX);
+         }
+ 
+         // byteAddress is the wrapped, swizzled VRAM address. The returned
+@@ -22,16 +26,19 @@ namespace GSMem
+         const uint8_t* Resolve(const uint8_t* vram, uint32_t byteAddress) noexcept
+         {
+             const uint32_t pageBase = byteAddress & ~(kPageSize - 1u);
+-            if (m_pageBase != pageBase)
++            const uint32_t slot = (pageBase / kPageSize) & (kSlots - 1u);
++            uint8_t *bytes = m_bytes.data() + static_cast<size_t>(slot) * kPageSize;
++            if (m_pageBase[slot] != pageBase)
+             {
+-                std::memcpy(m_bytes.data(), vram + pageBase, kPageSize);
+-                m_pageBase = pageBase;
++                std::memcpy(bytes, vram + pageBase, kPageSize);
++                m_pageBase[slot] = pageBase;
+             }
+-            return m_bytes.data() + (byteAddress & (kPageSize - 1u));
++            return bytes + (byteAddress & (kPageSize - 1u));
+         }
+ 
+     private:
+-        alignas(64) std::array<uint8_t, kPageSize> m_bytes{};
+-        uint32_t m_pageBase = UINT32_MAX;
++        alignas(64) std::array<uint8_t, kPageSize * kSlots> m_bytes{};
++        std::array<uint32_t, kSlots> m_pageBase{UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
++                                                UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+     };
+ }
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
 index ea86a9c..b52e52d 100644
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
@@ -623,7 +668,7 @@ index ea86a9c..b52e52d 100644
  
      struct PendingTransfer
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..33493ae 100644
+index c5e31c4..237971b 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,3 +1,5 @@
@@ -632,7 +677,37 @@ index c5e31c4..33493ae 100644
  #include "runtime/ee_scheduler.h"
  
  #include "ps2_log.h"
-@@ -286,6 +288,34 @@ void EeScheduler::run()
+@@ -31,7 +33,19 @@ namespace
+     constexpr uint32_t WEF_OR = 0x01u;
+     constexpr uint32_t WEF_CLEAR = 0x10u;
+     constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
+-    constexpr auto kVBlankPeriod = std::chrono::microseconds(16667);
++    // pes6-recomp patch: the vblank rate was fixed at NTSC 60 Hz. PS2X_VBLANK_HZ=50 gives PAL timing (PES6 is PAL;
++    // at 60 Hz every vblank-driven clock in the game ran 20% fast).
++    uint64_t vblankPeriodMicroseconds()
++    {
++        static const uint64_t period = []
++        {
++            const char *hz = std::getenv("PS2X_VBLANK_HZ");
++            const double rate = hz != nullptr ? std::atof(hz) : 0.0;
++            return rate >= 10.0 && rate <= 120.0 ? static_cast<uint64_t>(1000000.0 / rate + 0.5) : 16667ull;
++        }();
++        return period;
++    }
++#define kVBlankPeriod std::chrono::microseconds(vblankPeriodMicroseconds())
+     constexpr auto kVBlankDuration = std::chrono::microseconds(500);
+     constexpr uint64_t kAlarmTickMicroseconds = 64u;
+     constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
+@@ -50,7 +64,7 @@ namespace
+         return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
+     }
+ 
+-    constexpr uint64_t kVBlankPeriodCycles = microsecondsToEeCycles(16667u);
++#define kVBlankPeriodCycles microsecondsToEeCycles(vblankPeriodMicroseconds())
+     constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
+     constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
+ 
+@@ -286,6 +300,34 @@ void EeScheduler::run()
              continue;
          }
          PS2Runtime::RecompiledFunction function = m_runtime.lookupFunction(context.pc);
@@ -667,7 +742,7 @@ index c5e31c4..33493ae 100644
  
          if (checkpointDue(kGuestDispatchCycles))
          {
-@@ -314,6 +344,13 @@ void EeScheduler::run()
+@@ -314,6 +356,13 @@ void EeScheduler::run()
          }
  
          processPendingEvents();
@@ -681,7 +756,44 @@ index c5e31c4..33493ae 100644
          if (m_rescheduleRequested && m_currentThreadId != 0)
          {
              GuestThread *preempted = currentThread();
-@@ -377,6 +414,15 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+@@ -358,6 +407,36 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+ {
+     accountCycles(cycles);
+ 
++    // pes6-recomp patch: PS2X_REALTIME=1. Guest time advances by a fixed count per dispatch, so a game that
++    // busy-waits for the next vblank (PES6 does) needs ~700k dispatches per PAL frame, more than 20 ms of host time:
++    // everything ran at ~30 vblanks/s whatever was on screen. Every 1024 checkpoints, if the host clock has passed
++    // the next scheduled event (vblank, timer), move guest time forward to it. Guest code then gets fewer cycles
++    // per frame, which recompiled code does not depend on.
++    static const bool realtime = []
++    {
++        const char *env = std::getenv("PS2X_REALTIME");
++        return env != nullptr && *env != '\0' && std::strcmp(env, "0") != 0;
++    }();
++    static uint32_t realtimeProbe = 0u;
++    if (realtime && ++realtimeProbe >= 1024u)
++    {
++        realtimeProbe = 0u;
++        uint64_t target = 0u;
++        {
++            std::lock_guard lock(m_eventMutex);
++            const auto now = std::chrono::steady_clock::now();
++            for (const ScheduledEvent &item : m_deadlines)
++            {
++                if (item.hostDeadline <= now && item.deadlineCycle > m_eeCycle && (target == 0u || item.deadlineCycle < target))
++                    target = item.deadlineCycle;
++            }
++        }
++        if (target != 0u)
++        {
++            accountCycles(static_cast<uint32_t>(std::min<uint64_t>(target - m_eeCycle, 0xFFFFFFFFull)));
++        }
++    }
++
+     if (m_checkpointPending.load(std::memory_order_acquire) ||
+         m_stopRequested.load(std::memory_order_acquire))
+     {
+@@ -377,6 +456,15 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
      }
  
      const GuestThread *running = currentThread();
@@ -697,7 +809,7 @@ index c5e31c4..33493ae 100644
      if (running != nullptr && hasReadyAtOrAbovePriority(running->currentPriority))
      {
          m_rescheduleRequested = true;
-@@ -384,6 +430,17 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+@@ -384,6 +472,17 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
          return true;
      }
  
@@ -715,7 +827,7 @@ index c5e31c4..33493ae 100644
      renewTimeSlice();
      return false;
  }
-@@ -1219,7 +1276,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
+@@ -1219,7 +1318,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
      {
          handlers.erase(it);
      }
@@ -734,7 +846,7 @@ index c5e31c4..33493ae 100644
  }
  
  int EeScheduler::setIrqHandlerEnabled(bool dmac, int id, bool enabled)
-@@ -1240,6 +1307,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1240,6 +1349,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
      if (cause < 32u)
      {
          uint32_t &mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
@@ -753,7 +865,7 @@ index c5e31c4..33493ae 100644
          if (enabled)
          {
              mask |= 1u << cause;
-@@ -1248,6 +1327,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1248,6 +1369,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
          {
              mask &= ~(1u << cause);
          }
@@ -761,7 +873,7 @@ index c5e31c4..33493ae 100644
      }
      return KE_OK;
  }
-@@ -1255,7 +1335,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1255,7 +1377,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
  void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
  {
      assertExecutor();
@@ -776,7 +888,7 @@ index c5e31c4..33493ae 100644
      if (cause < 32u && (mask & (1u << cause)) == 0u)
      {
          return;
-@@ -1613,6 +1699,25 @@ void EeScheduler::removeReady(GuestThread &item)
+@@ -1613,6 +1741,25 @@ void EeScheduler::removeReady(GuestThread &item)
  
  GuestThread *EeScheduler::selectReady()
  {
@@ -802,7 +914,7 @@ index c5e31c4..33493ae 100644
      for (auto &queue : m_readyQueues)
      {
          if (queue.empty())
-@@ -1720,12 +1825,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
+@@ -1720,12 +1867,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
      }
  }
  
@@ -836,7 +948,7 @@ index c5e31c4..33493ae 100644
      if (m_currentThreadId == 0)
      {
          m_rescheduleRequested = false;
-@@ -1743,6 +1869,10 @@ void EeScheduler::applyPendingPreemption()
+@@ -1743,6 +1911,10 @@ void EeScheduler::applyPendingPreemption()
  void EeScheduler::processPendingEvents()
  {
      assertExecutor();
@@ -847,7 +959,7 @@ index c5e31c4..33493ae 100644
      processDueDeadlines();
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
-@@ -1843,8 +1973,13 @@ void EeScheduler::processDueDeadlines()
+@@ -1843,8 +2015,13 @@ void EeScheduler::processDueDeadlines()
              return;
          }
  
@@ -862,7 +974,7 @@ index c5e31c4..33493ae 100644
              if (scheduled.event.type == EeEventType::VBlankStart)
              {
                  scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
-@@ -1854,7 +1989,24 @@ void EeScheduler::processDueDeadlines()
+@@ -1854,7 +2031,24 @@ void EeScheduler::processDueDeadlines()
                                scheduled.hostDeadline + kVBlankPeriod,
                                EeEvent{EeEventType::VBlankStart, 0, 0});
              }
@@ -888,7 +1000,7 @@ index c5e31c4..33493ae 100644
          }
      }
  }
-@@ -1867,6 +2019,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1867,6 +2061,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
@@ -896,7 +1008,7 @@ index c5e31c4..33493ae 100644
          ++m_vsyncTick;
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
-@@ -1906,6 +2059,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1906,6 +2101,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          completeExternalWait(event.id, event.value, KE_OK);
          break;
      case EeEventType::VBlankEnd:
@@ -962,7 +1074,7 @@ index 5110ee2..0de421d 100644
          }
  
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f0ad507..5ea02a3 100644
+index f0ad507..e1de796 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -12,6 +12,9 @@
@@ -1027,7 +1139,19 @@ index f0ad507..5ea02a3 100644
      PS2_IF_AGRESSIVE_LOGS({
          const uint32_t primitiveIndex = s_debugPrimitiveCount.fetch_add(1u, std::memory_order_relaxed);
          if (primitiveIndex < 64u)
-@@ -1463,6 +1511,19 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
+@@ -1127,6 +1175,11 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
+     const float fx = sampleU - static_cast<float>(u0);
+     const float fy = sampleV - static_cast<float>(v0);
+ 
++    // pes6-recomp patch: a sample exactly on a texel centre (1:1 sprites, most 2D) weighs that texel 1 and the others
++    // 0, so the bilinear result equals the point sample bit for bit; skip the three other fetches + CLUT lookups.
++    if (fx == 0.0f && fy == 0.0f)
++        return samplePoint(u0, v0);
++
+     const uint32_t c00 = samplePoint(u0, v0);
+     const uint32_t c10 = samplePoint(u1, v0);
+     const uint32_t c01 = samplePoint(u0, v1);
+@@ -1463,7 +1516,21 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
  void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
  {
      std::lock_guard<std::mutex> lock(m_mutex);
@@ -1045,9 +1169,11 @@ index f0ad507..5ea02a3 100644
 +            }
 +    }
      m_transfer = command;
++    m_texturePageCache.Invalidate(); // pes6-recomp patch: the cache now keeps 16 pages; never serve pre-upload data
      m_transferState.x = command.trxpos.dsax;
      m_transferState.y = command.trxpos.dsay;
-@@ -1485,6 +1546,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+     m_transferState.totalPixels = static_cast<uint32_t>(command.trxreg.rrw) * static_cast<uint32_t>(command.trxreg.rrh);
+@@ -1485,6 +1552,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
      if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
          return;
  

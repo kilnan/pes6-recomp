@@ -146,6 +146,19 @@ to "Enter user name", which uses `ime.ovl` (on-screen keyboard); that image was 
 it is now built too (`recomp/regen_full.sh`). Note the boot script changes with a card present:
 `recomp/harness/pad/mc_probe.txt` (Cancel) / `mc_save.txt` (Save).
 
+**Speed: full PAL speed in boot and menus [F].** Measured from frame timestamps (`work/frames_sp*/`):
+~30 vblanks per host second before, **50.0 after** (PAL rate). Changes:
+1. *PAL vblank rate.* The scheduler paced vblanks at 60 Hz; PES6 sets the GS to PAL. `PS2X_VBLANK_HZ` (new;
+   `run_headless.sh` sets 50). At 60 Hz every vblank-driven clock in the game ran 20% fast.
+2. *Real-time catch-up* (`PS2X_REALTIME`, on in `run_headless.sh`). Guest time advanced 8 cycles per dispatched
+   function, so the game's busy-wait for the next vblank needed ~700k dispatches per PAL frame (> 20 ms on the host):
+   ~30 vblanks/s whatever was on screen. Now, when the host clock has passed the next scheduled event, guest time
+   jumps to it (checked every 1024 checkpoints). Same screens reached; with the option file on the card the boot
+   goes straight to the title and the main menu is up at vblank ~2250 (45 s).
+3. *GS texture cache* 16 pages instead of one (each miss copied 8 KB), and bilinear sampling exactly on a texel
+   centre returns the point sample (bit-identical, checked by comparing frames). These cut GS time but were not the
+   limit in the menus. The software GS (single thread) is the next limit for heavy 3D.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
