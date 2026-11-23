@@ -264,7 +264,9 @@ namespace pes6
         }
         // PES6_SKIP_ENTRANCE=1: at every frame start (0x1210E0), while enter.ovl is loaded at 0x8F6000, set the
         // entrance's skip flag (0x1000 in 0x92F0D0, the bit Cross/Start set) so the entrance ends at once.
-        if (std::getenv("PES6_SKIP_ENTRANCE") != nullptr && runtime.hasFunction(0x001210E0u))
+        // (kept for reference: forcing the flag from outside leaves the entrance's step counter where it was; the
+        // enter.ovl override in pes6_images.cpp is the working skip. Enabled only with PES6_SKIP_ENTRANCE=flag.)
+        if (std::getenv("PES6_SKIP_ENTRANCE") != nullptr && std::string(std::getenv("PES6_SKIP_ENTRANCE")) == "flag" && runtime.hasFunction(0x001210E0u))
         {
             static PS2Runtime::RecompiledFunction s_frameStartOrig = runtime.lookupFunction(0x001210E0u);
             runtime.replaceFunction(0x001210E0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {

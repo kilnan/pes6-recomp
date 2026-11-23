@@ -285,11 +285,17 @@ namespace pes6
                 // Cross at once, so the entrance scene is skipped as if the player had pressed it.
                 if (std::getenv("PES6_SKIP_ENTRANCE") && std::string(im.name) == "enter" && runtime.hasFunction(0x009087F0u))
                 {
+                    // Report Start (2): the caller 0x9088C0 then sets 0x1000 itself and returns 1, and the shot
+                    // sequencer advances its step (0x92F0A4). Cross (1) is refused while 0x90F520 says the shot
+                    // can't be skipped, and setting the flag from outside (old hook) never advanced the step.
                     runtime.replaceFunction(0x009087F0u, [](uint8_t *, R5900Context *ctx, PS2Runtime *) {
-                        SET_GPR_U64(ctx, 2, 1);
+                        static int calls = 0;
+                        if (calls++ < 3)
+                            std::cerr << "[pes6] entrance skip check called -> Start" << std::endl;
+                        SET_GPR_U64(ctx, 2, 2);
                         ctx->pc = GPR_U32(ctx, 31);
                     });
-                    std::cerr << "[pes6] override 0x9087F0: entrance skip check -> Cross (PES6_SKIP_ENTRANCE)" << std::endl;
+                    std::cerr << "[pes6] override 0x9087F0: entrance skip check -> Start (PES6_SKIP_ENTRANCE)" << std::endl;
                 }
                 if (std::string(im.name) == "enter")
                     g_enterActive = true;

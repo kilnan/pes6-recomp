@@ -33,9 +33,12 @@
 clamping, FTOI saturation, DIV by zero, CLIP and other flag latencies, the VIF double buffer (MSCAL/MSCNT/TOPS),
 VU0 multiply-accumulate broadcast, the FPU multiply-add ACC, and the libvu0 matrix inverse.
 
+**Kick-off with players reached (session 24, `work/snap27/snap_01901.png`)**, using `PES6_SKIP_ENTRANCE=1` with
+`mc_to_match_plus.txt`. Two more fixes made it possible: VIF1 read-back DMA (session 22) and the Start-based
+entrance skip (session 24).
+
 **Open (next):**
-1. Get past the entrance (session 18: runs are too slow to sit through it, and the skip override did not take
-   effect), then check the players at kick-off and in play.
+1. Spikes on the players (a few skinned vertices); then actual play with pad input.
 2. Speed: with full scenes the guest runs well below real time (about 2 displayed frames per second). The
    session-19 profile puts the GS CPU rasteriser at ~74% of the game thread and IOP emulation at ~16%; EE code and
    VU1 are negligible. A separate GS thread is the first win.
@@ -888,6 +891,28 @@ created fresh in `mc0/`.
      batches in the freeze; check whether they are player models (skinning program 0x150, bone palette) or 2D
      elements.
   2. Check what scene 9 waits for (its update function from the scene table).
+
+### Session 24: kick-off with players
+
+- **Why the old skip got stuck [F]** (read from enter.ovl's code).
+  - `0x9088C0` (skip update) calls the button check `0x9087F0`: 2 = Start, 1 = Cross.
+  - On Start it sets 0x1000 in 0x92F0D0 and returns 1. On Cross it first asks `0x90F520` whether the shot may be
+    skipped (if not, it returns 0); otherwise it does the same.
+  - The ten callers in the entrance's shot code increment the step byte 0x92F0A4 only when this returns 1.
+  - The old frame-start hook set 0x1000 from outside, so the function was never asked and the step never advanced:
+    scene 9 stayed in a static shot forever. The 0x9087F0 override returned Cross (1), which 0x90F520 refused.
+- **Fix [F].** With `PES6_SKIP_ENTRANCE=1` the 0x9087F0 override now reports **Start**. The external flag hook is
+  kept only as `PES6_SKIP_ENTRANCE=flag`.
+- **Result (run s_65) [F]: kick-off with players.** `work/snap27/snap_01901.png`:
+  - the night stadium with roof lights, the corner flag, ad boards, the PES6 logo;
+  - two Austria players in red (numbers 9 and 11) at the centre spot with the ball and shadows;
+  - the controlled-player marker "1".
+  - Visible artifact: a few thin spikes from the players' arms/shoulders, a handful of skinned vertices pulled far
+    out (bone weights/matrices for some vertices) [?].
+- **PAL dialog timing [F].** A run whose single first CROSS (vblank 400) came before the PAL dialog was ready sat
+  on it for 45 min (s_64). `mc_to_match_plus.txt` now presses CROSS at 400/550/700/850/1000.
+- **Diagnostics added:** `PS2X_VU1_DUMP_PROG=<pc>,<skip>,<every>` dumps 64 qwords of VU1 data from TOP at program
+  starts (for the bone-palette check).
 
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
