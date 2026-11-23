@@ -208,6 +208,29 @@ which then go through the clipper (that is where the ±FLT_MAX values come from)
 was found yet; the open point is still why the packet that program 0xA00 kicks from 0x1E00 has no GIFtag (the EE
 zeroes 0x1E00 and the program writes from +0x80).
 
+### Session 6: first in-match frames (from the draw buffer)
+
+**First in-match frames [F]** — taken straight from the buffer the match renders into, with the new
+`PS2X_HEADLESS_DRAWBUF=<fbp hex>,<fbw>,<psm hex>,<w>,<h>` (here `0,8,0,512,448`): `work/frames_g4/draw_007371.png`
+(stadium caption "Amerigo Atlantis"), `draw_007973.png` (the pitch's grass texture), `draw_009179.png`,
+`draw_009633.png` ("Exhibition / Austria – Austria" caption over the scene). Also two displayed frames with full-screen
+effect quads: `work/frames_g3/frame_008826.png`, `frame_009026.png`.
+
+What the traces show [F]:
+- `PS2X_GS_FBSTATS=1` (new; prints primitive counts per framebuffer every 200,000 primitives): in the match the game
+  draws ~167k textured triangle strips into FBP 0 (PSMCT32, 512 wide) and copies to the displayed buffer FBP 0x80
+  (PSMCT16S) with ~10k textured sprites. The displayed buffer stays black in most captured frames, so the copy pass
+  (sprites sampling FBP 0, or the 32→16-bit format path) is the next thing to check.
+- **One triangle of each quad is missing** (diagonal cut) in every in-match capture, also for the 2D captions; the
+  menus' quads are fine. Not the triangle rasteriser's edge test and not ADC decoding (bit 47 of the high word is
+  honoured). Candidates: Z test on the second triangle, or a vertex dropped by VU1 clipping/strip restart.
+- Candidate 1 from the coordinator checked: both the XGKICK parser and the GS GIF parser already treat a GIFtag with
+  NLOOP=0, EOP=0 as empty and read the next quadword as a new tag. The UNPACK to 0x1E00 is absolute (FLG/+TOPS bit
+  clear) and exactly one quadword. Most XGKICKs in the match are valid (packets at 0x3E10, 0x3F00, 0x1F00 alternate
+  with the double buffer); only a minority fail (12 in a 150 s run), so VU1 is largely working and the remaining
+  failures (kick from ITOP+0x200 when ITOP=0x3E0) are not what keeps the screen black.
+- `PS2X_VU1_KICKDUMP=1` (new) dumps VU1 memory at kicks of the 0xA00 program.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
