@@ -1581,7 +1581,7 @@ index 45cb9d2..c8692ef 100644
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-index f872edd..ec2c120 100644
+index f872edd..a91690c 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 @@ -1,3 +1,6 @@
@@ -1614,7 +1614,20 @@ index f872edd..ec2c120 100644
              std::vector<uint8_t> imagePacket(16u + static_cast<size_t>(chunkQw) * 16u, 0u);
              const uint64_t imageTag =
                  static_cast<uint64_t>(chunkQw & 0x7FFFu) |
-@@ -402,6 +410,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -374,6 +382,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+         {
+             // ITOP VIFcode writes pending ITOPS; VU XITOP observes it after MSCAL/MSCNT.
+             vif1_regs.itops = imm & 0x3FFu;
++            if (std::getenv("PS2X_VIF_TRACE_ITOP") != nullptr)
++            {
++                static int shown = 0;
++                if (shown++ < 3000)
++                    std::fprintf(stderr, "[vif1] ITOP 0x%x\n", static_cast<uint32_t>(imm & 0x3FFu));
++            }
+             continue;
+         }
+         else if (opcode == VIF_STMOD)
+@@ -402,12 +416,34 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
          }
          else if (opcode == VIF_MSCAL || opcode == VIF_MSCALF)
          {
@@ -1637,7 +1650,19 @@ index f872edd..ec2c120 100644
              uint32_t startPC = (uint32_t)imm * 8u;
  
              const uint32_t runTop = vif1_regs.tops & 0x3FFu;
-@@ -469,6 +493,19 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+             const uint32_t runItop = vif1_regs.itops & 0x3FFu;
+             vif1_regs.top = runTop;
+             vif1_regs.itop = runItop;
++            if (std::getenv("PS2X_VIF_TRACE_ITOP") != nullptr)
++            {
++                static int shownCall = 0;
++                if (shownCall++ < 3000)
++                    std::fprintf(stderr, "[vif1] MSCAL 0x%x top=0x%x itop=0x%x\n", startPC, runTop, runItop);
++            }
+ 
+             const bool dbf = (vif1_regs.stat & (1u << 7)) != 0u;
+             if (dbf)
+@@ -469,6 +505,19 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              uint32_t destAddr = (uint32_t)imm * 8u;
              const uint32_t instructionCount = (num == 0u) ? 256u : static_cast<uint32_t>(num);
              const uint32_t mpgBytes = instructionCount * 8u;
@@ -1657,7 +1682,7 @@ index f872edd..ec2c120 100644
              if (m_vu1Code && destAddr < PS2_VU1_CODE_SIZE && mpgBytes > 0)
              {
                  uint32_t copyBytes = mpgBytes;
-@@ -495,8 +532,43 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -495,8 +544,43 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              if (qwCount > availableQw)
                  qwCount = availableQw;
  
@@ -1701,7 +1726,7 @@ index f872edd..ec2c120 100644
                  const bool directHl = (opcode == VIF_DIRECTHL);
                  submitGifPacket(GifPathId::Path2, data + pos, qwCount * 16, true, directHl);
  
-@@ -572,6 +644,27 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -572,6 +656,35 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
  
              const bool zeroExtend = (imm & 0x4000u) != 0u;
  
@@ -1711,6 +1736,14 @@ index f872edd..ec2c120 100644
 +                ++total;
 +                static std::set<uint64_t> seenUnpack;
 +                const uint64_t ukey = (static_cast<uint64_t>(cmd) << 16) | (vif1_regs.tops & 0x3FFu);
++                static int templateShown = 0;
++                if ((vuAddr == 0x1E0u || vuAddr == 0x3E0u) && templateShown < 24 && pos + 16u <= sizeBytes)
++                {
++                    ++templateShown;
++                    uint32_t w[4];
++                    std::memcpy(w, data + pos, 16u);
++                    std::fprintf(stderr, "[vif1] template UNPACK to 0x%x num=%u: %08x %08x %08x %08x\n", vuAddr * 16u, num, w[0], w[1], w[2], w[3]);
++                }
 +                if (seenUnpack.insert(ukey).second && seenUnpack.size() < 400u)
 +                    std::fprintf(stderr, "[vif1] UNPACK cmd=0x%08x vn=%u vl=%u num=%u dest=0x%x%s%s cycle=%u/%u tops=0x%x bytes=%u\n", cmd,
 +                                 (cmd >> 26) & 3u, (cmd >> 24) & 3u, num, vuAddr * 16u, (imm & 0x8000u) ? " +TOPS" : "",
@@ -1729,11 +1762,46 @@ index f872edd..ec2c120 100644
              if (m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
              {
                  const uint8_t *srcBase = data + pos;
+@@ -769,6 +882,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+                     std::memcpy(m_vu1Data + destOff, lanes, sizeof(lanes));
+                 }
+             }
++            if (std::getenv("PS2X_VIF_TRACE_UNPACK") != nullptr && maskEnable && m_vu1Data)
++            {
++                static int maskShown = 0;
++                if (maskShown++ < 6)
++                {
++                    uint32_t q0[4], q1[4];
++                    std::memcpy(q0, m_vu1Data + (vuAddr & 0x3FFu) * 16u, 16u);
++                    std::memcpy(q1, m_vu1Data + ((vuAddr + cl) & 0x3FFu) * 16u, 16u);
++                    uint32_t src0 = 0;
++                    if (pos + 4u <= sizeBytes)
++                        std::memcpy(&src0, data + pos, 4u);
++                    std::fprintf(stderr, "[vif1] masked UNPACK cmd=0x%08x mask=0x%08x mode=%u row=%08x %08x %08x %08x src0=%08x -> q0=%08x %08x %08x %08x q1=%08x %08x %08x %08x\n",
++                                 cmd, vif1_regs.mask, vif1_regs.mode, vif1_regs.row[0], vif1_regs.row[1], vif1_regs.row[2], vif1_regs.row[3], src0,
++                                 q0[0], q0[1], q0[2], q0[3], q1[0], q1[1], q1[2], q1[3]);
++                }
++            }
+             pos += totalBytes;
+ 
+             if (pos > sizeBytes)
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index f19e281..0cc8d95 100644
+index f19e281..51b694b 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-@@ -890,6 +890,22 @@ void VU1Interpreter::progressXgkick()
+@@ -840,6 +840,11 @@ void VU1Interpreter::commitReadyPipelines()
+     }
+ }
+ 
++namespace
++{
++    void dumpVuTrace();
++}
++
+ void VU1Interpreter::progressXgkick()
+ {
+     if (!m_xgkick.active || !m_activeVuData || m_activeVuDataSize == 0u)
+@@ -890,6 +895,24 @@ void VU1Interpreter::progressXgkick()
  
              if (tagBytes > XgkickPipeline::kBufferSize - qwordOffset)
              {
@@ -1753,6 +1821,177 @@ index f19e281..0cc8d95 100644
 +                            std::fprintf(stderr, "    +0x%02x: %08x %08x %08x %08x\n", q, w[0], w[1], w[2], w[3]);
 +                        }
 +                }
++                if (m_unit == Unit::VU1)
++                    dumpVuTrace();
                  reportReservedInstruction(false, 0xFFFFFFFBu);
                  m_xgkick.active = false;
                  return;
+@@ -1572,6 +1595,70 @@ VU1Interpreter::DecodedInstructionPair VU1Interpreter::getDecodedInstructionPair
+     return m_decodedCodeCache[pairIndex];
+ }
+ 
++// pes6-recomp patch: PS2X_VU1_TRACE=1 keeps the last executed VU1 instruction pairs and the integer registers;
++// they are dumped at the first failed XGKICK. PS2X_VU1_WATCH=<byte address> logs every pair that changes that qword.
++namespace
++{
++    struct VuTraceEntry
++    {
++        uint32_t pc;
++        uint32_t lower;
++        uint32_t upper;
++        int32_t vi[16];
++        uint64_t cycle;
++        uint8_t upperReg, lowerReg;
++        float upperVal[4], lowerVal[4];
++        float q;
++    };
++    constexpr size_t kVuTraceSize = 8192;
++    VuTraceEntry g_vuTrace[kVuTraceSize];
++    VuTraceEntry g_vuTracePrev[kVuTraceSize];
++    size_t g_vuTracePrevCount = 0;
++    uint32_t g_vuTracePrevStart = 0, g_vuTraceCurStart = 0;
++    size_t g_vuTraceNext = 0;
++    bool g_vuTraceWrapped = false;
++    bool g_vuKickFailedOnce = false;
++    bool vuTraceEnabled()
++    {
++        static const bool enabled = std::getenv("PS2X_VU1_TRACE") != nullptr;
++        return enabled;
++    }
++    void dumpVuTrace()
++    {
++        static int dumps = 0;
++        g_vuKickFailedOnce = true;
++        if (!vuTraceEnabled() || dumps++ >= 2)
++            return;
++        const size_t count = g_vuTraceWrapped ? kVuTraceSize : g_vuTraceNext;
++        std::fprintf(stderr, "[VU1 trace] previous program (started at 0x%x), %zu pairs:\n", g_vuTracePrevStart, g_vuTracePrevCount);
++        for (size_t i = 0; i < g_vuTracePrevCount; ++i)
++        {
++            const VuTraceEntry &e = g_vuTracePrev[i];
++            std::fprintf(stderr, "  P c%llu pc=%04x L=%08x U=%08x vi:", static_cast<unsigned long long>(e.cycle), e.pc, e.lower, e.upper);
++            for (int r = 1; r < 16; ++r)
++                std::fprintf(stderr, " %x", static_cast<uint32_t>(e.vi[r]) & 0xFFFFu);
++            if (e.upperReg)
++                std::fprintf(stderr, " | U vf%u=(%g %g %g %g)", e.upperReg, e.upperVal[0], e.upperVal[1], e.upperVal[2], e.upperVal[3]);
++            if (e.lowerReg)
++                std::fprintf(stderr, " | L vf%u=(%g %g %g %g)", e.lowerReg, e.lowerVal[0], e.lowerVal[1], e.lowerVal[2], e.lowerVal[3]);
++            std::fprintf(stderr, "\n");
++        }
++        std::fprintf(stderr, "[VU1 trace] current program (started at 0x%x), last %zu pairs before the failed XGKICK:\n", g_vuTraceCurStart, count);
++        for (size_t i = 0; i < count; ++i)
++        {
++            const VuTraceEntry &e = g_vuTrace[(g_vuTraceNext + kVuTraceSize - count + i) % kVuTraceSize];
++            std::fprintf(stderr, "  c%llu pc=%04x L=%08x U=%08x vi:", static_cast<unsigned long long>(e.cycle), e.pc, e.lower, e.upper);
++            for (int r = 1; r < 16; ++r)
++                std::fprintf(stderr, " %x", static_cast<uint32_t>(e.vi[r]) & 0xFFFFu);
++            if (e.upperReg)
++                std::fprintf(stderr, " | U vf%u=(%g %g %g %g)", e.upperReg, e.upperVal[0], e.upperVal[1], e.upperVal[2], e.upperVal[3]);
++            if (e.lowerReg)
++                std::fprintf(stderr, " | L vf%u=(%g %g %g %g)", e.lowerReg, e.lowerVal[0], e.lowerVal[1], e.lowerVal[2], e.lowerVal[3]);
++            std::fprintf(stderr, " q=%g\n", e.q);
++        }
++    }
++}
++
+ void VU1Interpreter::reportReservedInstruction(bool upper, uint32_t instruction)
+ {
+     RUNTIME_ERROR(
+@@ -1591,6 +1678,34 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
+                              uint32_t maxCycles)
+ {
+     resetScheduler();
++    if (m_unit == Unit::VU1 && vuTraceEnabled())
++    {
++        // the run before the first MSCAL 0xA00 after the match starts: dump it (that run must build 0x1E00)
++        static int previousDumps = 0;
++        if ((startPC & 0x3FFFu) == 0xA00u && g_vuTraceNext > 0u && g_vuKickFailedOnce && previousDumps < 1 && std::getenv("PS2X_VU1_TRACE_PREV") != nullptr)
++        {
++            ++previousDumps;
++            std::fprintf(stderr, "[VU1 trace] previous program run (before MSCAL 0xA00):\n");
++            const size_t count = g_vuTraceWrapped ? kVuTraceSize : g_vuTraceNext;
++            for (size_t i = 0; i < count; ++i)
++            {
++                const VuTraceEntry &e = g_vuTrace[(g_vuTraceNext + kVuTraceSize - count + i) % kVuTraceSize];
++                std::fprintf(stderr, "  c%llu pc=%04x L=%08x U=%08x vi:", static_cast<unsigned long long>(e.cycle), e.pc, e.lower, e.upper);
++                for (int r = 1; r < 16; ++r)
++                    std::fprintf(stderr, " %x", static_cast<uint32_t>(e.vi[r]) & 0xFFFFu);
++                std::fprintf(stderr, "\n");
++            }
++        }
++        // keep the run that just ended as "previous" (in order)
++        const size_t count = g_vuTraceWrapped ? kVuTraceSize : g_vuTraceNext;
++        for (size_t i = 0; i < count; ++i)
++            g_vuTracePrev[i] = g_vuTrace[(g_vuTraceNext + kVuTraceSize - count + i) % kVuTraceSize];
++        g_vuTracePrevCount = count;
++        g_vuTracePrevStart = g_vuTraceCurStart;
++        g_vuTraceCurStart = startPC;
++        g_vuTraceNext = 0;
++        g_vuTraceWrapped = false;
++    }
+     m_state.pc = startPC & microAddressMask();
+     m_state.ebit = false;
+     m_state.haltAfterDelaySlot = false;
+@@ -1660,6 +1775,42 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+         if (m_cycle >= budgetEnd)
+             break;
+ 
++        if (vuTraceEnabled() && m_unit == Unit::VU1)
++        {
++            VuTraceEntry &e = g_vuTrace[g_vuTraceNext];
++            e.pc = m_state.pc;
++            e.lower = decoded.lower;
++            e.upper = decoded.upper;
++            e.cycle = m_cycle;
++            std::memcpy(e.vi, m_state.vi, sizeof(e.vi));
++            e.upperReg = 0;
++            e.lowerReg = 0;
++            e.q = m_state.q;
++            g_vuTraceNext = (g_vuTraceNext + 1u) % kVuTraceSize;
++            if (g_vuTraceNext == 0u)
++                g_vuTraceWrapped = true;
++        }
++        static const long watchAddr = std::getenv("PS2X_VU1_WATCH") ? std::strtol(std::getenv("PS2X_VU1_WATCH"), nullptr, 16) : -1;
++        if (watchAddr >= 0 && m_unit == Unit::VU1 && static_cast<uint32_t>(watchAddr) + 16u <= dataSize)
++        {
++            // compare with the value seen at the previous pair (LSU writes land a cycle or two later)
++            static uint8_t lastSeen[16];
++            static bool haveLast = false;
++            static uint32_t lastPc = 0u;
++            static int reports = 0;
++            if (haveLast && std::memcmp(lastSeen, vuData + watchAddr, 16u) != 0 && reports < 60)
++            {
++                ++reports;
++                uint32_t w[4];
++                std::memcpy(w, vuData + watchAddr, 16u);
++                std::fprintf(stderr, "[VU1 watch] 0x%lx changed between pc=%04x and pc=%04x (c%llu): %08x %08x %08x %08x\n", watchAddr,
++                             lastPc, m_state.pc, static_cast<unsigned long long>(m_cycle), w[0], w[1], w[2], w[3]);
++            }
++            std::memcpy(lastSeen, vuData + watchAddr, 16u);
++            haveLast = true;
++            lastPc = m_state.pc;
++        }
++
+         uint8_t writtenVi = 0u;
+         int32_t oldVi = 0;
+         for (uint32_t reg = 1; reg < 16u; ++reg)
+@@ -1724,6 +1875,19 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+ 
+         m_viBranchBackupValid = false;
+ 
++        VuTraceEntry *traceEntry = (vuTraceEnabled() && m_unit == Unit::VU1)
++                                       ? &g_vuTrace[(g_vuTraceNext + kVuTraceSize - 1u) % kVuTraceSize]
++                                       : nullptr;
++        if (traceEntry && hasUpperWrite)
++        {
++            traceEntry->upperReg = upperWrite.reg;
++            std::memcpy(traceEntry->upperVal, m_state.vf[upperWrite.reg], sizeof(traceEntry->upperVal));
++        }
++        if (traceEntry && hasDistinctLowerWrite)
++        {
++            traceEntry->lowerReg = lowerWrite.reg;
++            std::memcpy(traceEntry->lowerVal, m_state.vf[lowerWrite.reg], sizeof(traceEntry->lowerVal));
++        }
+         if (hasUpperWrite)
+         {
+             std::memcpy(newUpperVf, m_state.vf[upperWrite.reg], sizeof(newUpperVf));

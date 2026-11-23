@@ -171,6 +171,35 @@ it is now built too (`recomp/regen_full.sh`). Note the boot script changes with 
    centre returns the point sample (bit-identical, checked by comparing frames). These cut GS time but were not the
    limit in the menus. The software GS (single thread) is the next limit for heavy 3D.
 
+### Session 5 (VU1 instruction-level trace; no match frame yet)
+
+New switches (patch): `PS2X_VU1_TRACE=1` keeps the last 8,192 VU1 instruction pairs (pc, raw words, VI registers,
+VF results, Q) of the running microprogram and of the previous one, and dumps both at the first failed XGKICK;
+`PS2X_VU1_WATCH=<hex byte address>` logs every change of that VU1 data qword; `PS2X_VIF_TRACE_ITOP=1` logs ITOP and
+MSCAL (with TOP/ITOP) in order; `PS2X_VIF_TRACE_UNPACK=1` also prints the data of the template UNPACKs and the result
+of masked UNPACKs.
+
+Facts [F]:
+- Per object the EE sends: UNPACK of **zeros** (1 qword) to 0x1E00, UNPACK of a 9-qword GS template (GIFtag NLOOP=4
+  EOP, A+D) to 0x3E00, then `ITOP 0x1E0` → MSCAL 0x80, `ITOP 0x3E0` → MSCAL 0xA00/0x680. TOPS alternates 0x000/0x200.
+- Program at 0x80 (ITOP 0x1E0): `XITOP vi13` → 0x1E0, `LQ vf1, 0(vi13)` reads the zeroed qword at 0x1E00 as a flag,
+  then pre-processes the input lists (ILW/ISW over TOP+0x40…) and ends with the E bit at 0x1F0. It writes nothing
+  to 0x1E00–0x1E8F.
+- Program at 0xA00 (ITOP 0x3E0): `XITOP vi12` → 0x3E0, builds output with SQ/ISW at vi12+0x208… (= 0x1E80…, the
+  address wraps at 16 KB), `IADDIU vi12, vi12, 0x200`, `XGKICK vi12` → **0x1E00**, whose first qwords are the zeros
+  the EE wrote → the GIF parser walks into vertex data. Address wrap, CL/WL, write masks, MPG/UNPACK completeness
+  all check out.
+- Other failures (timing-dependent with real-time pacing) show the clip routine (pc 0x3720–0x3828, SQD loops) writing
+  ±FLT_MAX vertices through wrapping pointers, and Q = FLT_MAX at program start (a division by zero in the previous
+  program), i.e. the transformed vertices are already wrong before clipping.
+
+Open question [?]: with this VIF sequence the second program's packet must start at 0x1E00 (ITOP 0x3E0 + 0x200,
+wrapped), yet the EE clears that qword. Either the zero qword is a valid empty GIFtag on hardware and the real
+GIFtag is written further in by the VU program (our run writes floats there instead → upstream float/transform
+error, consistent with Q = FLT_MAX and the ±FLT_MAX vertices), or XITOP/ITOP latching differs from hardware. Next:
+compare the transform section of program 0xA00 instruction by instruction (MULA/MADD/ITOF/DIV/ERSQRT results vs
+inputs in the trace) to find the first wrong VF value; a PCSX2 VU1 reference trace would settle it quickly.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
