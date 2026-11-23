@@ -1,0 +1,10 @@
+400  8 CROSS   # PAL dialog: Start Game
+650  8 UP      # "The Option File has not been loaded" Save/Cancel -> Save
+750  8 CROSS
+900  8 CROSS   # "Enter user name" -> Forward
+1100 8 START   # keyboard: finish
+1300 8 CROSS
+1500 8 CROSS
+1700 8 CROSS
+1900 8 CROSS
+2100 8 CROSS

@@ -904,6 +904,29 @@ index c5e31c4..33493ae 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
+index 564d873..b0a01d9 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "Common.h"
+ #include "MemoryCard.h"
+ 
+@@ -116,6 +117,13 @@ namespace ps2_stubs
+         {
+             const PS2Runtime::IoPaths &paths = PS2Runtime::getIoPaths();
+             std::filesystem::path root = paths.mcRoot;
++            // pes6-recomp patch: PS2X_MC_ROOT=<dir> picks the folder that holds memory card 1 (slot 2 is its sibling
++            // "mc1" when the folder is called "mc0").
++            if (root.empty())
++            {
++                if (const char *env = std::getenv("PS2X_MC_ROOT"); env != nullptr && *env != '\0')
++                    root = env;
++            }
+             if (root.empty())
+             {
+                 if (!paths.elfDirectory.empty())
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 index 9614016..4484f20 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
@@ -1102,7 +1125,7 @@ index 37b6a4d..758542f 100644
  {
      std::lock_guard<std::mutex> lock(m_completedDmacMutex);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..c04cbe7 100644
+index 45cb9d2..c8692ef 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -10,6 +10,7 @@
@@ -1151,7 +1174,7 @@ index 45cb9d2..c04cbe7 100644
  uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
  {
      if (size == 0u)
-@@ -2357,6 +2382,268 @@ void PS2Runtime::run()
+@@ -2357,6 +2382,279 @@ void PS2Runtime::run()
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
@@ -1377,6 +1400,17 @@ index 45cb9d2..c04cbe7 100644
 +                {
 +                    std::fwrite(m_memory.getRDRAM(), 1, PS2_RAM_SIZE, f);
 +                    std::fclose(f);
++                    // pes6-recomp patch: VU1 code and data memory next to the RAM dump
++                    if (FILE *g = std::fopen((std::string(ramPath) + ".vu1code").c_str(), "wb"))
++                    {
++                        std::fwrite(m_memory.getVU1Code(), 1, PS2_VU1_CODE_SIZE, g);
++                        std::fclose(g);
++                    }
++                    if (FILE *g = std::fopen((std::string(ramPath) + ".vu1data").c_str(), "wb"))
++                    {
++                        std::fwrite(m_memory.getVU1Data(), 1, PS2_VU1_DATA_SIZE, g);
++                        std::fclose(g);
++                    }
 +                    std::cerr << "[headless] guest RAM written to " << ramPath << std::endl;
 +                }
 +            }
@@ -1421,16 +1455,17 @@ index 45cb9d2..c04cbe7 100644
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-index f872edd..e31c494 100644
+index f872edd..8fc1a9a 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -1,3 +1,5 @@
+@@ -1,3 +1,6 @@
++#include <set>
 +#include <cstdio>
 +#include <cstdlib>
  // Based on Blackline Interactive implementation
  #include "runtime/ps2_memory.h"
  #include <cstring>
-@@ -304,7 +306,11 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -304,7 +307,11 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
  
      while (pos + 4 <= sizeBytes)
      {
@@ -1443,7 +1478,7 @@ index f872edd..e31c494 100644
          {
              const uint32_t availableQw = (sizeBytes - pos) / 16u;
              if (availableQw == 0u)
-@@ -312,7 +318,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -312,7 +319,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                  break;
              }
  
@@ -1453,7 +1488,40 @@ index f872edd..e31c494 100644
              std::vector<uint8_t> imagePacket(16u + static_cast<size_t>(chunkQw) * 16u, 0u);
              const uint64_t imageTag =
                  static_cast<uint64_t>(chunkQw & 0x7FFFu) |
-@@ -495,8 +502,43 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -402,6 +410,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+         }
+         else if (opcode == VIF_MSCAL || opcode == VIF_MSCALF)
+         {
++            if (std::getenv("PS2X_VIF_TRACE_MPG") != nullptr)
++            {
++                static std::set<uint32_t> seenCall;
++                if (seenCall.insert(imm).second)
++                    std::fprintf(stderr, "[vif1] MSCAL 0x%x (first time)\n", static_cast<uint32_t>(imm) * 8u);
++            }
+             uint32_t startPC = (uint32_t)imm * 8u;
+ 
+             const uint32_t runTop = vif1_regs.tops & 0x3FFu;
+@@ -469,6 +483,19 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+             uint32_t destAddr = (uint32_t)imm * 8u;
+             const uint32_t instructionCount = (num == 0u) ? 256u : static_cast<uint32_t>(num);
+             const uint32_t mpgBytes = instructionCount * 8u;
++            if (std::getenv("PS2X_VIF_TRACE_MPG") != nullptr)
++            {
++                static std::set<uint64_t> seen;
++                const uint64_t key = (static_cast<uint64_t>(destAddr) << 40) | (static_cast<uint64_t>(mpgBytes) << 20) | sizeBytes;
++                if (seen.insert(key).second && seen.size() < 400u)
++                {
++                    uint32_t first = 0u;
++                    if (pos + 4u <= sizeBytes)
++                        std::memcpy(&first, data + pos, 4u);
++                    std::fprintf(stderr, "[vif1] MPG dest=0x%x bytes=%u pos=%u size=%u first=0x%08x%s\n", destAddr, mpgBytes, pos, sizeBytes,
++                                 first, pos + mpgBytes > sizeBytes ? " TRUNCATED" : "");
++                }
++            }
+             if (m_vu1Code && destAddr < PS2_VU1_CODE_SIZE && mpgBytes > 0)
+             {
+                 uint32_t copyBytes = mpgBytes;
+@@ -495,8 +522,43 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              if (qwCount > availableQw)
                  qwCount = availableQw;
  
@@ -1497,3 +1565,51 @@ index f872edd..e31c494 100644
                  const bool directHl = (opcode == VIF_DIRECTHL);
                  submitGifPacket(GifPathId::Path2, data + pos, qwCount * 16, true, directHl);
  
+@@ -572,6 +634,20 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+ 
+             const bool zeroExtend = (imm & 0x4000u) != 0u;
+ 
++            if (std::getenv("PS2X_VIF_TRACE_UNPACK") != nullptr)
++            {
++                static uint64_t total = 0, truncated = 0;
++                ++total;
++                if (pos + totalBytes > sizeBytes)
++                {
++                    ++truncated;
++                    if (truncated <= 10u || (truncated & (truncated - 1u)) == 0u)
++                        std::fprintf(stderr, "[vif1] UNPACK cut at buffer end: cmd=0x%08x addr=0x%x bytes=%u pos=%u size=%u (%llu of %llu)\n",
++                                     cmd, vuAddr * 16u, totalBytes, pos, sizeBytes, static_cast<unsigned long long>(truncated),
++                                     static_cast<unsigned long long>(total));
++                }
++            }
++
+             if (m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
+             {
+                 const uint8_t *srcBase = data + pos;
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+index f19e281..0cc8d95 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -890,6 +890,22 @@ void VU1Interpreter::progressXgkick()
+ 
+             if (tagBytes > XgkickPipeline::kBufferSize - qwordOffset)
+             {
++                static int shown = 0;
++                if (shown++ < 12)
++                {
++                    uint64_t tagHi = 0;
++                    std::memcpy(&tagHi, m_xgkick.packet.data() + qwordOffset + 8u, sizeof(tagHi));
++                    std::fprintf(stderr, "[VU1 xgkick] bad GIFtag at VU addr 0x%x (+0x%x): lo=0x%016llx hi=0x%016llx nloop=%u flg=%u nreg=%u pc=0x%x\n",
++                                 m_xgkick.sourceAddress, qwordOffset, static_cast<unsigned long long>(tagLo),
++                                 static_cast<unsigned long long>(tagHi), nloop, format, nreg, m_state.pc);
++                    if (shown <= 3)
++                        for (uint32_t q = 0; q <= qwordOffset && q < 0x100u; q += 16u)
++                        {
++                            uint32_t w[4];
++                            std::memcpy(w, m_xgkick.packet.data() + q, 16u);
++                            std::fprintf(stderr, "    +0x%02x: %08x %08x %08x %08x\n", q, w[0], w[1], w[2], w[3]);
++                        }
++                }
+                 reportReservedInstruction(false, 0xFFFFFFFBu);
+                 m_xgkick.active = false;
+                 return;

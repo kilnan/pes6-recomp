@@ -58,3 +58,28 @@ scePadGetPortMax    0x00112a88
 scePadGetSlotMax    0x00112af0
 scePadGetModVersion 0x00112b58
 scePadSetWarningLevel 0x00112bc0
+# libmc (EE side, Sony libmc talking to MCSERV.IRX over RPC 0x80000400). The IOP has no SIO2, so MCMAN never sees
+# a card; bind the runtime's libmc, which keeps the card in the host folder mc0/ (mc1/ for slot 2).
+# Identified by the RPC command each function sends: 254 Init, 1 GetInfo, 2 Open, 3 Close, 4 Seek, 5 Read, 6 Write,
+# 10 Flush, 12 ChDir, 13 GetDir, 14 SetFileInfo, 15 Delete, 16 Format, 17 Unformat, 18 GetEntSpace,
+# 20 ChangeThreadPriority; Mkdir = Open with the directory flag; Rename = SetFileInfo with the name flag;
+# Sync waits/polls the libmc semaphore. Commands 21, 22, 27 and 53 are left unbound (unknown).
+sceMcInit           0x001153c0
+sceMcGetInfo        0x00115ff8
+sceMcOpen           0x00115898
+sceMcMkdir          0x001159c0
+sceMcClose          0x001159f8
+sceMcSeek           0x00115ab8
+sceMcRead           0x00115c48
+sceMcWrite          0x00115d60
+sceMcSync           0x00115ed8
+sceMcFlush          0x001166f8
+sceMcChdir          0x001163c8
+sceMcGetDir         0x001161e8
+sceMcSetFileInfo    0x001167b8
+sceMcRename         0x00116988
+sceMcDelete         0x001165d8
+sceMcFormat         0x00116508
+sceMcUnformat       0x00116ae0
+sceMcGetEntSpace    0x00116bb0
+sceMcChangeThreadPriority 0x00115718

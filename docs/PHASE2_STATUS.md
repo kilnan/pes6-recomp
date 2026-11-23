@@ -111,6 +111,41 @@ LEAGUE, CUP, TRAINING, EDIT, OPTIONS, INTERNATIONAL CHALLENGE, RANDOM SELECTION 
 `frame_003600.png` Player Settings; `frame_004000.png` Select Team. Overlays loaded on the way: bootset,
 defaultdataset, memorycard, ime (not linked, warning only), title, leagueWork, select, select1.
 
+### Session 4 (overnight, toward a match)
+
+**Pre-match screens all work [F]** (`work/frames_g1/`, script `recomp/harness/pad/to_match_a.txt` = menu script +
+CROSS every 250 vblanks): Select Team (Austria vs Austria), Strip Selection, General Settings, formation screen
+("Match Start"), "Exhibition Austria / Austria" loading screen. `formation.ovl`, `realconditionE.ovl`, **`game.ovl`**
+and `enter.ovl` load; scene 9 (Enter: players' entrance). The 3D part is black.
+
+**Wall: VU1 XGKICK [F, cause open].** Right after `game.ovl` loads VU1 reports "reserved lower ... 0xFFFFFFFB",
+which is PS2Recomp's sentinel for an XGKICK whose GIF packet would exceed 64 KB, i.e. the GIFtag VU1 kicks from
+its data memory is garbage. VU1 code memory is intact (only one microprogram set, 15,816 bytes, uploaded at boot
+and identical to the copy in the ELF at 0x3BF698); MSCAL entry points used: 0x80, 0xA00, 0x700, 0x480, 0x680.
+So the data VU1 builds or receives (VIF UNPACK, TOPS/ITOP double buffering, or the VU1 program's own computation)
+is wrong for the 3D path. Narrowed down [F]: the packet VU1 kicks at VU address 0x1E00 starts with zero qwords
+(no GIFtag was ever written there) and runs into vertex data; no VIF UNPACK or MPG is cut at a buffer end
+(`PS2X_VIF_TRACE_UNPACK`, `PS2X_VIF_TRACE_MPG`). Next: instruction-level comparison of the VU1 program at the kick
+sites (pc 0x2E40, 0x2AB8, 0x2208, 0x1ED8) — which VI register gives the kick address, and which SQ/ISW should have
+written the GIFtag there. A reference trace (PCSX2) would make this far quicker.
+
+**Memory card backed by `mc0/`: WORKS, saves persist [F].** Save path: Save on the "Option File has not been
+loaded" dialog → "Enter user name" → on-screen keyboard (`ime.ovl`, now linked) → "Saving option file…" →
+"Finished saving option file." (`work/frames_mc3/`). The card holds `mc0/BESLES-54203PES6OPT/` (option file
+1,191,936 bytes, `icon.sys`, `icon_view`). Next boot: "Loading option file…" → "Option file loaded."
+(`work/frames_mc4/`). The folder is chosen with `PS2X_MC_ROOT` (new; `recomp/run_headless.sh` sets it to the project's
+`mc0/`, card 2 = `mc1/`); without it the runtime used `mc0/` next to the ELF (`work/boot/mc0`). `mc0/` and `mc1/` are
+now in `.gitignore` (game saves, never committed). Details of the earlier step:
+
+**Memory card bound [F].** The game's libmc (Sony, talks to MCSERV over RPC
+0x80000400) is now bound to the runtime's libmc, which keeps the card as files in the host folder `mc0/` (`mc1/`
+for slot 2). Functions identified by the RPC command they send (`sdk_extra_bindings.txt`). Result: the card is found
+(8 MB free, formatted), the "not found / Retry" dialogs are gone, and the game shows "Checking memory card (PS2)…" then
+"The Option File has not been loaded … Save / Cancel" (`work/frames_mc1/`, `work/frames_mc2/`). Choosing Save leads
+to "Enter user name", which uses `ime.ovl` (on-screen keyboard); that image was excluded with the network group, so
+it is now built too (`recomp/regen_full.sh`). Note the boot script changes with a card present:
+`recomp/harness/pad/mc_probe.txt` (Cancel) / `mc_save.txt` (Save).
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG

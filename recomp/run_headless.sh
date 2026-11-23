@@ -3,7 +3,8 @@
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOG="$1"; SECS="${2:-20}"
-ISO="$(ls "$ROOT"/disc/*.iso | head -1)"   # any name; the first image in disc/
+ISO="$(ls "$ROOT"/disc/*.iso | head -1)"
+export PS2X_MC_ROOT="${PS2X_MC_ROOT:-$ROOT/mc0}"   # memory card 1 = mc0/, card 2 = mc1/ (host folders)   # any name; the first image in disc/
 (cd "$ROOT/work/harness-build" && nice -n 10 ninja -j3 > build.log 2>&1) || { tail -30 "$ROOT/work/harness-build/build.log"; exit 1; }
 set +e
 perl -e 'alarm shift; exec @ARGV' $((SECS + 30)) "$ROOT/work/harness-build/pes6_headless" "$ROOT/work/boot/SLES_542.03" \

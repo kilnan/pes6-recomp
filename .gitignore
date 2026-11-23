@@ -21,3 +21,7 @@ __pycache__/
 
 # BIOS della console: mai nel repo
 bios/
+
+# memory card contents (game saves) live in host folders and are never committed
+mc0/
+mc1/
