@@ -51,3 +51,6 @@ Debug switches are listed in `docs/PHASE2_STATUS.md`.
 - **pes6decomp** (Subarasheese), licence unclear: only its function-address inventories and symbol
   addresses are read, as local input when generating maps and bindings. None of it is copied here.
 - The game, its code and its data belong to their owners. Use your own copy.
+
+This repository's own code is released under GPL-3.0 (see `LICENSE`), the licence of the PS2Recomp
+code it patches and links with.
