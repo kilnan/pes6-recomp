@@ -707,8 +707,8 @@ created fresh in `mc0/`.
   - Within 330 s the run got only to the entrance (≈2,500 display copies), so players at kick-off are not yet
     checked.
 - **The night's hypotheses, settled:**
-  - the target/eye were fine: the 0x5205a0/0x520590 pair was identical in the RAM dump only because the game
-    stores the clamped result back;
+  - why target and eye (0x5205a0/0x520590) were identical in the RAM dump was not determined [?]. It may be a
+    consequence of the broken normalisation; re-check with the fix in place;
   - no AFS/option-file parameter problem was involved: the pitch was wrong from the first frame of the menus on;
   - the cause was a single mistranslated instruction.
 
