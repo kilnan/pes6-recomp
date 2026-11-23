@@ -802,13 +802,12 @@ created fresh in `mc0/`.
     common to the single-thread and threaded runs are byte-identical (menus: logos, title, menus, team select).
   - **Speed in menus [F]:** in 150 s the threaded run got to vblank 3,758 against 3,308 (+14%). Both ran at the
     same time, so this is a rough figure.
-  - **In-match A/B (gsC single-thread vs gsD threaded) [F]:** started 3 s apart, both 900 s. gsD finished with 25
-    snapshots (≈2,400 display copies, vblank 7,358). gsC reached 21 snapshots (≈2,100 copies) at about the same
-    time and had to be stopped before its own end, so the figures are not exactly matched. Rough gain: ~+15% in
-    heavy scenes. This is less than the profile suggested, probably because both runs (plus another agent's
-    emulators) shared the CPU, and because Flush/Sync at every FINISH and frame present still makes the game
-    thread wait for the GS. Next: measure each on its own, and move presentation to a double-buffered copy so the
-    game thread doesn't wait.
+  - **In-match A/B (gsC single-thread vs gsD threaded) [F]:** both ran at the same time, 900 s each.
+    - gsD (threaded) ended with 25 snapshots (≈2,400 display copies, vblank 7,358).
+    - gsC (single-thread) had 24 snapshots and vblank 9,459 when stopped, having run somewhat longer.
+    - **Result: no measurable in-match gain in this setup.** The two runs and another agent's emulators shared the
+      CPU, and Flush/Sync at every FINISH and frame present still makes the game thread wait for the GS.
+    - Next: measure each on its own, and present from a double-buffered copy so the game thread doesn't wait.
 
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
