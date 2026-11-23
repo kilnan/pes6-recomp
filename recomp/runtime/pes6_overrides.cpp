@@ -115,6 +115,27 @@ namespace pes6
                           << " a1=0x" << GPR_U32(ctx, 5) << " a2=0x" << GPR_U32(ctx, 6) << " a3=0x" << GPR_U32(ctx, 7) << " ra=0x"
                           << GPR_U32(ctx, 31) << " sp=0x" << GPR_U32(ctx, 29) << " s0=0x" << GPR_U32(ctx, 16) << " s2=0x" << GPR_U32(ctx, 18)
                           << " s5=0x" << GPR_U32(ctx, 21) << std::dec << std::endl;
+            // PES6_PROBE_EVERY=<n>: every n-th call, also print f12/f13 and the first 8 floats behind a0..a3 and t0.
+            static const uint64_t probeEvery = std::getenv("PES6_PROBE_EVERY") ? std::strtoull(std::getenv("PES6_PROBE_EVERY"), nullptr, 10) : 0u;
+            if (probeEvery != 0u && (p.calls % probeEvery) == 0u)
+            {
+                std::fprintf(stderr, "[pes6:probe+] vb%llu 0x%x #%llu f12=%g f13=%g t0=0x%x\n",
+                             static_cast<unsigned long long>(runtime->eeScheduler().currentVSyncTick()), p.addr,
+                             static_cast<unsigned long long>(p.calls), ctx->f[12], ctx->f[13], GPR_U32(ctx, 8));
+                const int regs[5] = {4, 5, 6, 7, 8};
+                for (int r : regs)
+                {
+                    const uint32_t a = GPR_U32(ctx, r) & 0x01FFFFFFu;
+                    if (a == 0u || a + 0x80u > 0x02000000u)
+                        continue;
+                    float f[32];
+                    std::memcpy(f, rdram + a, sizeof(f));
+                    std::fprintf(stderr, "[pes6:probe+]   $%d=0x%x:", r, a);
+                    for (int k = 0; k < 32; ++k)
+                        std::fprintf(stderr, "%s%g", (k % 4) ? " " : " | ", f[k]);
+                    std::fprintf(stderr, "\n");
+                }
+            }
             // PES6_WATCH_S2=<hex>: report the first probe calls on the main stack where $s2 differs from <hex>
             static const uint32_t watchS2 = std::getenv("PES6_WATCH_S2") ? (uint32_t)std::strtoul(std::getenv("PES6_WATCH_S2"), nullptr, 16) : 0u;
             static int watchHits = 0;

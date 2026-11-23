@@ -1,7 +1,55 @@
 # Phase 2 status: file loading, first overlay, full link, frame capture
 
+## Summary of the night of 22–23 November (read this first)
+
+**Where it stands.**
+- The game boots to the main menu with saves on a host memory card (`mc0/`), at full PAL speed in menus.
+- An exhibition match starts, and since the last fix of the night (SQRT.S, below) **the stadium renders in full**:
+  stands, crowd, roof, floodlights, the goal net and the stadium caption ("Ayase-Nakano Stadium").
+  - Frames: `work/snap13/snap_02101.png`, `snap_02301.png`, `snap_02501.png`.
+  - Drawn vertices rose about 7× (≈700k per 2M vertex kicks).
+- That run only reached the entrance scene within its 330 s, because rendering is now much heavier. Whether players
+  show at kick-off is the first thing to check next.
+
+**Bugs found and fixed tonight** (all local, in `recomp/patches/ps2recomp-local.patch` unless noted):
+1. **VU1: JR/JALR used a stale register value.** The interpreter applied the "branch reads the old VI" rule to
+   JR/JALR too, so `IADDIU vi1,…; JALR vi1` jumped into the wrong code. This one fix took the in-match picture from
+   black to the pitch. Conditional branches keep the old rule; no case in this game was found where it matters.
+2. **VU1: a bad GIF packet no longer stops the program** (it is dropped, as the hardware keeps going). Programs now
+   always run to their end instead of being cut after 65,536 cycles; on hardware the VIF waits for VU1 to finish.
+3. **GS: Z is clamped to the Z-buffer format** (16/24-bit) before the test and the write.
+4. **Recompiler: VCALLMSR** read past a 16-entry array instead of the CMSAR0 register.
+5. **Runtime: float→int conversion (CVT.W.S)** rounded to nearest; the EE truncates and saturates. This shifts
+   sin/cos table lookups.
+7. **Recompiler: SQRT.S read the wrong register.** The EE's `SQRT.S fd, ft` takes its operand from the *ft* field;
+   the translator used fs.
+   - Every vector normalisation in the game took sqrt of the wrong register. In the camera code that register was
+     0, so forward = (target − eye)/0, atan2 gave ±π/2, and the pitch was clamped at −89°.
+   - 78 sites were patched in the generated code, and the translator is fixed. **This was the camera bug.**
+6. **Recompiler/runtime: 7 MMI instructions** (PEXEW, PEXEH, PEXCW, PEXCH, PROT3W, PINTH, PINTEH; PREVH too) were
+   not to the EE manual. The game uses only PROT3W.
+
+**What is ruled out** (checked, fine): Z test/format as the cause of black frames, late fade/clear passes, VU float
+clamping, FTOI saturation, DIV by zero, CLIP and other flag latencies, the VIF double buffer (MSCAL/MSCNT/TOPS),
+VU0 multiply-accumulate broadcast, the FPU multiply-add ACC, and the libvu0 matrix inverse.
+
+**Open (next):**
+1. Run longer, or skip the entrance, and check the players at kick-off and in play.
+2. Speed: with full scenes the guest runs well below real time.
+3. The remaining 5 bad GIF packets per run (VU address 0x3f10).
+4. PMADDW (wrong but unused).
+5. Rebuild ps2xRecomp before regenerating code.
+
+**For the user:**
+- The ps2xRecomp binary must be rebuilt (`ninja -C work/ps2recomp-build`) before regenerating code, so that fixes 4
+  and 6 also reach freshly generated code. They are already patched into the current generated sources.
+- PCSX2 is still not usable from the command line (Gatekeeper; quarantine left untouched as instructed).
+- Movies are still skipped (`PES6_PLAY_MOVIES=1` plays them).
+
+---
+
 Date: 2026-11-22/23. Legend: **[F]** verified here, **[I]** inference, **[?]** not determined.
-Nothing is left running. No pictures other than black frames yet.
+Nothing is left running. No pictures other than black frames yet (historical note; see the summary above).
 
 ## Session 2 update (read this first; the sections further down are the earlier state)
 
@@ -635,6 +683,34 @@ The value 0.03528 at 0x520568 (2.0° if it is a FOV in radians) is suspicious to
 tanf, clamped at 200 = 0x43480000; a distance/height pair clamped to ≥ 1.0 and min-gap 100). Next: dump that
 argument's struct in-match, and check where those parameters come from: an AFS file, or the option-file defaults
 created fresh in `mc0/`.
+
+### Session 17: the camera bug was SQRT.S; the stadium renders
+
+- **Camera state [F].** `PES6_PROBE_EVERY=<n>` (new: every n-th call it prints f12/f13 and 32 floats behind
+  a0–a3/t0) shows the main camera passes its matrix from 0x520430 to the setter 0x12A0D0 about every frame.
+- **Where the pitch comes from [F].** A watch on the pitch at 0x5205d0 shows it is computed as exactly −π/2
+  (0xbfc90fdb) by `func_001A3C90`/`func_001A4xxx` through atan2f (0x11D610 → 0x1193C0), then clamped to −89° by
+  0x1a4c80.
+- **The camera code [F]:**
+  - forward = target (0x5205a0) − eye (0x520590);
+  - length² by VU0 (`vmul/vaddy/vaddz`), then `sqrt.s $f3, $f1` (0x460100c4);
+  - then forward /= length, and yaw/pitch through atan2.
+  - The recompiler translated that `sqrt.s` as `f3 = sqrt(f0)`; f0 had just been set to 0 for the compare. So the
+    length was 0, the normalised vector ±max, and the pitch −π/2.
+- **Fix [F].** The EE's `SQRT.S fd, ft` reads **ft** (PCSX2: `Fd = sqrt(|Ft|)`); MIPS reads fs.
+  - All 78 `sqrt.s` sites in `work/gen` are patched (they appeared in the disassembly as `c1 0x…04`, i.e. the
+    disassembler didn't know the EE form either).
+  - `fpu_translator.cpp` is fixed for the next regeneration.
+- **Result (run s_46) [F]:** after rebuilding, the entrance shows the full stadium: stands with crowd, roof, lights,
+  goal net, the stadium caption, the Exhibition card, the PES6 logo. Vertex kicks that draw rose from about 90k to
+  about 700k per 2M.
+  - Within 330 s the run got only to the entrance (≈2,500 display copies), so players at kick-off are not yet
+    checked.
+- **The night's hypotheses, settled:**
+  - the target/eye were fine: the 0x5205a0/0x520590 pair was identical in the RAM dump only because the game
+    stores the clamped result back;
+  - no AFS/option-file parameter problem was involved: the pitch was wrong from the first frame of the menus on;
+  - the cause was a single mistranslated instruction.
 
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
