@@ -914,6 +914,31 @@ created fresh in `mc0/`.
 - **Diagnostics added:** `PS2X_VU1_DUMP_PROG=<pc>,<skip>,<every>` dumps 64 qwords of VU1 data from TOP at program
   starts (for the bone-palette check).
 
+### Session 25: kick-off in the match camera; the player spikes
+
+- **Reliable route [F].** `recomp/harness/pad/mc_cross_all.txt` (new) presses CROSS at 400–1000, START at 2050, then
+  CROSS every 150 vblanks to 24,000. With `PES6_SKIP_ENTRANCE=1` it reaches kick-off in every run so far.
+  - s_67 frames (`work/snap28/snap_01851.png`, `snap_01901.png`) show the kick-off in the normal match camera: the
+    centre circle, both forwards with the ball, the referee, more players on both sides, the radar with all the
+    players' dots, and a sunny stadium (random weather/stadium).
+  - The time-based pad scripts with fewer presses drifted (s_64 sat on the PAL dialog, s_66 on team select).
+- **The spikes [F/I].** Thin triangles stretch from the players' heads, shoulders and arms to points well away
+  from the body, in skin colour (`work/snap29/snap_02301.png`).
+  - The skinning program's input (VU1 dump of program 0x150 at its first start, `PS2X_VU1_DUMP_PROG`) has
+    4-qword vertex records. The W lane of the position/normal qwords holds a mix of flag-like values
+    (0x8004, 0x8018 with bit 15 = ADC-like) and stale floats (2236.07, 0.894…). The current upload doesn't write W
+    (V3 unpacks leave it untouched in this runtime).
+  - **Tried:** fill W of V3 unpacks with the next element of the stream (PCSX2 behaviour). The spikes stayed
+    exactly the same, so that is not the cause. The change is kept as opt-in only (`PS2X_VIF_V3_FILLW=1`).
+  - `PS2X_GS_SPIKES=<n>` (new) logs long thin triangles to FBP 0 (3D only, not axis-aligned). In-match it mostly
+    caught stadium geometry, so it needs a screen-area filter to isolate the player spikes.
+- **Next:**
+  1. Isolate one spike triangle on a player: filter to the player texture (TBP of the kit) and the on-screen area.
+  2. Then trace its vertices back through program 0x150: which bone index/weight the bad vertex has, and whether
+     the strip's ADC (W bit 15 written by the program) marks it as a restart.
+  3. Pad: after kick-off CROSS is pressed every 150 vblanks; whether play starts is not yet checked in a long
+     enough run.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG

@@ -1368,7 +1368,7 @@ index 5110ee2..0de421d 100644
          }
  
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f0ad507..2b37c55 100644
+index f0ad507..9ea88a3 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -12,6 +12,11 @@
@@ -1664,10 +1664,28 @@ index f0ad507..2b37c55 100644
      const uint32_t c00 = samplePoint(u0, v0);
      const uint32_t c10 = samplePoint(u1, v0);
      const uint32_t c01 = samplePoint(u0, v1);
-@@ -1311,6 +1548,28 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+@@ -1311,6 +1548,46 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
      const float invAbsDenom = 1.0f / std::fabs(denom);
      constexpr float kEdgeEpsilon = 1.0e-4f;
  
++    // pes6-recomp patch: PS2X_GS_SPIKES=<max>: log thin, long triangles ("spikes": longest edge > 120 px, area below
++    // 4% of edge^2) drawn to FBP 0, with all three vertices (screen xy, z, rgba, stq) - for the player-model spikes.
++    if (static const char *spikeSpec = std::getenv("PS2X_GS_SPIKES"); spikeSpec && ctx.frame.fbp == 0u)
++    {
++        static const int maxSpikes = std::atoi(spikeSpec);
++        static int shown = 0;
++        const float e01 = std::hypot(fx1 - fx0, fy1 - fy0), e12 = std::hypot(fx2 - fx1, fy2 - fy1), e20 = std::hypot(fx0 - fx2, fy0 - fy2);
++        const float longest = std::max({e01, e12, e20});
++        const bool axisAligned = fx0 == fx1 || fx1 == fx2 || fx0 == fx2 || fy0 == fy1 || fy1 == fy2 || fy0 == fy2; // 2D UI quads
++        if (shown < maxSpikes && !axisAligned && !state.prim.fst && longest > 120.0f && std::fabs(denom) * 0.5f < 0.04f * longest * longest)
++        {
++            ++shown;
++            std::fprintf(stderr, "[gs:spike] prim=%u tbp=0x%x len=%.0f area=%.0f v0=(%.1f,%.1f,z=%.0f,q=%g) v1=(%.1f,%.1f,z=%.0f,q=%g) v2=(%.1f,%.1f,z=%.0f,q=%g) rgba0=%u,%u,%u,%u\n",
++                         state.prim.type, ctx.tex0.tbp0, longest, std::fabs(denom) * 0.5f, fx0, fy0, v0.z, v0.q, fx1, fy1, v1.z, v1.q, fx2, fy2, v2.z, v2.q,
++                         v0.r, v0.g, v0.b, v0.a);
++        }
++    }
++
 +    // pes6-recomp patch: PS2X_GS_TRACE_TRI=1 logs large triangles (vertices, Z, TEST, ZBUF) - diagnostics.
 +    static const bool traceTri = std::getenv("PS2X_GS_TRACE_TRI") != nullptr;
 +    if (traceTri && std::fabs(denom) > 40000.0f)
@@ -1693,7 +1711,7 @@ index f0ad507..2b37c55 100644
      for (int y = minY; y <= maxY; ++y)
      {
          float py = static_cast<float>(y) + 0.5f;
-@@ -1391,6 +1650,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+@@ -1391,6 +1668,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
              WritePixel(state, x, y, static_cast<u32>(z + 0.5), r, g, b, a, fog);
          }
      }
@@ -1708,7 +1726,7 @@ index f0ad507..2b37c55 100644
  }
  
  void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
-@@ -1463,7 +1730,35 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
+@@ -1463,7 +1748,35 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
  void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
  {
      std::lock_guard<std::mutex> lock(m_mutex);
@@ -1744,7 +1762,7 @@ index f0ad507..2b37c55 100644
      m_transferState.x = command.trxpos.dsax;
      m_transferState.y = command.trxpos.dsay;
      m_transferState.totalPixels = static_cast<uint32_t>(command.trxreg.rrw) * static_cast<uint32_t>(command.trxreg.rrh);
-@@ -1485,6 +1780,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1485,6 +1798,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
      if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
          return;
  
@@ -2504,7 +2522,7 @@ index 45cb9d2..95b5347 100644
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-index f872edd..2780779 100644
+index f872edd..fe58728 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 @@ -1,3 +1,6 @@
@@ -2719,7 +2737,35 @@ index f872edd..2780779 100644
              if (m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
              {
                  const uint8_t *srcBase = data + pos;
-@@ -769,6 +916,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -710,6 +857,27 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+                         handledFormat = false;
+                     }
+ 
++                    // pes6-recomp patch: V3 unpacks write W too. The unit reads a fourth element, which is the first
++                    // element of the next vector in the stream (PCSX2 does the same). W kept the old memory before,
++                    // Experimental (did not remove the player spikes, session 25): opt-in with PS2X_VIF_V3_FILLW=1.
++                    if (decoded && components == 3 && vl <= 2u && std::getenv("PS2X_VIF_V3_FILLW"))
++                    {
++                        const uint32_t elemBytes = vl == 0u ? 4u : (vl == 1u ? 2u : 1u);
++                        const uint8_t *wSrc = srcVec + 3u * elemBytes;
++                        if (wSrc + elemBytes <= data + sizeBytes)
++                        {
++                            if (vl == 0u)
++                                std::memcpy(&decompressed[3], wSrc, 4u);
++                            else if (vl == 1u)
++                            {
++                                uint16_t raw;
++                                std::memcpy(&raw, wSrc, 2u);
++                                decompressed[3] = extend16(raw);
++                            }
++                            else
++                                decompressed[3] = extend8(*wSrc);
++                        }
++                    }
+                     // Unknown compressed format fallback: preserve legacy raw-copy behavior.
+                     if (!handledFormat && decoded && !maskEnable && (vif1_regs.mode == 0u || vif1_regs.mode == 3u))
+                     {
+@@ -769,6 +937,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                      std::memcpy(m_vu1Data + destOff, lanes, sizeof(lanes));
                  }
              }
