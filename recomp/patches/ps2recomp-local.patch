@@ -2043,7 +2043,7 @@ index f872edd..a91690c 100644
  
              if (pos > sizeBytes)
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index f19e281..921bb7e 100644
+index f19e281..f7a2441 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -840,6 +840,11 @@ void VU1Interpreter::commitReadyPipelines()
@@ -2226,7 +2226,22 @@ index f19e281..921bb7e 100644
      m_state.pc = startPC & microAddressMask();
      m_state.ebit = false;
      m_state.haltAfterDelaySlot = false;
-@@ -1660,6 +1799,42 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1631,7 +1770,13 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+ 
+     const int previousRoundingMode = std::fegetround();
+     const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
+-    const uint64_t budgetEnd = m_cycle + maxCycles;
++    // pes6-recomp patch: on hardware the VIF waits for VU1 to finish before the next MSCAL/MSCNT, so a program always
++    // runs to its E bit. A fixed cycle budget cut long programs off mid-way; the next MSCAL then abandoned them and
++    // the next MSCNT resumed them with a new TOP/ITOP. PS2X_VU1_RUN_TO_END=1 runs each program to its end (4M-cycle
++    // safety cap); off by default until the stuck programs are understood. Exceeded budgets are counted either way.
++    static const bool budgetCut = std::getenv("PS2X_VU1_RUN_TO_END") == nullptr;
++    const uint64_t originalBudgetEnd = m_cycle + maxCycles;
++    const uint64_t budgetEnd = budgetCut ? originalBudgetEnd : m_cycle + std::max<uint64_t>(maxCycles, 4ull * 1024ull * 1024ull);
+     bool programEnded = false;
+     while (m_cycle < budgetEnd && !m_stopRequested)
+     {
+@@ -1660,6 +1805,42 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
          if (m_cycle >= budgetEnd)
              break;
  
@@ -2269,7 +2284,7 @@ index f19e281..921bb7e 100644
          uint8_t writtenVi = 0u;
          int32_t oldVi = 0;
          for (uint32_t reg = 1; reg < 16u; ++reg)
-@@ -1724,6 +1899,59 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1724,6 +1905,59 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
  
          m_viBranchBackupValid = false;
  
@@ -2329,3 +2344,22 @@ index f19e281..921bb7e 100644
          if (hasUpperWrite)
          {
              std::memcpy(newUpperVf, m_state.vf[upperWrite.reg], sizeof(newUpperVf));
+@@ -1824,6 +2058,18 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+             break;
+     }
+ 
++    if (m_unit == Unit::VU1 && (m_cycle >= originalBudgetEnd || !programEnded))
++    {
++        static unsigned long overBudget = 0, unfinished = 0;
++        if (m_cycle >= originalBudgetEnd)
++            ++overBudget;
++        if (!programEnded && ++unfinished <= 6u)
++            std::fprintf(stderr, "[VU1 budget] unfinished run: pc now=0x%x ebit=%d stop=%d vi1..4=%x %x %x %x vi13=%x top=0x%x itop=0x%x\n", m_state.pc,
++                         m_state.ebit ? 1 : 0, m_stopRequested ? 1 : 0, m_state.vi[1] & 0xFFFF, m_state.vi[2] & 0xFFFF, m_state.vi[3] & 0xFFFF,
++                         m_state.vi[4] & 0xFFFF, m_state.vi[13] & 0xFFFF, m_state.top, m_state.itop);
++        if (((overBudget + unfinished) & (overBudget + unfinished - 1)) == 0)
++            std::fprintf(stderr, "[VU1 budget] runs over the %u-cycle budget: %lu, runs left unfinished: %lu\n", maxCycles, overBudget, unfinished);
++    }
+     if (programEnded)
+     {
+         flushPipelines();

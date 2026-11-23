@@ -316,6 +316,82 @@ What the traces show [F]:
      and FCAND/FCOR read the 24-bit history.
   3. A PCSX2 VU1 dump at the same point would settle it.
 
+### Session 10: VU timing hazards audited; none explains the zero input
+
+How the interpreter models each hazard (`ps2_vu1_core.cpp`), and whether the failing paths depend on it:
+
+- **(a) CLIP → FCAND/FCOR/FCGET [F].** CLIP results go through the flag pipeline with `kFmacLatency` = 4.
+  - A pipeline entry commits when `readyCycle <= m_cycle`, and the time is advanced one cycle at a time, so entries
+    commit in issue order.
+  - Flag reads do not stall, so they see the old flags until then, as on hardware.
+  - The clipper's decision: two CLIPs at 0x36b0/0x36b8, then `FCGET vi1` at 0x36d8 (5 and 4 cycles later), so both
+    results are visible, as on hardware.
+  - The vertex being clipped is `vf15 = 0` (loaded by `LQI vf15, (vi5)` from a zero qword). CLIP of (0,0,0,0) sets
+    no flags whatever the latency, so the clip decision is not the cause.
+- **(b) MAC/status reads (FSAND/FMAND…) [F].** These flags take the same 4-cycle path. The order and sticky handling
+  look right (current Z/S/U/O at bits 0–3, sticky bits at 6–11; DIV sets D/I).
+  - Program 0x140's `FSAND vi1, 0x2` at 0x2c80 reads the sign flag; the input data is the problem, not the flag
+    timing.
+- **(c) VI branch hazard [F].** It is implemented: `readBranchVi` returns the old value when the instruction just
+  before the branch wrote that VI (IADDIU/ISUBIU/IADD…/ILW-class set `delaysNextBranchRead`).
+  - Program 0x140's loop: `IADDI vi2` at 0x2ba0, `IBNE vi2, vi3` at 0x2e20, far apart, so not affected.
+  - Clipper: the `IAND vi4` → `IBEQ vi4` and `IAND vi1` → `IBNE vi1` pairs are 2 instructions apart, so not
+    affected either.
+- **(d) ILW/ISW to a VI used next [F].** ILW is modelled as a 4-cycle VI write with an interlock (stall), so the
+  next reader gets the new value. That only changes timing, not values.
+  - In 0x140, the `ILW.x vi4, 0(vi2)` at 0x2cc8 is used 19 pairs later.
+- **(e) Q from DIV [F].** Q is written 7 cycles after DIV (13 for RSQRT). Reads in between see the old Q; WAITQ
+  stalls until it is written.
+  - The stale-Q case (an upper op at 0x28e8 right after `DIV` at 0x28e0) reads the previous program's FLT_MAX. It
+    would do the same on hardware: it is a consequence, not a cause.
+
+**So timing is not the root cause.** The clipper (entry 0x3600, a Sutherland–Hodgman loop over planes with
+`LQI (vi5)`) is handed an input polygon of zeros at qwords 0x18a–0x199 (vi5 = 0x593…, the address wraps).
+
+- `PS2X_VU1_WATCH=1930` (run s_16) shows the only writers of qword 0x193:
+  - pc 0x0d58, which stores a z-lane counter 0x594, 0x994, 0xd94, … (+0x400 per program run);
+  - pc 0x32d8, which stores zeros.
+- No transformed vertex is ever written there. So either the caller passes the wrong buffer pointer (vi5/vi12 =
+  0x58a), or the transform stage writes the clip-space vertices somewhere else.
+- The +0x400 per run counter is a register that persists across MSCALs; it is harmless only because addresses wrap
+  at 16 KB.
+
+**New tool:** `tools/vudis.py <vu1code.bin> <start> <end>` disassembles the VU lower ops (integer, branch,
+load/store, flag ops, DIV, XGKICK). Use it with `PS2X_HEADLESS_RAMDUMP=<path>`, which also writes `<path>.vu1code`
+and `.vu1data`. An in-match dump is in `work/runs/s_17.ram*`.
+
+**Next:**
+1. Find who sets vi5 before the clipper is entered: program 0x140 starts at 0x2ab8, sets vi1 = 0x7a6 and does
+   `JALR vi1`, i.e. dispatches through a table.
+2. Check that pointer against the VIF TOPS double buffer: TOPS alternates 0x000/0x200, and the `+TOPS` UNPACKs land
+   relative to it.
+3. A mismatch between the TOPS the EE expects and the one the VU reads (XTOP) would hand the clipper the other,
+   empty buffer.
+
+**VIF double buffer checked [F].**
+- OFFSET sets DBF=0 and TOPS=BASE; MSCAL/MSCNT latch TOP=TOPS and then toggle (TOPS = BASE+OFFSET or BASE). This
+  matches the hardware rules.
+
+**New finding: the VU1 cycle budget cuts programs [F].**
+- The runtime calls `execute`/`resume` with a fixed 65,536-cycle budget per MSCAL/MSCNT.
+- Programs that run longer stop mid-way. Nothing continues them until the next VIF code arrives:
+  - an MSCAL then abandons the unfinished program;
+  - an MSCNT resumes it with the new TOP/ITOP.
+- On hardware the VIF waits for VU1 to finish, so this is a real divergence.
+- In-match, `[VU1 budget]` (new log) counts over-budget runs: 53 after ~200 s (s_19), 1,138 after 300 s (s_18).
+- The game mostly uses MSCNT: only about a dozen MSCAL program starts in a whole run, against tens of thousands of
+  continuations.
+
+**Not on by default.** `PS2X_VU1_RUN_TO_END=1` (new) runs every program to its E bit, with a 4M-cycle safety cap.
+- With it on, some runs still never end. They are the ones aborted by a bad-GIFtag XGKICK (the `0xFFFFFFFB`
+  "reserved" stop at pc 0x2b10/0x2e28/0x2aa0/0x2e40/0x2b30), plus a few that loop (e.g. pc 0x1bc0).
+- Guest speed then drops a lot, so the default stays as before until those are understood.
+
+**Next (in order):**
+1. With `PS2X_VU1_RUN_TO_END=1`, trace the first over-budget run before any XGKICK failure: what it loops on, and
+   whether it finishes when given more cycles.
+2. Then check whether the clipper's zero input goes away once no program is cut off.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
