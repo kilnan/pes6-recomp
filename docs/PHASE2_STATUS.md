@@ -36,7 +36,9 @@ VU0 multiply-accumulate broadcast, the FPU multiply-add ACC, and the libvu0 matr
 **Open (next):**
 1. Get past the entrance (session 18: runs are too slow to sit through it, and the skip override did not take
    effect), then check the players at kick-off and in play.
-2. Speed: with full scenes the guest runs well below real time.
+2. Speed: with full scenes the guest runs well below real time (about 2 displayed frames per second). The
+   session-19 profile puts the GS CPU rasteriser at ~74% of the game thread and IOP emulation at ~16%; EE code and
+   VU1 are negligible. A separate GS thread is the first win.
 3. The remaining 5 bad GIF packets per run (VU address 0x3f10).
 4. PMADDW (wrong but unused).
 5. Rebuild ps2xRecomp before regenerating code.
