@@ -1,3 +1,4 @@
+#include <string>
 #include <set>
 #include <tuple>
 // Multi-image dispatch for PES6 (see docs/DESIGN_OVERLAYS.md).
@@ -277,6 +278,16 @@ namespace pes6
                 for (auto it = g_traceOrig.begin(); it != g_traceOrig.end();)
                     it = (it->first >= load && it->first < end) ? g_traceOrig.erase(it) : std::next(it);
                 writeEntries(im);
+                // PES6_SKIP_ENTRANCE=1: enter.ovl's skip check (0x9087F0, returns 1 for Cross / 2 for Start) reports
+                // Cross at once, so the entrance scene is skipped as if the player had pressed it.
+                if (std::getenv("PES6_SKIP_ENTRANCE") && std::string(im.name) == "enter" && runtime.hasFunction(0x009087F0u))
+                {
+                    runtime.replaceFunction(0x009087F0u, [](uint8_t *, R5900Context *ctx, PS2Runtime *) {
+                        SET_GPR_U64(ctx, 2, 1);
+                        ctx->pc = GPR_U32(ctx, 31);
+                    });
+                    std::cerr << "[pes6] override 0x9087F0: entrance skip check -> Cross (PES6_SKIP_ENTRANCE)" << std::endl;
+                }
                 applyRangeTrace(im.textLo, im.textHi);
                 g_active.push_back(&im);
                 std::cerr << "[pes6] activated " << im.name << ": " << im.entryCount << " table entries, "
