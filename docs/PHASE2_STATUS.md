@@ -596,6 +596,46 @@ Findings [F]:
   2. Check whether the game is still in the entrance camera-path mode (0x3E9A1C set, 0x592754 = finished?) instead
      of the match camera; Cross/Start skips the entrance (flag 0x1000 in 0x92F0D0) per the decomp notes.
 
+### Session 16: the match camera's pitch is clamped at −89°
+
+The chain, from the GS back to the game camera [F]:
+
+1. **0x3FB3B0, view matrix used for rendering.** Written by libvu0's inverse (0x103cd0), called from the
+   camera-module recompute `func_0012A110`. That function runs whenever the dirty byte 0x3FB402 is set; it also
+   builds the projection from tanf (0x11D550) and the FOV fields at 0x3FB0F0…0x3FB120.
+2. **0x3FB230, input matrix of the recompute.** Set only through `func_0012A0D0(QMat*)`, which copies the matrix and
+   sets the dirty byte.
+   - The in-match callers (watch on 0x3fb260, run s_42) are the main camera, reached through `func_001A4150` called
+     from 0x120e90, and a per-object path in `func_00191xxx`.
+   - The per-object path translates by positions from a table at 0x397680 with y − 80; probably goal nets, shadows
+     or the like.
+3. **The main camera's state block at 0x520540–0x520630 (s_39 RAM dump):**
+   - flags (1, 1, 0.03528, 1) at 0x520560;
+   - near/far-like values (50, 16000, 1430) at 0x520570;
+   - camera position (7577, −5800, 19080) twice at 0x520590/0x5205a0. That is 5× the eye derived from the view
+     matrix (1515, −1160, 3816 with the z sign flipped), i.e. world units;
+   - forward (0.0123, 0.9998, −0.0123) at 0x5205c0;
+   - **angles (−1.553, 2.356, 0) at 0x5205d0**: pitch −1.553 rad = −89° (the clamp limit; 0.01745 = sin 1°) and yaw
+     2.356 rad = 135°;
+   - the matrix itself at 0x5205e0–0x520610.
+
+**Conclusion [I]:** the camera code computes a pitch at or beyond −90° and clamps it to −89°. So its look-at target
+is (nearly) straight below the camera position. The 45°/135° yaw is what atan2 gives on equal or degenerate
+horizontal components.
+
+Which input is wrong is still open:
+- **(a) The camera target** (ball/player position), possibly zero or (x, ·, z) equal to the eye's. The eye is not
+  above the origin (x = 7577, z = 19080 in world units), so "everything at (0,0,0)" alone does not explain it.
+- **(b) The camera distance/height parameters**, e.g. a per-camera-type table, giving zero horizontal distance.
+- **(c) The trig** used to place the camera.
+
+The value 0.03528 at 0x520568 (2.0° if it is a FOV in radians) is suspicious too.
+
+`func_001A4150` → `func_001A4210` reads parameters at offsets 0x60/0x68/0x6C of its first argument (FOV through
+tanf, clamped at 200 = 0x43480000; a distance/height pair clamped to ≥ 1.0 and min-gap 100). Next: dump that
+argument's struct in-match, and check where those parameters come from: an AFS file, or the option-file defaults
+created fresh in `mc0/`.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
