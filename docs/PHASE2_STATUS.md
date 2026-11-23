@@ -200,6 +200,14 @@ error, consistent with Q = FLT_MAX and the ±FLT_MAX vertices), or XITOP/ITOP la
 compare the transform section of program 0xA00 instruction by instruction (MULA/MADD/ITOF/DIV/ERSQRT results vs
 inputs in the trace) to find the first wrong VF value; a PCSX2 VU1 reference trace would settle it quickly.
 
+Checked afterwards [F]: the transform looks sane in the trace. The view-projection rows loaded by program 0x80 are
+(0.707, 0.707, -0.0123, -0.0123), (0, 0.0175, 0.9998, 0.9998), (0.707, -0.707, 0.0123, 0.0123),
+(104.0, -3603.3, 1047.6, 1047.6): a normal perspective matrix (w column = z column). Values that looked like NaN are
+FTOI4 results (GS 12.4 fixed-point integers seen as floats). Negative Q (e.g. -81) = vertices behind the camera,
+which then go through the clipper (that is where the ±FLT_MAX values come from). So no single wrong VU instruction
+was found yet; the open point is still why the packet that program 0xA00 kicks from 0x1E00 has no GIFtag (the EE
+zeroes 0x1E00 and the program writes from +0x80).
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
