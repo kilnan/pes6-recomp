@@ -861,6 +861,34 @@ created fresh in `mc0/`.
   - Next: look at the game state (overlays, loader channels with `tools/pes6_state.py`, pad reads) during the
     freeze. Then kick-off and the players.
 
+### Session 23: the freeze after the entrance
+
+- **Not a blocked load [F]** (run s_62: RAM dump plus thread table at the end, in the freeze).
+  - `tools/pes6_state.py`: all four loader channels idle, sound-upload state 0, boot wait 0.
+  - Scene stack (9, 8979 frames), (5), (0): scene 9 has been running for ~9,000 frames.
+  - Overlays resident: modules 2, 7, 17 (game.ovl), 30.
+  - EE threads: the main thread (prio 24) and the loader threads 16–18 are *ready* (not blocked).
+  - Thread 2 (entry 0x145120, prio 20) waits on wait type 2, id 8; threads 13/14 (0x15f540/0x15f648) wait on
+    semaphores (type 1); 12 and 15 are dormant. That looks like an idle pattern, not a stuck CD/RPC/sound wait.
+    SIF RPC counters keep rising (sceSifCallRpc ~1,500).
+- **The "freeze" is a static scene that keeps being drawn [F].**
+  - Each frame still sends ~181 primitives (the stadium) and the display copy runs (11,000 copies by the end of
+    s_62). Camera and content don't change.
+  - In every such frame, ~41 textured primitives with six textures (TBP 0x2000, 0x20e0, 0x2120, 0x21a0, 0x2220,
+    0x2d60) have zero area at exactly the screen centre (2048, 2048) (s_61 pass log, frame 10210).
+  - Something is drawn but collapsed to one point: models with a zero/degenerate transform, or UI elements whose
+    scale animation stays at 0 [I]. That is the best lead for the "nothing happens" state.
+- **Button probe [F].** `recomp/harness/pad/mc_freeze_probe.txt` (new) cycles START, CIRCLE, TRIANGLE, SQUARE, R1,
+  L1, SELECT and CROSS every 250 vblanks after vblank 11,200.
+  - In that run (s_63) display copies stopped at ~2,200 (night stadium with floodlight,
+    `work/snap26/snap_02201.png`) while vblanks continued to 25,961. The main thread ended in status 0 at the frame
+    start (0x1210E0), so this run behaved differently and is inconclusive.
+- **Next:**
+  1. Find who draws the collapsed primitives. Log the GIF/VU program and its matrices for the TBP 0x2000-class
+     batches in the freeze; check whether they are player models (skinning program 0x150, bone palette) or 2D
+     elements.
+  2. Check what scene 9 waits for (its update function from the scene table).
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
