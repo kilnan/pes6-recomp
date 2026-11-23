@@ -939,6 +939,30 @@ created fresh in `mc0/`.
   3. Pad: after kick-off CROSS is pressed every 150 vblanks; whether play starts is not yet checked in a long
      enough run.
 
+### Session 26: spike checks (USN, ITOF) and the spike logger
+
+- **USN / ITOF checked, both correct [F].**
+  - UNPACK takes `zeroExtend` from bit 14 of the VIFcode (USN) and applies it to 8/16-bit formats (`extend8/16`).
+    The skinning input dump shows sign-extended 16-bit positions (e.g. `ffffffa6`).
+  - ITOF0/4/12/15 convert with ×1, /16, /4096, /32768.
+- **The skinning program (0x150, from the s_62 VU1 code dump) [F].**
+  - It reads one 4×4 bone matrix per batch (`LQ vf24..27, 0..3(vi8)`, vi8 from the batch header), so it does rigid
+    per-batch skinning: one bone per vertex batch.
+  - It loops over the batch list (`IBNE vi2, vi3`) and dispatches through a jump table by vertex format
+    (`JALR vi1`, vi1 = header + 0x9f).
+- **Spike logger (`PS2X_GS_SPIKES`) [F].** Now limited to triangles fully on screen, 3D (STQ), not axis-aligned,
+  with lit vertex colour, and tagged with the last VU1 program started (`g_ps2xLastVu1ProgramPc`).
+  - In s_70/s_71 the thin triangles it found were the players' shadows (programs 0x130/0x150, black with alpha
+    10–20) and stadium geometry (0x140/0xe0/0xd0). None of them is a skin-coloured player spike.
+  - So the visible player spikes are either not "thin" by its measure (they are wedge-shaped) or drawn under
+    another program tag. Not isolated yet [?].
+- **Speed limits the pad test [F].** Kick-off is reached only at ~2,100 display copies, near the end of a 30-minute
+  run (s_71: 1,800 s). There was no time left in a run to see play after kick-off.
+- **Next:**
+  1. Log by texture instead of shape: in the kick-off frame, list the textures the skinning programs draw with
+     and log every triangle of the kit/skin texture with an edge > 60 px.
+  2. Speed before longer pad tests: present without waiting for the GS, and the IOP (16%).
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG

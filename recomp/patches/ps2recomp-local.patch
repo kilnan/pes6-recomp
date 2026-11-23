@@ -1368,7 +1368,7 @@ index 5110ee2..0de421d 100644
          }
  
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f0ad507..9ea88a3 100644
+index f0ad507..c6cdff8 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -12,6 +12,11 @@
@@ -1664,7 +1664,7 @@ index f0ad507..9ea88a3 100644
      const uint32_t c00 = samplePoint(u0, v0);
      const uint32_t c10 = samplePoint(u1, v0);
      const uint32_t c01 = samplePoint(u0, v1);
-@@ -1311,6 +1548,46 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+@@ -1311,6 +1548,51 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
      const float invAbsDenom = 1.0f / std::fabs(denom);
      constexpr float kEdgeEpsilon = 1.0e-4f;
  
@@ -1677,12 +1677,17 @@ index f0ad507..9ea88a3 100644
 +        const float e01 = std::hypot(fx1 - fx0, fy1 - fy0), e12 = std::hypot(fx2 - fx1, fy2 - fy1), e20 = std::hypot(fx0 - fx2, fy0 - fy2);
 +        const float longest = std::max({e01, e12, e20});
 +        const bool axisAligned = fx0 == fx1 || fx1 == fx2 || fx0 == fx2 || fy0 == fy1 || fy1 == fy2 || fy0 == fy2; // 2D UI quads
-+        if (shown < maxSpikes && !axisAligned && !state.prim.fst && longest > 120.0f && std::fabs(denom) * 0.5f < 0.04f * longest * longest)
++        auto onScreen = [](float x, float y) { return x >= 0.0f && x < 512.0f && y >= 0.0f && y < 448.0f; };
++        const bool allOnScreen = onScreen(fx0, fy0) && onScreen(fx1, fy1) && onScreen(fx2, fy2);
++        extern uint32_t g_ps2xLastVu1ProgramPc;
++        const bool skinned = g_ps2xLastVu1ProgramPc != 0u && (v0.r + v0.g + v0.b) > 150u; // lit geometry, not shadows
++        if (shown < maxSpikes && skinned && allOnScreen && !axisAligned && !state.prim.fst && longest > 40.0f && std::fabs(denom) * 0.5f < 0.06f * longest * longest)
 +        {
 +            ++shown;
-+            std::fprintf(stderr, "[gs:spike] prim=%u tbp=0x%x len=%.0f area=%.0f v0=(%.1f,%.1f,z=%.0f,q=%g) v1=(%.1f,%.1f,z=%.0f,q=%g) v2=(%.1f,%.1f,z=%.0f,q=%g) rgba0=%u,%u,%u,%u\n",
-+                         state.prim.type, ctx.tex0.tbp0, longest, std::fabs(denom) * 0.5f, fx0, fy0, v0.z, v0.q, fx1, fy1, v1.z, v1.q, fx2, fy2, v2.z, v2.q,
-+                         v0.r, v0.g, v0.b, v0.a);
++            std::fprintf(stderr, "[gs:spike] vu1prog=0x%x prim=%u tbp=0x%x len=%.0f area=%.0f", g_ps2xLastVu1ProgramPc, state.prim.type, ctx.tex0.tbp0,
++                         longest, std::fabs(denom) * 0.5f);
++            std::fprintf(stderr, " | v0=(%.1f,%.1f,z=%.0f,q=%g) v1=(%.1f,%.1f,z=%.0f,q=%g) v2=(%.1f,%.1f,z=%.0f,q=%g) rgba0=%u,%u,%u,%u\n",
++                         fx0, fy0, v0.z, v0.q, fx1, fy1, v1.z, v1.q, fx2, fy2, v2.z, v2.q, v0.r, v0.g, v0.b, v0.a);
 +        }
 +    }
 +
@@ -1711,7 +1716,7 @@ index f0ad507..9ea88a3 100644
      for (int y = minY; y <= maxY; ++y)
      {
          float py = static_cast<float>(y) + 0.5f;
-@@ -1391,6 +1668,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+@@ -1391,6 +1673,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
              WritePixel(state, x, y, static_cast<u32>(z + 0.5), r, g, b, a, fog);
          }
      }
@@ -1726,7 +1731,7 @@ index f0ad507..9ea88a3 100644
  }
  
  void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
-@@ -1463,7 +1748,35 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
+@@ -1463,7 +1753,35 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
  void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
  {
      std::lock_guard<std::mutex> lock(m_mutex);
@@ -1762,7 +1767,7 @@ index f0ad507..9ea88a3 100644
      m_transferState.x = command.trxpos.dsax;
      m_transferState.y = command.trxpos.dsay;
      m_transferState.totalPixels = static_cast<uint32_t>(command.trxreg.rrw) * static_cast<uint32_t>(command.trxreg.rrh);
-@@ -1485,6 +1798,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1485,6 +1803,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
      if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
          return;
  
@@ -2789,7 +2794,7 @@ index f872edd..fe58728 100644
  
              if (pos > sizeBytes)
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index f19e281..aba9833 100644
+index f19e281..25881c1 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -1,3 +1,5 @@
@@ -2922,7 +2927,7 @@ index f19e281..aba9833 100644
      m_xgkick = {};
      m_xgkick.active = true;
      m_xgkick.sourceAddress = sourceAddress;
-@@ -1572,6 +1641,96 @@ VU1Interpreter::DecodedInstructionPair VU1Interpreter::getDecodedInstructionPair
+@@ -1572,6 +1641,97 @@ VU1Interpreter::DecodedInstructionPair VU1Interpreter::getDecodedInstructionPair
      return m_decodedCodeCache[pairIndex];
  }
  
@@ -2994,6 +2999,7 @@ index f19e281..aba9833 100644
 +
 +// pes6-recomp patch: PS2X_VU1_PROGSTATS=<every>: count VU1 runs per (entry pc, MSCAL/MSCNT) and print the table every
 +// <every> runs (and reset it).
++uint32_t g_ps2xLastVu1ProgramPc = 0; // pes6-recomp patch: read by the GS spike logger
 +namespace
 +{
 +    void noteVu1ProgramStart(bool isVu1, uint32_t pc, bool mscal)
@@ -3019,7 +3025,7 @@ index f19e281..aba9833 100644
  void VU1Interpreter::reportReservedInstruction(bool upper, uint32_t instruction)
  {
      RUNTIME_ERROR(
-@@ -1591,6 +1750,66 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
+@@ -1591,6 +1751,68 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
                               uint32_t maxCycles)
  {
      resetScheduler();
@@ -3055,6 +3061,8 @@ index f19e281..aba9833 100644
 +        g_vuTraceWrapped = false;
 +    }
 +    noteVu1ProgramStart(m_unit == Unit::VU1, startPC & microAddressMask(), true);
++    if (m_unit == Unit::VU1)
++        g_ps2xLastVu1ProgramPc = startPC & microAddressMask();
 +    // pes6-recomp patch: PS2X_VU1_DUMP_PROG=<pc hex>,<skip>,<every>: dump 64 qwords of VU1 data from TOP (as floats and
 +    // hex) at program starts at <pc> after <skip> starts, every <every>-th, 4 times at most.
 +    if (m_unit == Unit::VU1)
@@ -3086,7 +3094,7 @@ index f19e281..aba9833 100644
      m_state.pc = startPC & microAddressMask();
      m_state.ebit = false;
      m_state.haltAfterDelaySlot = false;
-@@ -1613,6 +1832,7 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
+@@ -1613,6 +1835,7 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
                              GS &gs, PS2Memory *memory,
                              uint32_t top, uint32_t itop, uint32_t maxCycles)
  {
@@ -3094,7 +3102,7 @@ index f19e281..aba9833 100644
      m_state.top = top;
      m_state.itop = itop;
      m_state.stoppedByD = false;
-@@ -1631,7 +1851,13 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1631,7 +1854,13 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
  
      const int previousRoundingMode = std::fegetround();
      const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
@@ -3109,7 +3117,7 @@ index f19e281..aba9833 100644
      bool programEnded = false;
      while (m_cycle < budgetEnd && !m_stopRequested)
      {
-@@ -1660,6 +1886,42 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1660,6 +1889,42 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
          if (m_cycle >= budgetEnd)
              break;
  
@@ -3152,7 +3160,7 @@ index f19e281..aba9833 100644
          uint8_t writtenVi = 0u;
          int32_t oldVi = 0;
          for (uint32_t reg = 1; reg < 16u; ++reg)
-@@ -1724,6 +1986,59 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1724,6 +1989,59 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
  
          m_viBranchBackupValid = false;
  
@@ -3212,7 +3220,7 @@ index f19e281..aba9833 100644
          if (hasUpperWrite)
          {
              std::memcpy(newUpperVf, m_state.vf[upperWrite.reg], sizeof(newUpperVf));
-@@ -1824,6 +2139,19 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1824,6 +2142,19 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
              break;
      }
  
