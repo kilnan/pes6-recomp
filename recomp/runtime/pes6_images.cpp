@@ -1,3 +1,5 @@
+#include <set>
+#include <tuple>
 // Multi-image dispatch for PES6 (see docs/DESIGN_OVERLAYS.md).
 #include "pes6_images.h"
 #include "ps2_runtime_macros.h"
@@ -69,7 +71,9 @@ namespace pes6
                 static int shown = 0;
                 uint32_t value = 0;
                 std::memcpy(&value, rdram + (watch & 0x01FFFFFFu), 4);
-                if (value != lastValue && shown < 60)
+                // report each distinct (writer, next dispatch, ra) once, so later writers (e.g. in-match) still show
+                static std::set<std::tuple<uint32_t, uint32_t, uint32_t>> seenWriters;
+                if (value != lastValue && shown < 60 && seenWriters.insert({lastAddr, addr, GPR_U32(ctx, 31)}).second)
                 {
                     ++shown;
                     std::cerr << "[pes6:watchmem] [0x" << std::hex << watch << "] 0x" << lastValue << " -> 0x" << value

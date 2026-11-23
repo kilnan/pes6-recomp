@@ -551,6 +551,51 @@ Findings [F]:
      zero or wrong (sin/cos/atan2/sqrt).
   3. Pad input past kick-off once the camera is sane.
 
+### Session 15: camera traced to its struct; MMI exchange ops fixed
+
+- **Pad past kick-off [F]:** `recomp/harness/pad/mc_kickoff_start.txt` (new) is the usual route, then CROSS until
+  vblank 9,000, START at 9,500 and 10,000, CIRCLE every 300 vblanks.
+  - The in-match view now moves (run s_39, `work/snap12/`): the grass band scrolls, and a brown strip with white
+    lines comes into view (probably the running track or the stands' edge).
+  - Still seen from almost straight above; still no players.
+- **Camera struct [F]:** in the s_39 RAM dump the camera's world-to-view matrix is at 0x3fb3b0:
+  - right (−0.707, 0, 0.707), up (0.707, 0.01745, 0.707), forward (−0.0123, 0.9998, −0.0123), translation
+    (−1515, −1160, 3816);
+  - next to it, a projection matrix at 0x3fb330 (focal 5.586/7.448, i.e. a narrow broadcast-like field of view)
+    and the screen constants (2048, 2048, 32768).
+  - Eye = (1515, −1160, −3816). The height of 1,160 is identical in every run.
+  - Forward is exactly 1° from vertical (0.01745 = sin 1°, 0.9998 = cos 1°) and the yaw is exactly 45°. Two "round"
+    angles suggest a degenerate input: a clamped pitch, or a look-at whose target is right below the eye [I].
+- **Writer [F]:** `PES6_RANGE_TRACE=100000-371000 PES6_WATCH_MEM=3fb3e0` (the watch now reports each distinct writer
+  once) shows the struct is written by 0x103cd0.
+  - That function is the libvu0 inverse-matrix routine: it transposes the 3×3 with PEXTLW/PEXTUW/PCPYLD/PCPYUD and
+    computes −Rᵀt with VMULAx/VMADDAy/VMADDz.
+  - I checked each of those instructions against the EE manual; they are correct. So the bad values are already in
+    its input, the camera's world matrix.
+  - Before the match it is called from the projection/camera setup around 0x142bxx (return address 0x142d34), which
+    also builds the projection from FPU math (div.s/mul.s/cvt.s.w, constants at 0x40b0xx).
+  - In-match (run s_41) the inverse is reached on two paths, with the next dispatches showing return addresses
+    0x1cf0fc and 0x1d32ac: the game's camera code that builds the world matrix.
+  - The entrance camera-path player is off at that point: the enable byte 0x3E9A1C = 0, 0x592754 = 0, and enter.ovl's
+    0x92F0D0 = 0. So this is the match camera itself.
+- **Fixed in the recompiler/runtime [F]:** MMI exchange/rotate/interleave ops did not match the EE manual (checked
+  against PCSX2's semantics):
+  - `PEXEW` (w2,w1,w0,w3), `PEXEH`, `PEXCW` (w0,w2,w1,w3), `PEXCH`, `PROT3W` (w1,w2,w0,w3; it rotated all four);
+  - `PINTH` (rt low halfwords with rs *upper* halfwords), `PINTEH` (even halfwords), `PREVH` (reverses within each
+    doubleword, not across the register).
+  - Of these the game uses only PROT3W, once (0x12b58c, unpacking a float vector before mtc1). The generated line was
+    patched in place; the others are fixed in the macros and the translator.
+  - `PMADDW` is also wrong (32-bit products summed instead of 64-bit HI/LO results) but unused; noted, not fixed.
+  - Still to rebuild before the next regeneration: ps2xRecomp (`ninja -C work/ps2recomp-build`).
+- **Next:**
+  1. Find the camera world matrix's source: the caller at 0x142bxx gets it from the camera object. Watch the eye
+     position fields (−1160 is a good key: search for `0xc4910000` near the struct) to find who computes the eye.
+     That will lead to the trig (newlib `__kernel_sinf/cosf` at 0x11C1B0/0x11B7F8, which use CVT.W.S, fixed in
+     session 14) or to the entrance camera-path player (`Pes6CameraPath_Update` 0x203180, keyframed paths, enable
+     byte 0x3E9A1C).
+  2. Check whether the game is still in the entrance camera-path mode (0x3E9A1C set, 0x592754 = finished?) instead
+     of the match camera; Cross/Start skips the entrance (flag 0x1000 in 0x92F0D0) per the decomp notes.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
