@@ -455,6 +455,53 @@ and `.vu1data`. An in-match dump is in `work/runs/s_17.ram*`.
   2. Bone palette: watch the UNPACKs that carry matrices for those programs.
   3. Check the camera: let the match run past kick-off with pad input and see whether the view changes.
 
+### Session 13: players are culled, because almost everything is outside the view
+
+New diagnostic switches (patch):
+
+| Switch | What it prints |
+|---|---|
+| `PS2X_VU1_PROGSTATS=<n>` | VU1 runs per entry point and kind (MSCAL/MSCNT), every n runs |
+| `PS2X_GS_PASSLOG` (extended) | per frame, primitives to FBP 0 by (texture TBP, prim type): count, tiny (< 4 px²), area, bbox |
+| `PS2X_GS_KICKSTATS=1` | vertex kicks that draw vs ADC (no-draw) kicks, by primitive type |
+| `PS2X_VU1_TRACE_CLIP=<skip>,<count>` | a running histogram of the CLIP planes hit, plus individual CLIP inputs/flags |
+
+Findings [F]:
+- **Every program is entered by MSCAL; no MSCNT in-match.**
+  - Entries 0x10, 0x70, 0xd0, 0xe0, 0x130, 0x140, 0x150. 0x130 and 0x150 always run in pairs; 0x150 is a skinning
+    program (it loads 4 bone-matrix rows `LQ vf24..27, 0..3(vi8)`, with vi8 taken from the batch header).
+  - So skinned models *are* sent and processed. The 0x1ef0 continuation from session 12 is rare. On hardware MSCNT
+    latches TOP/ITOP and toggles DBF exactly like MSCAL, which is what we do; it does not touch VU registers.
+- **Very little is drawn.** Each in-match frame has only ~150–250 primitives to FBP 0, almost all large pitch
+  strips.
+  - Per texture: grass/line textures 0x2000–0x2220, 0x2b20/0x2c40, 0x3b60/0x3ba0 (58+52 small strips), and the HUD.
+  - None of them is "tiny" (degenerate): no collapsed player meshes, so "bone matrices zero → a dot" is ruled out.
+- **95% of triangle-strip vertices are kicked with ADC set** (no-draw): about 1.87M no-draw against about 90k
+  drawing kicks per 2M kicks.
+  - The programs set ADC from `FCAND vi1, 0x3ffff` (any of the last 3 CLIP judgements), so these are culled
+    triangles.
+- **The culling is correct for the coordinates the programs compute.** 97–99% of all CLIPs report a plane hit,
+  spread over ±x, ±y and −z.
+  - Program 0x140 clip-space samples: x ≈ −10,000…−37,000 and y ≈ ±15,000, with w ≈ 1,100–1,200, i.e. 10–30× outside
+    the frustum. Program 0xd0's are 1.5–2.5× outside.
+  - The CLIP arithmetic itself checks out: |x| > |w| per plane, history shifted by 6 bits.
+- **Conclusion: the camera is wrong, not the VU.**
+  - The view-projection rows (session 5): (0.707, 0.707, −0.012, −0.012), (0, 0.017, 0.9998, 0.9998),
+    (0.707, −0.707, 0.012, 0.012), (104, −3603, 1048, 1048). That is a camera looking almost straight down, rotated
+    45°, about 1,050 units above the pitch.
+  - That matches the frames: grass filling the screen, thick diagonal pitch lines, no stands. Players and the
+    stadium fall outside such a view (or are only a few pixels wide), so they are culled.
+  - A broadcast camera would look across the pitch. The EE computes this matrix, so the suspects are EE-side: COP2
+    macro-mode (VU0) ops or FPU ops in the camera code (trig/sqrt/div, `VMULA/VMADD`, `VDIV/VSQRT/VRSQRT`), or a
+    camera mode/state that never advances.
+
+**Next:**
+1. Find the EE code that builds the camera matrix: watch the VU1 upload of the 4 rows at VU1 qwords 0x1ec–0x1ef (the
+   `LQ vf6..9, 492..495(vi0)` in program 0x150) back to its EE source address, then to the function that writes it.
+2. Check that function's COP2/FPU instructions against the recompiler's implementation (rounding, clamping,
+   operand order, ACC handling).
+3. Let the match run past kick-off with pad input, to see whether the camera ever moves.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG

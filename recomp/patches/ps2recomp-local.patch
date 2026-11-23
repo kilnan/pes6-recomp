@@ -1086,7 +1086,7 @@ index 5110ee2..0de421d 100644
          }
  
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f0ad507..2fd424f 100644
+index f0ad507..ee296ed 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -12,6 +12,11 @@
@@ -1101,7 +1101,7 @@ index f0ad507..2fd424f 100644
  #include <iostream>
  #include <stdexcept>
  
-@@ -712,6 +717,182 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
+@@ -712,6 +717,202 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
  {
      const GSDrawState &state = batch.state;
      const auto &ctx = state.context;
@@ -1194,6 +1194,8 @@ index f0ad507..2fd424f 100644
 +    {
 +        static const unsigned every = std::max(1u, static_cast<unsigned>(std::strtoul(passSpec, nullptr, 0)));
 +        static unsigned frame = 0, primIndex = 0, bigCount = 0;
++        struct TexStat { unsigned n = 0, tiny = 0; double area = 0; float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; };
++        static std::map<std::pair<uint32_t, uint32_t>, TexStat> texStats;
 +        static bool lastDst = false;
 +        const bool isDst = ctx.frame.fbp == 0x80u;
 +        auto meanFb0 = [&]() -> double
@@ -1210,7 +1212,13 @@ index f0ad507..2fd424f 100644
 +        if (isDst && !lastDst)
 +        {
 +            if ((frame % every) == 0u)
++            {
 +                std::fprintf(stderr, "[gs:pass] frame %u end: %u prims to fbp0, %u big, fb0 mean=%.1f\n", frame, primIndex, bigCount, meanFb0());
++                for (const auto &[key, st] : texStats)
++                    std::fprintf(stderr, "[gs:pass]   f%u tbp=0x%x prim=%u: %u prims, %u tiny (<4px2), area sum=%.0f px2, bbox=(%.0f,%.0f)-(%.0f,%.0f)\n",
++                                 frame, key.first, key.second, st.n, st.tiny, st.area, st.x0, st.y0, st.x1, st.y1);
++            }
++            texStats.clear();
 +            ++frame;
 +            primIndex = bigCount = 0;
 +        }
@@ -1224,6 +1232,18 @@ index f0ad507..2fd424f 100644
 +            {
 +                x0 = std::min(x0, batch.vertices[i].x); x1 = std::max(x1, batch.vertices[i].x);
 +                y0 = std::min(y0, batch.vertices[i].y); y1 = std::max(y1, batch.vertices[i].y);
++            }
++            if ((frame % every) == 0u)
++            {
++                TexStat &st = texStats[{state.prim.tme ? ctx.tex0.tbp0 : 0xFFFFFu, state.prim.type}];
++                ++st.n;
++                const double area = nv == 3u ? std::fabs((batch.vertices[1].x - batch.vertices[0].x) * (batch.vertices[2].y - batch.vertices[0].y) -
++                                                         (batch.vertices[2].x - batch.vertices[0].x) * (batch.vertices[1].y - batch.vertices[0].y)) * 0.5
++                                             : static_cast<double>((x1 - x0) * (y1 - y0));
++                if (area < 4.0)
++                    ++st.tiny;
++                st.area += area;
++                st.x0 = std::min(st.x0, x0); st.y0 = std::min(st.y0, y0); st.x1 = std::max(st.x1, x1); st.y1 = std::max(st.y1, y1);
 +            }
 +            if ((frame % every) == 0u && (x1 - x0) * (y1 - y0) >= 512.0f * 448.0f / 8.0f)
 +            {
@@ -1284,7 +1304,7 @@ index f0ad507..2fd424f 100644
      PS2_IF_AGRESSIVE_LOGS({
          const uint32_t primitiveIndex = s_debugPrimitiveCount.fetch_add(1u, std::memory_order_relaxed);
          if (primitiveIndex < 64u)
-@@ -846,8 +1027,17 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
+@@ -846,8 +1047,17 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
      }
  }
  
@@ -1302,7 +1322,7 @@ index f0ad507..2fd424f 100644
      const auto &ctx = state.context;
      if (x < ctx.scissor.x0 || x > ctx.scissor.x1 || y < ctx.scissor.y0 || y > ctx.scissor.y1)
          return;
-@@ -874,9 +1064,18 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+@@ -874,9 +1084,18 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
      const PixelWriteMask writeMask = classifyAlphaTest(ctx.test, a, static_cast<uint8_t>(fpsm));
      if (!writeMask.writesAnything())
      {
@@ -1321,7 +1341,7 @@ index f0ad507..2fd424f 100644
      const uint32_t ztestMethod = static_cast<uint32_t>((ctx.test >> 17) & 3u);
      const bool alphaBlendEnabled = state.prim.abe;
      const bool preserveDestinationAlpha = writeMask.writeRgb && !writeMask.writeAlpha && fpsm == GS_PSM_CT32;
-@@ -906,6 +1105,8 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+@@ -906,6 +1125,8 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
  
      if (!passesDestinationAlphaTest(ctx.test, static_cast<uint8_t>(fpsm), rawFramebufferPixel))
      {
@@ -1330,7 +1350,7 @@ index f0ad507..2fd424f 100644
          return;
      }
  
-@@ -931,8 +1132,12 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+@@ -931,8 +1152,12 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
  
      if (!zpass)
      {
@@ -1343,7 +1363,7 @@ index f0ad507..2fd424f 100644
  
      if (writeMask.writesFramebuffer())
      {
-@@ -1127,6 +1332,11 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
+@@ -1127,6 +1352,11 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
      const float fx = sampleU - static_cast<float>(u0);
      const float fy = sampleV - static_cast<float>(v0);
  
@@ -1355,7 +1375,7 @@ index f0ad507..2fd424f 100644
      const uint32_t c00 = samplePoint(u0, v0);
      const uint32_t c10 = samplePoint(u1, v0);
      const uint32_t c01 = samplePoint(u0, v1);
-@@ -1311,6 +1521,28 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+@@ -1311,6 +1541,28 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
      const float invAbsDenom = 1.0f / std::fabs(denom);
      constexpr float kEdgeEpsilon = 1.0e-4f;
  
@@ -1384,7 +1404,7 @@ index f0ad507..2fd424f 100644
      for (int y = minY; y <= maxY; ++y)
      {
          float py = static_cast<float>(y) + 0.5f;
-@@ -1391,6 +1623,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+@@ -1391,6 +1643,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
              WritePixel(state, x, y, static_cast<u32>(z + 0.5), r, g, b, a, fog);
          }
      }
@@ -1399,7 +1419,7 @@ index f0ad507..2fd424f 100644
  }
  
  void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
-@@ -1463,7 +1703,21 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
+@@ -1463,7 +1723,21 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
  void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
  {
      std::lock_guard<std::mutex> lock(m_mutex);
@@ -1421,7 +1441,7 @@ index f0ad507..2fd424f 100644
      m_transferState.x = command.trxpos.dsax;
      m_transferState.y = command.trxpos.dsay;
      m_transferState.totalPixels = static_cast<uint32_t>(command.trxreg.rrw) * static_cast<uint32_t>(command.trxreg.rrh);
-@@ -1485,6 +1739,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1485,6 +1759,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
      if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
          return;
  
@@ -1443,6 +1463,41 @@ index f0ad507..2fd424f 100644
      const uint32_t dbp = m_transfer.bitbltbuf.dbp;
      const uint32_t dbw = std::max<uint32_t>(m_transfer.bitbltbuf.dbw, 1u);
      const uint8_t dpsm = m_transfer.bitbltbuf.dpsm;
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+index 9281d5f..6ca2526 100644
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -7,6 +7,7 @@
+ #include <cmath>
+ #include <cstdio>
+ #include <cstring>
++#include <cstdlib>
+ #include <iostream>
+ #include <sstream>
+ 
+@@ -1529,6 +1530,22 @@ void GS::vertexKick(bool drawing)
+ {
+     ++m_vtxCount;
+     ++m_vtxIndex;
++    // pes6-recomp patch: PS2X_GS_KICKSTATS=1 counts vertex kicks (drawing vs ADC/no-draw) by primitive type.
++    if (std::getenv("PS2X_GS_KICKSTATS"))
++    {
++        static unsigned long kicks[8][2] = {};
++        static unsigned long total = 0;
++        ++kicks[m_prim.type & 7u][drawing ? 1 : 0];
++        if ((++total % 2000000ul) == 0ul)
++        {
++            std::fprintf(stderr, "[gs:kicks] after %lu:", total);
++            for (int t = 0; t < 8; ++t)
++                if (kicks[t][0] || kicks[t][1])
++                    std::fprintf(stderr, " prim%d draw=%lu nodraw=%lu", t, kicks[t][1], kicks[t][0]);
++            std::fprintf(stderr, "\n");
++            std::memset(kicks, 0, sizeof(kicks));
++        }
++    }
+ 
+     PS2_IF_AGRESSIVE_LOGS({
+         const uint32_t debugIndex = s_debugGsVertexKickCount.fetch_add(1, std::memory_order_relaxed);
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
 index 37b6a4d..758542f 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
@@ -2055,15 +2110,16 @@ index f872edd..a91690c 100644
  
              if (pos > sizeBytes)
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index f19e281..a1a6521 100644
+index f19e281..97f0a84 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,5 @@
++#include <map>
 +#include <set>
  #include "runtime/ps2_vu1.h"
  #include "runtime/gs/ps2_gif_arbiter.h"
  #include "runtime/gs/gs_frontend.h"
-@@ -160,9 +161,18 @@ int32_t VU1Interpreter::readBranchVi(uint8_t reg) const
+@@ -160,9 +162,18 @@ int32_t VU1Interpreter::readBranchVi(uint8_t reg) const
  {
      if (reg == 0u)
          return 0;
@@ -2083,7 +2139,7 @@ index f19e281..a1a6521 100644
          return m_viBranchBackupValue;
      }
      return m_state.vi[reg];
-@@ -840,6 +850,26 @@ void VU1Interpreter::commitReadyPipelines()
+@@ -840,6 +851,26 @@ void VU1Interpreter::commitReadyPipelines()
      }
  }
  
@@ -2110,7 +2166,7 @@ index f19e281..a1a6521 100644
  void VU1Interpreter::progressXgkick()
  {
      if (!m_xgkick.active || !m_activeVuData || m_activeVuDataSize == 0u)
-@@ -851,7 +881,7 @@ void VU1Interpreter::progressXgkick()
+@@ -851,7 +882,7 @@ void VU1Interpreter::progressXgkick()
          m_xgkick.cycleCredit -= 2u;
          if (m_xgkick.copiedBytes > XgkickPipeline::kBufferSize - 16u)
          {
@@ -2119,7 +2175,7 @@ index f19e281..a1a6521 100644
              m_xgkick.active = false;
              return;
          }
-@@ -883,14 +913,32 @@ void VU1Interpreter::progressXgkick()
+@@ -883,14 +914,32 @@ void VU1Interpreter::progressXgkick()
                  tagBytes += static_cast<uint64_t>(nloop) * 16u;
              else
              {
@@ -2154,7 +2210,7 @@ index f19e281..a1a6521 100644
                  m_xgkick.active = false;
                  return;
              }
-@@ -926,12 +974,32 @@ void VU1Interpreter::finishXgkick()
+@@ -926,12 +975,32 @@ void VU1Interpreter::finishXgkick()
      m_xgkick.active = false;
  }
  
@@ -2187,7 +2243,7 @@ index f19e281..a1a6521 100644
      m_xgkick = {};
      m_xgkick.active = true;
      m_xgkick.sourceAddress = sourceAddress;
-@@ -1572,6 +1640,71 @@ VU1Interpreter::DecodedInstructionPair VU1Interpreter::getDecodedInstructionPair
+@@ -1572,6 +1641,96 @@ VU1Interpreter::DecodedInstructionPair VU1Interpreter::getDecodedInstructionPair
      return m_decodedCodeCache[pairIndex];
  }
  
@@ -2256,10 +2312,35 @@ index f19e281..a1a6521 100644
 +    }
 +}
 +
++
++// pes6-recomp patch: PS2X_VU1_PROGSTATS=<every>: count VU1 runs per (entry pc, MSCAL/MSCNT) and print the table every
++// <every> runs (and reset it).
++namespace
++{
++    void noteVu1ProgramStart(bool isVu1, uint32_t pc, bool mscal)
++    {
++        static const char *spec = std::getenv("PS2X_VU1_PROGSTATS");
++        if (!isVu1 || !spec)
++            return;
++        static const unsigned long every = std::max(1ul, std::strtoul(spec, nullptr, 0));
++        static std::map<std::pair<uint32_t, bool>, unsigned long> counts;
++        static unsigned long total = 0;
++        ++counts[{pc, mscal}];
++        if (++total % every == 0)
++        {
++            std::fprintf(stderr, "[VU1 progstats] after %lu runs:", total);
++            for (const auto &[key, n] : counts)
++                std::fprintf(stderr, " %s@0x%x=%lu", key.second ? "MSCAL" : "MSCNT", key.first, n);
++            std::fprintf(stderr, "\n");
++            counts.clear();
++        }
++    }
++}
++
  void VU1Interpreter::reportReservedInstruction(bool upper, uint32_t instruction)
  {
      RUNTIME_ERROR(
-@@ -1591,6 +1724,37 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
+@@ -1591,6 +1750,38 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
                               uint32_t maxCycles)
  {
      resetScheduler();
@@ -2294,10 +2375,19 @@ index f19e281..a1a6521 100644
 +        g_vuTraceNext = 0;
 +        g_vuTraceWrapped = false;
 +    }
++    noteVu1ProgramStart(m_unit == Unit::VU1, startPC & microAddressMask(), true);
      m_state.pc = startPC & microAddressMask();
      m_state.ebit = false;
      m_state.haltAfterDelaySlot = false;
-@@ -1631,7 +1795,13 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1613,6 +1804,7 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
+                             GS &gs, PS2Memory *memory,
+                             uint32_t top, uint32_t itop, uint32_t maxCycles)
+ {
++    noteVu1ProgramStart(m_unit == Unit::VU1, m_state.pc, false);
+     m_state.top = top;
+     m_state.itop = itop;
+     m_state.stoppedByD = false;
+@@ -1631,7 +1823,13 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
  
      const int previousRoundingMode = std::fegetround();
      const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
@@ -2312,7 +2402,7 @@ index f19e281..a1a6521 100644
      bool programEnded = false;
      while (m_cycle < budgetEnd && !m_stopRequested)
      {
-@@ -1660,6 +1830,42 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1660,6 +1858,42 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
          if (m_cycle >= budgetEnd)
              break;
  
@@ -2355,7 +2445,7 @@ index f19e281..a1a6521 100644
          uint8_t writtenVi = 0u;
          int32_t oldVi = 0;
          for (uint32_t reg = 1; reg < 16u; ++reg)
-@@ -1724,6 +1930,59 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1724,6 +1958,59 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
  
          m_viBranchBackupValid = false;
  
@@ -2415,7 +2505,7 @@ index f19e281..a1a6521 100644
          if (hasUpperWrite)
          {
              std::memcpy(newUpperVf, m_state.vf[upperWrite.reg], sizeof(newUpperVf));
-@@ -1824,6 +2083,19 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1824,6 +2111,19 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
              break;
      }
  
@@ -2468,3 +2558,47 @@ index 94be789..cb3a356 100644
          if (it != 0)
              m_state.vi[it] = (int32_t)((m_state.pc + 16) / 8);
          m_state.branchPending = true;
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp
+index 6974254..ffc2229 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp
+@@ -1,3 +1,5 @@
++#include <cstdlib>
++#include <cstdio>
+ #include "runtime/ps2_vu1.h"
+ #include "ps2_vu1_detail.h"
+ 
+@@ -411,6 +413,33 @@ void VU1Interpreter::execUpper(uint32_t instr)
+                 flags |= 0x10u;
+             if (exceedsClipPlane(m_state.vf[fs][2], 0x80000000u))
+                 flags |= 0x20u;
++            // pes6-recomp patch: PS2X_VU1_TRACE_CLIP=<skip>,<count> logs CLIP inputs and the flags it produced.
++            if (const char *clipSpec = std::getenv("PS2X_VU1_TRACE_CLIP"))
++            {
++                static unsigned long skip = 0, count = 0, seen = 0;
++                static bool parsed = false;
++                if (!parsed)
++                {
++                    parsed = true;
++                    std::sscanf(clipSpec, "%lu,%lu", &skip, &count);
++                }
++                static unsigned long planeHits[6] = {}, anyHit = 0;
++                for (int b = 0; b < 6; ++b)
++                    if (flags & (1u << b))
++                        ++planeHits[b];
++                if (flags)
++                    ++anyHit;
++                if ((seen + 1) % 2000000ul == 0ul)
++                {
++                    std::fprintf(stderr, "[VU1 clip] %lu clips: any=%lu +x=%lu -x=%lu +y=%lu -y=%lu +z=%lu -z=%lu\n", seen + 1, anyHit, planeHits[0],
++                                 planeHits[1], planeHits[2], planeHits[3], planeHits[4], planeHits[5]);
++                    std::memset(planeHits, 0, sizeof(planeHits));
++                    anyHit = 0;
++                }
++                if (seen++ >= skip && seen <= skip + count)
++                    std::fprintf(stderr, "[VU1 clip] pc=0x%x vf%u=(%g %g %g) w(vf%u)=%g flags=0x%02x\n", m_state.pc, fs, m_state.vf[fs][0],
++                                 m_state.vf[fs][1], m_state.vf[fs][2], ft, m_state.vf[ft][3], flags);
++            }
+             queueClip(flags);
+             return;
+         }
