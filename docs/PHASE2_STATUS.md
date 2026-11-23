@@ -809,6 +809,34 @@ created fresh in `mc0/`.
       CPU, and Flush/Sync at every FINISH and frame present still makes the game thread wait for the GS.
     - Next: measure each on its own, and present from a double-buffered copy so the game thread doesn't wait.
 
+### Session 21: the stripes after the entrance
+
+- **They are real frame-buffer content, not a display-circuit problem [F].**
+  - The source frame (FBP 0) and the display copy (FBP 0x80) both hold the stripes.
+  - In the first striped frame all 448 rows are identical: one row of ~510 different colours repeated down the
+    screen (`work/snap21/snap_02031.png` onward).
+  - So the display registers (DISPFB/PMODE/SMODE2) are not the cause. Our snapshot reads FBP 0, which really
+    contains this image.
+- **Sequence at the transition [F]** (runs s_57, s_59; `PS2X_GS_PASSLOG` now also prints UV/STQ, texture size and
+  frame format per large primitive, and transfers that touch the low VRAM area or read VRAM back).
+  1. The frame after the skip is a full 3D scene: 1,383–1,534 primitives to FBP 0 and ~40 textures, including
+     about a dozen small labels in pairs (TBP 0x2600–0x2780), probably player name tags [I].
+  2. Then the game reads the display buffer back to EE memory, one row per call: 253× `sceGsExecStoreImage` →
+     local→host transfer, SBP 0x1000 (= FBP 0x80), PSMCT16S, 512×1, source y = 0, 2, 4, … (every other line).
+     These go through the HLE `sceGsExecStoreImage` in `Kernel/Stubs/GS.cpp`.
+  3. From the next frame on, FBP 0 gets ~181 primitives per frame and ends up as the stripes. No host→local upload
+     into FBP 0 was seen, so the stripes are *drawn*.
+- **Reading [I]:** the game captures the last frame (a freeze frame for the transition to kick-off) and redraws it
+  from the captured copy. Every row ending up the same means the captured image either comes back with every row
+  the same (readback or the HLE row loop), or is drawn with a V coordinate that never changes.
+  - The readback itself looks right: the transfer uses SSAY, and SBP matches the display buffer.
+  - Next: dump the EE destination buffer of the 253 `sceGsExecStoreImage` calls and check its rows differ. Then
+    find the upload of that buffer as a texture and the sprite that draws it (its T/V values).
+  - `GsImageMem.vram_addr × 2048 / 256` in `sceGsExecLoadImage/StoreImage` gives SBP 0x1000 here, which is
+    consistent with FBP 0x80, so the unit is probably right.
+- **Pad timing [F].** A run with two jobs in parallel was slower and missed the title-screen press (s_58 stayed on
+  the title). Use `mc_kickoff_long.txt` (presses keep coming) and one heavy run at a time.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
