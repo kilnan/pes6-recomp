@@ -739,6 +739,46 @@ created fresh in `mc0/`.
   2. Then players at kick-off.
   3. Then speed: profile the GS CPU rasteriser and the VU1 interpreter, which now carry ~700k vertices per 2M kicks.
 
+### Session 19: entrance skip attempts; first speed profile
+
+- **"Entrance Scene: No" through the pad script: not reliable [F].**
+  - `recomp/harness/pad/mc_to_match_noentrance.txt` (new) adds DOWN/RIGHT/UP on the General Settings screen.
+  - In s_53 the screen appeared after the CROSS at vblank 4050, but inputs at 4110–4170 were ignored (the screen was
+    still fading in), and the setting stayed "Yes".
+  - With later times (s_54) the run was slower and the same inputs landed on the strip-selection screen instead
+    (they swapped the strips).
+  - Time-based pad scripts can't hit a screen whose arrival time varies by seconds between runs. A
+    screen-triggered input (e.g. on a snapshot hash or a known RAM state) would be needed.
+- **Skip flag set from the frame-start hook: breaks the match [F].**
+  - `PES6_SKIP_ENTRANCE=1` now also wraps 0x1210E0 (frame start). While enter.ovl's header is at 0x8F6000 it sets
+    0x1000 in 0x92F0D0.
+  - In s_55 the flag was written *before* enter.ovl was activated, i.e. while its image was still being loaded.
+    From then on FBP 0 shows only static vertical colour stripes (`work/snap19/snap_01751.png` onward), and the
+    game keeps running without drawing the match.
+  - Fix for next time: set the flag only after the "activated enter" event (pes6_images), or only once the
+    entrance's shot sequencer (0x9089C0) has run. The 0x9087F0 replacement did not change anything either, so the
+    entrance skip is still open.
+- **Speed profile [F]** (`sample`, 15 s, s_55 during the entrance, 10,280 samples per thread).
+  - The game thread (EE code, VU1, GS and IOP all run on it):
+
+    | Part | Samples | Share of the game thread |
+    |---|---|---|
+    | GS CPU backend | ~7,640 | ~74% |
+    | IOP emulation (interpreter, DMA, memory) | ~1,670 | ~16% |
+    | Scheduler/timers | ~280 | ~3% |
+    | Recompiled EE game code | ~70 | <1% |
+    | Other | ~300 | ~3% |
+
+  - The GS share splits into WritePixel 1,999, SampleTexture (+ texel lambda) 2,290, ReadTexture 1,138,
+    LookupCLUT 980, Submit 753, plus Z/colour reads and writes (WriteZ16S, WriteCT16S/CT32, ReadCT32, ReadZ16S).
+  - VU1 functions did not reach the sampler's 5-sample threshold. Recompiled EE code is negligible.
+  - The main thread is idle (semaphore wait).
+  - **Conclusion:** the GS rasteriser is the bottleneck by far. The obvious wins:
+    1. run the GS on its own thread (it already has `Submit`/`Flush`; the main thread is idle);
+    2. per-primitive texture setup: CLUT lookup and texture page cache per texel are the hot spots;
+    3. tile-parallel rasterisation across 2–3 threads (the machine limit is ≤ 4).
+  - IOP at 16% is second: batching the IOP interpreter further, or HLE for the sound driver.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG

@@ -261,6 +261,29 @@ namespace pes6
             runtime.replaceFunction(0x00135840u, ret0);
             std::cerr << "[pes6] override 0x135840: movie play loop -> finished at once (PES6_PLAY_MOVIES=1 to play)" << std::endl;
         }
+        // PES6_SKIP_ENTRANCE=1: at every frame start (0x1210E0), while enter.ovl is loaded at 0x8F6000, set the
+        // entrance's skip flag (0x1000 in 0x92F0D0, the bit Cross/Start set) so the entrance ends at once.
+        if (std::getenv("PES6_SKIP_ENTRANCE") != nullptr && runtime.hasFunction(0x001210E0u))
+        {
+            static PS2Runtime::RecompiledFunction s_frameStartOrig = runtime.lookupFunction(0x001210E0u);
+            runtime.replaceFunction(0x001210E0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                if (std::memcmp(rdram + 0x008F6000u, "MWo3", 4) == 0 && std::memcmp(rdram + 0x008F6020u, "enter", 5) == 0)
+                {
+                    uint32_t flags = 0;
+                    std::memcpy(&flags, rdram + 0x0092F0D0u, 4);
+                    if ((flags & 0x1000u) == 0u)
+                    {
+                        flags |= 0x1000u;
+                        std::memcpy(rdram + 0x0092F0D0u, &flags, 4);
+                        static int told = 0;
+                        if (told++ < 3)
+                            std::cerr << "[pes6] entrance skip flag set (PES6_SKIP_ENTRANCE)" << std::endl;
+                    }
+                }
+                s_frameStartOrig(rdram, ctx, rt);
+            });
+            std::cerr << "[pes6] override 0x1210E0: frame start sets the entrance skip flag (PES6_SKIP_ENTRANCE)" << std::endl;
+        }
         unsigned n = 0;
         for (size_t i = 0; i < sizeof(k_sdk) / sizeof(k_sdk[0]) && i < kMaxSdk; ++i)
         {
