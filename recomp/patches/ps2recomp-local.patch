@@ -883,7 +883,7 @@ index 0000000..2ce9a69
 +    std::thread m_thread;
 +};
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
-index ea86a9c..b52e52d 100644
+index ea86a9c..661b42d 100644
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
 +++ b/ps2xRuntime/include/runtime/ps2_memory.h
 @@ -306,6 +306,7 @@ public:
@@ -894,7 +894,25 @@ index ea86a9c..b52e52d 100644
  
      // EE timers advance from the scheduler's emulated EE-cycle clock. The
      // returned mask uses bits 0..3 for newly raised TIM0..TIM3 interrupts.
-@@ -409,6 +410,7 @@ public:
+@@ -319,6 +320,9 @@ public:
+ 
+     using Vu1MscalCallback = std::function<void(uint32_t startPC, uint32_t top, uint32_t itop)>;
+     void setVu1MscalCallback(Vu1MscalCallback cb) { m_vu1MscalCallback = std::move(cb); }
++    // pes6-recomp patch: VIF1 DMA towards memory (CHCR.DIR=0) reads GS local-to-host data through this callback.
++    using GsReadbackCallback = std::function<uint32_t(uint8_t *dst, uint32_t maxBytes)>;
++    void setGsReadbackCallback(GsReadbackCallback cb) { m_gsReadbackCallback = std::move(cb); }
+     using Vu1MscntCallback = std::function<void(uint32_t top, uint32_t itop)>;
+     void setVu1MscntCallback(Vu1MscntCallback cb) { m_vu1MscntCallback = std::move(cb); }
+ 
+@@ -400,6 +404,7 @@ public:
+     GifPacketCallback m_gifPacketCallback;
+     GifArbiter *m_gifArbiter = nullptr;
+     Vu1MscalCallback m_vu1MscalCallback;
++    GsReadbackCallback m_gsReadbackCallback;
+     Vu1MscntCallback m_vu1MscntCallback;
+ 
+     uint8_t *m_vu0Code = nullptr;
+@@ -409,6 +414,7 @@ public:
      bool m_path3Masked = false;
      uint32_t m_vif1PendingPath2ImageQwc = 0u;
      bool m_vif1PendingPath2DirectHl = false;
@@ -1263,6 +1281,35 @@ index c5e31c4..237971b 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
+index aed4cb5..7e5633b 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
+@@ -1,3 +1,5 @@
++#include <cstdio>
++#include <cstdlib>
+ #include "Common.h"
+ #include "GS.h"
+ #include "ps2_log.h"
+@@ -745,7 +747,17 @@ namespace ps2_stubs
+         mem.processPendingTransfers();
+ 
+         ps2TraceGuestRangeWrite(rdram, dstAddr, totalImageBytes, "sceGsExecStoreImage", ctx);
+-        runtime->gs().consumeLocalToHostBytes(dst, totalImageBytes);
++        const uint32_t gotBytes = runtime->gs().consumeLocalToHostBytes(dst, totalImageBytes);
++        // pes6-recomp patch: PS2X_GS_PASSLOG logs each store (where it lands in EE memory and its first bytes)
++        if (std::getenv("PS2X_GS_PASSLOG"))
++        {
++            static int shown = 0;
++            if (shown++ < 600)
++                std::fprintf(stderr, "[gs:store] img=0x%x dst=0x%x x=%u y=%u w=%u h=%u vram_addr=0x%x vram_width=%u psm=0x%x bytes=%u got=%u first=%02x%02x%02x%02x%02x%02x%02x%02x\n",
++                             imgAddr, dstAddr, static_cast<unsigned>(img.x), static_cast<unsigned>(img.y), static_cast<unsigned>(img.width),
++                             static_cast<unsigned>(img.height), static_cast<unsigned>(img.vram_addr), static_cast<unsigned>(img.vram_width),
++                             static_cast<unsigned>(img.psm), totalImageBytes, gotBytes, dst[0], dst[1], dst[2], dst[3], dst[4], dst[5], dst[6], dst[7]);
++        }
+         runtime->guestFree(pktAddr);
+ 
+         setReturnS32(ctx, 0);
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
 index 564d873..b0a01d9 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
@@ -1321,7 +1368,7 @@ index 5110ee2..0de421d 100644
          }
  
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f0ad507..2651f25 100644
+index f0ad507..2b37c55 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -12,6 +12,11 @@
@@ -1661,7 +1708,7 @@ index f0ad507..2651f25 100644
  }
  
  void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
-@@ -1463,7 +1730,32 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
+@@ -1463,7 +1730,35 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
  void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
  {
      std::lock_guard<std::mutex> lock(m_mutex);
@@ -1680,10 +1727,13 @@ index f0ad507..2651f25 100644
 +    }
 +    // pes6-recomp patch: with PS2X_GS_PASSLOG, log transfers whose destination (or local-to-local source) lies in
 +    // the first 0x400 blocks (the frame buffer at FBP 0), and every transfer after the first 200000 primitives.
-+    if (std::getenv("PS2X_GS_PASSLOG") && (command.bitbltbuf.dbp < 0x400u || command.direction == 2u))
++    static bool seenReadback = false;
++    if (command.direction == 1u)
++        seenReadback = true;
++    if (std::getenv("PS2X_GS_PASSLOG") && (command.bitbltbuf.dbp < 0x400u || command.direction == 2u || seenReadback))
 +    {
 +        static int shown = 0;
-+        if (shown++ < 400)
++        if (shown++ < 1200)
 +            std::fprintf(stderr, "[gs:xfer] dir=%u dbp=0x%05x dbw=%u dpsm=0x%02x dsa=(%u,%u) sbp=0x%05x sbw=%u spsm=0x%02x ssa=(%u,%u) rr=(%u,%u)\n",
 +                         command.direction, command.bitbltbuf.dbp, command.bitbltbuf.dbw, command.bitbltbuf.dpsm, command.trxpos.dsax,
 +                         command.trxpos.dsay, command.bitbltbuf.sbp, command.bitbltbuf.sbw, command.bitbltbuf.spsm, command.trxpos.ssax,
@@ -1694,7 +1744,7 @@ index f0ad507..2651f25 100644
      m_transferState.x = command.trxpos.dsax;
      m_transferState.y = command.trxpos.dsay;
      m_transferState.totalPixels = static_cast<uint32_t>(command.trxreg.rrw) * static_cast<uint32_t>(command.trxreg.rrh);
-@@ -1485,6 +1777,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1485,6 +1780,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
      if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
          return;
  
@@ -2003,7 +2053,7 @@ index 0000000..a39524f
 +    return m_inner->GetTransferSnapshot();
 +}
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 37b6a4d..758542f 100644
+index 37b6a4d..751ae19 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
 @@ -331,6 +331,7 @@ bool PS2Memory::initialize(size_t ramSize)
@@ -2044,7 +2094,43 @@ index 37b6a4d..758542f 100644
                  m_path3Masked = false;
                  if (wasPath3Masked)
                      flushMaskedPath3Packets();
-@@ -1905,6 +1922,12 @@ void PS2Memory::processPendingTransfers()
+@@ -1311,6 +1328,35 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                 return true;
+             }
+ 
++            // pes6-recomp patch: VIF1 with CHCR.DIR=0 moves data from the GS (a local-to-host image transfer) into memory.
++            // It was treated as a normal send, so the EE never received the image (the game reads the display buffer
++            // back this way, row by row, before kick-off). Normal mode only; chain mode is not used for reads.
++            if (channelBase == 0x10009000u && (value & 1u) == 0u && ((value >> 2) & 3u) == 0u && qwc > 0u && m_gsReadbackCallback)
++            {
++                processPendingTransfers(); // the GIF packet that started the transfer must have reached the GS
++                const uint32_t bytes = qwc * 16u;
++                std::vector<uint8_t> buffer(bytes, 0u);
++                const uint32_t got = m_gsReadbackCallback(buffer.data(), bytes);
++                for (uint32_t i = 0; i < bytes; i += 16u)
++                {
++                    __m128i q;
++                    std::memcpy(&q, buffer.data() + i, 16u);
++                    write128(madr + i, q);
++                }
++                static int shown = 0;
++                if (std::getenv("PS2X_GS_PASSLOG") && shown++ < 20)
++                    std::fprintf(stderr, "[vif1:read] madr=0x%x qwc=%u got=%u bytes\n", madr, qwc, got);
++                m_ioRegisters[channelBase + 0x10] = madr + bytes;
++                m_ioRegisters[channelBase + 0x20] = 0u;
++                m_ioRegisters[channelBase + 0x00] = value & ~0x100u;
++                uint32_t dstat = m_ioRegisters.count(0x1000E010u) ? m_ioRegisters[0x1000E010u] : 0u;
++                dstat |= 1u << 1;
++                if (((dstat & 0x3FFu) & ((dstat >> 16) & 0x3FFu)) != 0u)
++                    dstat |= 1u << 31;
++                m_ioRegisters[0x1000E010u] = dstat;
++                queueCompletedDmacCause(1u);
++                return true;
++            }
+             if ((channelBase == 0x1000A000u || channelBase == 0x10009000u || channelBase == 0x10008000u) && (m_gsVRAM || channelBase == 0x10008000u))
+             {
+                 auto enqueueTransfer = [&](uint32_t srcAddr, uint32_t qwCount)
+@@ -1905,6 +1951,12 @@ void PS2Memory::processPendingTransfers()
      }
  }
  
@@ -2058,7 +2144,7 @@ index 37b6a4d..758542f 100644
  {
      std::lock_guard<std::mutex> lock(m_completedDmacMutex);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..f53e1db 100644
+index 45cb9d2..95b5347 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -10,6 +10,7 @@
@@ -2069,7 +2155,16 @@ index 45cb9d2..f53e1db 100644
  #include "ps2_host_backend.h"
  #include "ps2_iop_host.h"
  #include "ps2x/iop/iop_subsystem.h"
-@@ -728,6 +729,12 @@ bool PS2Runtime::initialize(const char *title)
+@@ -668,6 +669,8 @@ bool PS2Runtime::syncCoreSubsystems()
+     m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
+                                     { m_gs.processGIFPacket(data, size); });
+     m_memory.setGifArbiter(&m_gifArbiter);
++    m_memory.setGsReadbackCallback([this](uint8_t *dst, uint32_t maxBytes) -> uint32_t
++                                   { return m_gs.consumeLocalToHostBytes(dst, maxBytes); });
+     m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
+                                  {
+                                      R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+@@ -728,6 +731,12 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to bind runtime core subsystems" << std::endl;
              return false;
          }
@@ -2082,7 +2177,7 @@ index 45cb9d2..f53e1db 100644
  #if defined(PLATFORM_VITA)
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
  #else
-@@ -1975,6 +1982,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
+@@ -1975,6 +1984,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
      return m_guestHeapConfigured ? m_guestHeapLimit : m_guestHeapSuggestedBase;
  }
  
@@ -2107,7 +2202,7 @@ index 45cb9d2..f53e1db 100644
  uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
  {
      if (size == 0u)
-@@ -2357,6 +2382,300 @@ void PS2Runtime::run()
+@@ -2357,6 +2384,300 @@ void PS2Runtime::run()
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  

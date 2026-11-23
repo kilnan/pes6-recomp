@@ -837,6 +837,30 @@ created fresh in `mc0/`.
 - **Pad timing [F].** A run with two jobs in parallel was slower and missed the title-screen press (s_58 stayed on
   the title). Use `mc_kickoff_long.txt` (presses keep coming) and one heavy run at a time.
 
+### Session 22: the stripes were a missing VIF1 read-back DMA; fixed
+
+- **Not the HLE StoreImage [F].** Logging in `sceGsExecStoreImage` showed no calls. The 253 row read-backs were
+  plain GIF transfers (TRXDIR=1) followed by a **VIF1 DMA towards memory** (D1_CHCR.DIR=0, normal mode, 64 qwords =
+  one 512-pixel 16-bit row).
+- **Cause [F].** The runtime's DMA start code had no DIR check for VIF1. It treated the read as a normal send, so
+  the EE never received the image. It sent the destination buffer's old contents to VIF1 as if they were VIF
+  codes, and the game then drew from an uninitialised capture buffer.
+- **Fix (patch, `ps2_memory.cpp`/`.h`, `ps2_runtime.cpp`) [F].** A VIF1 DMA start with DIR=0 in normal mode now:
+  1. runs pending GIF/VIF transfers first;
+  2. pulls `qwc×16` bytes from the GS local-to-host buffer through a new `setGsReadbackCallback`, wired to
+     `GS::consumeLocalToHostBytes`;
+  3. writes them to MADR;
+  4. advances MADR, clears STR/QWC, raises D_STAT bit 1 and queues the DMA-end cause.
+
+  `PS2X_GS_PASSLOG` logs the first reads (`[vif1:read] madr=0x151b6d0 qwc=64 got=1024 bytes`).
+- **Result (run s_61) [F]:** no more stripes. After the entrance the screen shows the captured stadium frame,
+  redrawn correctly (`work/snap24/snap_03621.png` onward: stands, crowd, banners, flag).
+  - The frame then stays unchanged for the rest of the run (until ~3,670 display copies, vblank 12,900+) while CROSS
+    is pressed every 150 vblanks.
+  - So the game holds this freeze frame and waits for something: loading, or an input other than CROSS [?].
+  - Next: look at the game state (overlays, loader channels with `tools/pes6_state.py`, pad reads) during the
+    freeze. Then kick-off and the players.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
