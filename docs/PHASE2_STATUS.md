@@ -244,7 +244,7 @@ What the traces show [F]:
   ("Exhibition / Austria – Austria"), `work/snap1/snap_01961.png` ("Rotterdam Stadion" stadium caption and
   "Comments: Christian Jeanpierre" commentator caption). The display copy is correct: `work/snap2/disp_02161.png`
   equals `work/snap2/snap_02161.png`.
-- **Remaining wall:** the 3D scene (pitch, stands, players) is not in the finished frames; only the 2D captions are.
+- **Remaining wall (solved in session 11):** the 3D scene (pitch, stands, players) is not in the finished frames; only the 2D captions are.
   ~167k textured strips go to FBP 0 per 200k primitives, so 3D is being submitted, but it does not survive to the
   end of the frame (overdrawn, Z-rejected against a 16-bit Z buffer, or degenerate from the VU1 output). Next: trace
   the 3D strips specifically (the small ones; the trace above only logs triangles with area > 20k px²), and check
@@ -391,6 +391,38 @@ and `.vu1data`. An in-match dump is in `work/runs/s_17.ram*`.
 1. With `PS2X_VU1_RUN_TO_END=1`, trace the first over-budget run before any XGKICK failure: what it loops on, and
    whether it finishes when given more cycles.
 2. Then check whether the clipper's zero input goes away once no program is cut off.
+
+### Session 11: the pitch renders (JR/JALR hazard fix)
+
+- **Bad XGKICK no longer aborts the program [F].** As on hardware, the VU keeps running. A packet with an
+  impossible GIFtag is dropped, and `[VU1 xgkick] dropped bad packets: N` is logged at powers of two.
+  `PS2X_VU1_XGKICK_ABORT=1` restores the old stop.
+- **The VIF side in run-to-end mode needs no change [F].** MSCAL/MSCALF/MSCNT call the VU1 interpreter
+  synchronously from the VIF stream, so with `PS2X_VU1_RUN_TO_END=1` the VIF already waits for the program's end.
+  FLUSH/FLUSHE/FLUSHA find VU1 idle, and XGKICK packets have already reached the GS.
+- **The cut-off is not the root cause [F].** With run-to-end on, the first dropped packet (pc 0x2e40) comes before
+  the first over-budget run. The long runs (0.7M and 3.7M cycles) are loops whose counters run to 0xFFFF on
+  garbage, i.e. a consequence.
+- **Root cause found [F]: the VI branch hazard was also applied to JR/JALR.**
+  - Program 0x140 starts at 0x2ab8 with `IADDIU vi1, vi0, 0x7a6` followed by `JALR vi1`. Since the instruction just
+    before had written vi1, `readBranchVi` returned vi1's *old* value: 0x4578, left over from the previous program.
+  - So JALR jumped to 0x2bc0 (0x4578×8 masked) instead of 0x3d30. It skipped the routine that loads vi2/vi3/vi6
+    from the batch header, so the loop ran from 4 to 4 (wrapping), with vi6 = 0x30c7 (stale).
+  - The rest followed from that: reads of integer data as floats, DIV by a denormal, FLT_MAX vertices, the
+    clipper's zero input, the overwritten pointer table, and the bad GIFtags.
+  - The game's own code only makes sense if JALR sees the new value. JR/JALR now read the current VI; conditional
+    branches keep the stale-value rule. `PS2X_VU1_JR_HAZARD=1` restores the old behaviour.
+- **Result (run s_22, run-to-end on).** The in-match frames show the pitch: grass texture, white lines, the edge
+  of the stands, the HUD ("1st 00:00", score 0–0 with flags) and the radar with the players' dots
+  (`work/snap7/snap_05401.png` … `snap_06401.png`).
+  - About 6,400 displayed frames in 14,000 vblanks, against ~2,900 before.
+  - Bad GIFtags dropped from thousands to 5, all at VU addr 0x3f10 (pc 0x1f58/0x2270/0x2528/0x2860/0x2b20).
+  - The same run with the old 65,536-cycle cut (s_23) also shows the pitch, with no over-budget runs at all. So the
+    JALR fix alone is enough. Run-to-end is now the default anyway, because it matches hardware;
+    `PS2X_VU1_BUDGET_CUT=1` brings back the cut.
+  - The players themselves are not visible yet. The small dots on the pitch may be the radar or tiny models; not
+    checked. Those 5 packets, from a different set of programs (probably the
+    skinned player models), are the next suspect.
 
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
