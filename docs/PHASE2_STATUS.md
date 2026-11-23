@@ -991,6 +991,26 @@ created fresh in `mc0/`.
   artefact (e.g. a texture or CLUT read across bands without a barrier) or the game's own lighting is not
   determined [?]. The single-thread run s_67 showed coloured players in the match camera.
 
+### Session 28: render-to-texture barriers (opt-in) and the FINISH drain
+
+- **Render-to-texture detection (opt-in `PS2X_GS_RTT=1`) [F].** In the band producer: before a textured
+  primitive whose TEX0 TBP range (or CBP page) overlaps a frame/Z page drawn since the last barrier, all bands meet
+  at a barrier and drop their texture page cache. The CPU backend does the same cache invalidation in
+  single-thread mode.
+  - With it, the 3-band and single-thread runs still differ in 19 of 278 deterministic menu snapshots: the title
+    screen's fade-in level (`snap_01891` …). Without it they are identical (269/269).
+  - So it stays opt-in until the title-fade difference is understood. It may be a feedback read of the target
+    being drawn (rows written by other bands) [?].
+- **Black players with bands:** not re-checked. The 3-band run with RTT on (spd3b, 1,300 s) wandered into a
+  training mode (`training_free` overlay active: the CROSS mashing picked another menu path) and only reached the
+  kick-off close-up, where the players are correctly coloured.
+- **Drain on FINISH:** unchanged; still drains by default. The hint to raise FINISH (CSR bit / interrupt) only once
+  the queue has drained, rather than draining up front, is not implemented yet.
+- **Next:**
+  1. Deterministic in-match comparison of single-thread vs bands, to settle the black players.
+  2. Deferred FINISH: raise CSR.FINISH/IRQ from the worker when the queue reaches the FINISH marker.
+  3. Spikes.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
