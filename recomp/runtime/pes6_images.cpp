@@ -23,6 +23,8 @@ PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[(pes6::kTableEnd - p
 
 namespace pes6
 {
+    // pes6-recomp: true while enter.ovl is activated (owns table entries); read by the PES6_SKIP_ENTRANCE hook.
+    bool g_enterActive = false;
     namespace
     {
         std::vector<Image> &registry()
@@ -271,6 +273,7 @@ namespace pes6
         std::cerr << "[pes6] overlay loaded: " << name << " id=" << id << " at 0x" << std::hex << load << "..0x" << end
                   << std::dec << " text=" << text << " data=" << data << " bss=" << bss << std::endl;
         evictOverlapping(load, end);
+        g_enterActive = false; // any new load into the overlay area replaces enter.ovl or comes before it
         for (const Image &im : registry())
         {
             if (im.mwId == id && im.load == load)
@@ -288,6 +291,8 @@ namespace pes6
                     });
                     std::cerr << "[pes6] override 0x9087F0: entrance skip check -> Cross (PES6_SKIP_ENTRANCE)" << std::endl;
                 }
+                if (std::string(im.name) == "enter")
+                    g_enterActive = true;
                 applyRangeTrace(im.textLo, im.textHi);
                 g_active.push_back(&im);
                 std::cerr << "[pes6] activated " << im.name << ": " << im.entryCount << " table entries, "

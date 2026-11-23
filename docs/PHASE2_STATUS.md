@@ -781,6 +781,35 @@ created fresh in `mc0/`.
     3. tile-parallel rasterisation across 2–3 threads (the machine limit is ≤ 4).
   - IOP at 16% is second: batching the IOP interpreter further, or HLE for the sound driver.
 
+### Session 20: entrance skip works, the next scene is broken; GS on its own thread
+
+- **Entrance skip [F].** The frame-start hook now sets the skip flag only once enter.ovl has been *activated*
+  (`g_enterActive`, set in pes6_images) and 30 frames have passed.
+  - In s_56 the flag was set right after activation (log line "entrance skip flag set"). One stadium frame
+    followed (`work/snap20/snap_01901.png`), then FBP 0 showed the static vertical colour stripes
+    (`snap_01951.png` onward).
+  - So the stripes in s_55 were **not caused by the early write**: they are what comes after the entrance.
+  - Without the skip, no run ever got past the entrance, so the stripes never showed. This post-entrance scene
+    (kick-off / line-up) is the next rendering bug [F]. Its cause is not determined [?].
+- **GS on its own thread [F].** `PS2X_GS_THREAD=1` (new `gs_threaded_backend.{h,cpp}`) wraps the CPU backend.
+  - Queued, in order (the caller continues): primitives, CLUT loads, transfers, uploads (copied), VRAM writes,
+    texture flushes.
+  - Drained first, then run on the caller's thread: Present, ReadVram, SnapshotVram, local-to-host reads,
+    ClearFramebuffer, Flush/Sync (FINISH, presentation), Reset/Initialize.
+  - GetTransferSnapshot does not drain: it only feeds the debug history and is called per GIF tag, so draining
+    there would serialise the threads.
+  - **Bit-identical [F]:** with deterministic pacing (`PS2X_REALTIME=`) and the same pad script, all 322 snapshots
+    common to the single-thread and threaded runs are byte-identical (menus: logos, title, menus, team select).
+  - **Speed in menus [F]:** in 150 s the threaded run got to vblank 3,758 against 3,308 (+14%). Both ran at the
+    same time, so this is a rough figure.
+  - **In-match A/B (gsC single-thread vs gsD threaded) [F]:** started 3 s apart, both 900 s. gsD finished with 25
+    snapshots (≈2,400 display copies, vblank 7,358). gsC reached 21 snapshots (≈2,100 copies) at about the same
+    time and had to be stopped before its own end, so the figures are not exactly matched. Rough gain: ~+15% in
+    heavy scenes. This is less than the profile suggested, probably because both runs (plus another agent's
+    emulators) shared the CPU, and because Flush/Sync at every FINISH and frame present still makes the game
+    thread wait for the GS. Next: measure each on its own, and move presentation to a double-buffered copy so the
+    game thread doesn't wait.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG

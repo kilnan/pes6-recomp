@@ -15,6 +15,7 @@
 
 namespace pes6
 {
+    extern bool g_enterActive; // pes6_images.cpp
     void isoSearchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime); // pes6_iso.cpp
 
     namespace
@@ -267,7 +268,11 @@ namespace pes6
         {
             static PS2Runtime::RecompiledFunction s_frameStartOrig = runtime.lookupFunction(0x001210E0u);
             runtime.replaceFunction(0x001210E0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
-                if (std::memcmp(rdram + 0x008F6000u, "MWo3", 4) == 0 && std::memcmp(rdram + 0x008F6020u, "enter", 5) == 0)
+                // only once enter.ovl is activated and has run its own setup for a while (writing during its load
+                // corrupted it), and its header is still in place
+                static unsigned framesActive = 0;
+                framesActive = g_enterActive ? framesActive + 1u : 0u;
+                if (framesActive > 30u && std::memcmp(rdram + 0x008F6000u, "MWo3", 4) == 0 && std::memcmp(rdram + 0x008F6020u, "enter", 5) == 0)
                 {
                     uint32_t flags = 0;
                     std::memcpy(&flags, rdram + 0x0092F0D0u, 4);
