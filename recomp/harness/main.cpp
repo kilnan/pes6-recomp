@@ -106,11 +106,17 @@ int main(int argc, char **argv)
         std::cerr << "usage: " << argv[0] << " <SLES_542.03> <disc.iso> [seconds]" << std::endl;
         return 2;
     }
-    setenv("PS2X_HEADLESS", "1", 1);
-    setenv("PS2X_HEADLESS_SECONDS", argc > 3 ? argv[3] : "20", 1);
+    // PES6_WINDOWED=1 (recomp/play.sh): the runtime's raylib window with real pad/keyboard input instead of the
+    // headless loop; it runs until the window is closed.
+    const bool windowed = std::getenv("PES6_WINDOWED") != nullptr;
+    if (!windowed)
+    {
+        setenv("PS2X_HEADLESS", "1", 1);
+        setenv("PS2X_HEADLESS_SECONDS", argc > 3 ? argv[3] : "20", 1);
+    }
 
     PS2Runtime runtime;
-    if (!runtime.initialize("pes6-headless"))
+    if (!runtime.initialize(windowed ? "Pro Evolution Soccer 6 (recomp)" : "pes6-headless"))
         return 1;
     runtime.setMissingFunctionPolicy(PS2Runtime::MissingFunctionPolicy::Stop);
     if (!runtime.loadELF(argv[1]))

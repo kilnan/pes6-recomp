@@ -1388,6 +1388,93 @@ index 564d873..b0a01d9 100644
              if (root.empty())
              {
                  if (!paths.elfDirectory.empty())
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
+index b50a4cf..bb2f4a9 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
+@@ -1,3 +1,6 @@
++#include <cstring>
++#include <cstdlib>
++#include <cstdio>
+ #include "Common.h"
+ #include "Pad.h"
+ 
+@@ -84,13 +87,38 @@ namespace ps2_stubs
+ 
+         int findFirstGamepad()
+         {
++            // pes6-recomp patch: PS2X_GAMEPAD_MAPPINGS=<file> loads SDL_GameControllerDB-style mappings once, and
++            // the gamepad found (or its absence) is reported once on stderr.
++            static bool mappingsLoaded = false;
++            if (!mappingsLoaded)
++            {
++                mappingsLoaded = true;
++                if (const char *path = std::getenv("PS2X_GAMEPAD_MAPPINGS"))
++                    if (char *text = LoadFileText(path))
++                    {
++                        const int added = SetGamepadMappings(text);
++                        std::fprintf(stderr, "[pad] loaded gamepad mappings from %s (result %d)\n", path, added);
++                        UnloadFileText(text);
++                    }
++            }
++            static int reported = -2;
+             for (int i = 0; i < 4; ++i)
+             {
+                 if (IsGamepadAvailable(i))
+                 {
++                    if (reported != i)
++                    {
++                        reported = i;
++                        std::fprintf(stderr, "[pad] using gamepad %d: \"%s\"\n", i, GetGamepadName(i));
++                    }
+                     return i;
+                 }
+             }
++            if (reported != -1)
++            {
++                reported = -1;
++                std::fprintf(stderr, "[pad] no gamepad seen by raylib/GLFW; keyboard only\n");
++            }
+             return -1;
+         }
+ 
+@@ -154,6 +182,19 @@ namespace ps2_stubs
+             setButton(state, kPadBtnLeft, IsKeyDown(KEY_LEFT));
+             setButton(state, kPadBtnRight, IsKeyDown(KEY_RIGHT));
+ 
++            // pes6-recomp patch: PS2X_KEYMAP=pes: Z/X/A/S = Cross/Circle/Square/Triangle, Q/W = L1/R1
++            static const bool pesKeys = std::getenv("PS2X_KEYMAP") && std::strcmp(std::getenv("PS2X_KEYMAP"), "pes") == 0;
++            if (pesKeys)
++            {
++                setButton(state, kPadBtnCross, IsKeyDown(KEY_Z));
++                setButton(state, kPadBtnCircle, IsKeyDown(KEY_X));
++                setButton(state, kPadBtnSquare, IsKeyDown(KEY_A));
++                setButton(state, kPadBtnTriangle, IsKeyDown(KEY_S));
++                setButton(state, kPadBtnL1, IsKeyDown(KEY_Q));
++                setButton(state, kPadBtnR1, IsKeyDown(KEY_W));
++            }
++            else
++            {
+             setButton(state, kPadBtnSquare, IsKeyDown(KEY_Z));
+             setButton(state, kPadBtnCross, IsKeyDown(KEY_X));
+             setButton(state, kPadBtnCircle, IsKeyDown(KEY_C));
+@@ -161,6 +202,7 @@ namespace ps2_stubs
+ 
+             setButton(state, kPadBtnL1, IsKeyDown(KEY_Q));
+             setButton(state, kPadBtnR1, IsKeyDown(KEY_E));
++            }
+             setButton(state, kPadBtnL2, IsKeyDown(KEY_ONE));
+             setButton(state, kPadBtnR2, IsKeyDown(KEY_THREE));
+ 
+@@ -169,7 +211,7 @@ namespace ps2_stubs
+             setButton(state, kPadBtnL3, IsKeyDown(KEY_LEFT_CONTROL));
+             setButton(state, kPadBtnR3, IsKeyDown(KEY_RIGHT_CONTROL));
+ 
+-            if (!allowAnalog)
++            if (!allowAnalog || pesKeys) // with the PES keymap A/S/W are buttons, not the analog stick
+             {
+                 return;
+             }
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 index 9614016..4484f20 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
@@ -2442,8 +2529,101 @@ index 37b6a4d..751ae19 100644
  void PS2Memory::queueCompletedDmacCause(uint32_t cause)
  {
      std::lock_guard<std::mutex> lock(m_completedDmacMutex);
+diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
+index 8590f14..91bf4cb 100644
+--- a/ps2xRuntime/src/lib/ps2_pad.cpp
++++ b/ps2xRuntime/src/lib/ps2_pad.cpp
+@@ -1,6 +1,8 @@
+ #include "runtime/ps2_pad.h"
+ #include "ps2_host_backend.h"
+ #include <cstring>
++#include <cstdlib>
++#include <cstdio>
+ 
+ namespace
+ {
+@@ -38,11 +40,37 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+     data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
+ 
+     uint16_t btns = 0xFFFFu;
+-    constexpr int kGamepad = 0;
+-    const bool useGamepad = IsGamepadAvailable(kGamepad);
+     auto clearBit = [&btns](uint16_t mask)
+     { btns &= ~mask; };
+ 
++    // pes6-recomp patch: use the first gamepad raylib/GLFW sees (not only #0), report it once, optionally load
++    // SDL_GameControllerDB mappings (PS2X_GAMEPAD_MAPPINGS=<file>), and always also read the keyboard.
++    static bool mappingsLoaded = false;
++    if (!mappingsLoaded)
++    {
++        mappingsLoaded = true;
++        if (const char *path = std::getenv("PS2X_GAMEPAD_MAPPINGS"))
++            if (char *text = LoadFileText(path))
++            {
++                std::fprintf(stderr, "[pad] gamepad mappings from %s: %d\n", path, SetGamepadMappings(text));
++                UnloadFileText(text);
++            }
++    }
++    int kGamepad = -1;
++    for (int i = 0; i < 4 && kGamepad < 0; ++i)
++        if (IsGamepadAvailable(i))
++            kGamepad = i;
++    static int reported = -2;
++    if (reported != kGamepad)
++    {
++        reported = kGamepad;
++        if (kGamepad >= 0)
++            std::fprintf(stderr, "[pad] using gamepad %d: \"%s\"\n", kGamepad, GetGamepadName(kGamepad));
++        else
++            std::fprintf(stderr, "[pad] no gamepad seen by raylib/GLFW; keyboard only\n");
++    }
++    const bool useGamepad = kGamepad >= 0;
++
+     if (useGamepad)
+     {
+         if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_UP))
+@@ -82,12 +110,34 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+         float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
+         float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
+         float ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
+-        data[6] = static_cast<uint8_t>(128 + lx * 127);
+-        data[7] = static_cast<uint8_t>(128 + ly * 127);
+-        data[4] = static_cast<uint8_t>(128 + rx * 127);
+-        data[5] = static_cast<uint8_t>(128 + ry * 127);
++        auto toByte = [](float v) { v = v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v); return static_cast<uint8_t>(128 + v * 127); };
++        data[6] = toByte(lx);
++        data[7] = toByte(ly);
++        data[4] = toByte(rx);
++        data[5] = toByte(ry);
++    }
++    // keyboard (always, so it also works next to a gamepad)
++    static const bool pesKeys = std::getenv("PS2X_KEYMAP") && std::strcmp(std::getenv("PS2X_KEYMAP"), "pes") == 0;
++    if (pesKeys)
++    {
++        // arrows = D-pad, Z/X/A/S = Cross/Circle/Square/Triangle, Q/W = L1/R1, 1/3 = L2/R2, Enter = Start,
++        // Right Shift = Select
++        if (IsKeyDown(KEY_UP)) clearBit(PAD_UP);
++        if (IsKeyDown(KEY_DOWN)) clearBit(PAD_DOWN);
++        if (IsKeyDown(KEY_LEFT)) clearBit(PAD_LEFT);
++        if (IsKeyDown(KEY_RIGHT)) clearBit(PAD_RIGHT);
++        if (IsKeyDown(KEY_Z)) clearBit(PAD_CROSS);
++        if (IsKeyDown(KEY_X)) clearBit(PAD_CIRCLE);
++        if (IsKeyDown(KEY_A)) clearBit(PAD_SQUARE);
++        if (IsKeyDown(KEY_S)) clearBit(PAD_TRIANGLE);
++        if (IsKeyDown(KEY_Q)) clearBit(PAD_L1);
++        if (IsKeyDown(KEY_W)) clearBit(PAD_R1);
++        if (IsKeyDown(KEY_ONE)) clearBit(PAD_L2);
++        if (IsKeyDown(KEY_THREE)) clearBit(PAD_R2);
++        if (IsKeyDown(KEY_ENTER)) clearBit(PAD_START);
++        if (IsKeyDown(KEY_RIGHT_SHIFT)) clearBit(PAD_SELECT);
+     }
+-    else
++    else if (!useGamepad)
+     {
+         if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
+             clearBit(PAD_UP);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..95b5347 100644
+index 45cb9d2..94a1012 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -10,6 +10,7 @@
@@ -2802,6 +2982,20 @@ index 45cb9d2..95b5347 100644
      // A blank image to use as a framebuffer
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
+@@ -2430,8 +2751,11 @@ void PS2Runtime::run()
+         const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
+         const float screenWidth = static_cast<float>(GetScreenWidth());
+         const float screenHeight = static_cast<float>(GetScreenHeight());
+-        const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
+-        const float dstWidth = srcWidth * scale;
++        // pes6-recomp patch: PS2X_ASPECT_43=1 shows the frame at 4:3 (the PS2's TV aspect) instead of square pixels
++        static const bool aspect43 = std::getenv("PS2X_ASPECT_43") != nullptr;
++        const float shownWidth = aspect43 ? srcHeight * 4.0f / 3.0f : srcWidth;
++        const float scale = std::min(screenWidth / shownWidth, screenHeight / srcHeight);
++        const float dstWidth = shownWidth * scale;
+         const float dstHeight = srcHeight * scale;
+         const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
+         const Rectangle dstRect{
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 index f872edd..fe58728 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp

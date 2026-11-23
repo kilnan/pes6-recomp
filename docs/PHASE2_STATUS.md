@@ -1023,6 +1023,36 @@ created fresh in `mc0/`.
   10, then compare `snap_*` hashes.
 - The black-players in-match comparison was not run.
 
+### Session 30: playable window (`recomp/play.sh`)
+
+- **`recomp/play.sh` (new):** builds incrementally, then starts the harness in **window mode** (`PES6_WINDOWED=1`).
+  That is the runtime's raylib window, which presents the GS display buffer centred and scaled at **4:3**
+  (`PS2X_ASPECT_43=1`, new). It runs until the window is closed. Settings:
+  - `PS2X_VBLANK_HZ=50` (PAL), `PS2X_REALTIME=1`, memory card `mc0/`;
+  - `PS2X_GS_THREAD=1 PS2X_GS_BANDS=3`, `PS2X_KEYMAP=pes`;
+  - no entrance skip (press Start in the entrance to skip it);
+  - movies still skipped.
+
+  The log goes to `work/runs/play.log`.
+- **Input [F]** (`ps2_pad.cpp`, the backend the game's libpad uses):
+  - **Gamepad:** the first gamepad raylib/GLFW sees (not only #0), in the standard layout: south = Cross,
+    east = Circle, west = Square, north = Triangle, shoulders = L1/R1, triggers = L2/R2, menu = Start, view = Select.
+    The left stick is the PS2 left stick.
+  - The gamepad found (or "no gamepad") is reported once in the log: `[pad] using gamepad N: "<name>"`.
+  - Extra SDL_GameControllerDB mappings are loaded from `recomp/gamepad_mappings.txt` if that file exists
+    (`PS2X_GAMEPAD_MAPPINGS`).
+  - **Keyboard** (always active): arrows = D-pad, Z/X/A/S = Cross/Circle/Square/Triangle, Q/W = L1/R1,
+    1/3 = L2/R2, Enter = Start, Right Shift = Select.
+- **Audio [F]:** raylib opens the audio device (Core Audio, miniaudio). The runtime has no SPU2 output, so the game
+  is silent.
+- **Test [F]:** 140 s with a scripted CROSS/START (PAL dialog, title, menu). In that time the window run went from
+  boot through the menus. Left idle on the title, it started the attract-mode demo match (Austria vs Italy,
+  kick-off with players, `work/snapW/`), at a much higher frame rate than the headless runs.
+- **Nimbus [F/?]:** the SteelSeries Nimbus (vendor 0x0111, product 0x1420) is paired but was *not connected*
+  during the test, so the log said "no gamepad". Whether GLFW sees it once connected (it's an MFi controller) is
+  untested. The `[pad]` line in `work/runs/play.log` will tell. If it's seen without a mapping, add the
+  SDL_GameControllerDB line for it to `recomp/gamepad_mappings.txt`.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
