@@ -1581,7 +1581,7 @@ index 45cb9d2..c8692ef 100644
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-index f872edd..8fc1a9a 100644
+index f872edd..ec2c120 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 @@ -1,3 +1,6 @@
@@ -1614,20 +1614,30 @@ index f872edd..8fc1a9a 100644
              std::vector<uint8_t> imagePacket(16u + static_cast<size_t>(chunkQw) * 16u, 0u);
              const uint64_t imageTag =
                  static_cast<uint64_t>(chunkQw & 0x7FFFu) |
-@@ -402,6 +410,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -402,6 +410,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
          }
          else if (opcode == VIF_MSCAL || opcode == VIF_MSCALF)
          {
 +            if (std::getenv("PS2X_VIF_TRACE_MPG") != nullptr)
 +            {
-+                static std::set<uint32_t> seenCall;
-+                if (seenCall.insert(imm).second)
-+                    std::fprintf(stderr, "[vif1] MSCAL 0x%x (first time)\n", static_cast<uint32_t>(imm) * 8u);
++                static std::set<uint64_t> seenCall;
++                const uint64_t generation = getVU1CodeGeneration();
++                if (seenCall.insert((generation << 16) | imm).second && seenCall.size() < 300u)
++                {
++                    uint32_t w0 = 0, w1 = 0;
++                    if (m_vu1Code)
++                    {
++                        std::memcpy(&w0, m_vu1Code + ((imm * 8u) & 0x3FFFu), 4u);
++                        std::memcpy(&w1, m_vu1Code + ((imm * 8u + 4u) & 0x3FFFu), 4u);
++                    }
++                    std::fprintf(stderr, "[vif1] MSCAL 0x%x codegen=%llu code=%08x %08x top=0x%x\n", static_cast<uint32_t>(imm) * 8u,
++                                 static_cast<unsigned long long>(generation), w0, w1, vif1_regs.tops & 0x3FFu);
++                }
 +            }
              uint32_t startPC = (uint32_t)imm * 8u;
  
              const uint32_t runTop = vif1_regs.tops & 0x3FFu;
-@@ -469,6 +483,19 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -469,6 +493,19 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              uint32_t destAddr = (uint32_t)imm * 8u;
              const uint32_t instructionCount = (num == 0u) ? 256u : static_cast<uint32_t>(num);
              const uint32_t mpgBytes = instructionCount * 8u;
@@ -1647,7 +1657,7 @@ index f872edd..8fc1a9a 100644
              if (m_vu1Code && destAddr < PS2_VU1_CODE_SIZE && mpgBytes > 0)
              {
                  uint32_t copyBytes = mpgBytes;
-@@ -495,8 +522,43 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -495,8 +532,43 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              if (qwCount > availableQw)
                  qwCount = availableQw;
  
@@ -1691,7 +1701,7 @@ index f872edd..8fc1a9a 100644
                  const bool directHl = (opcode == VIF_DIRECTHL);
                  submitGifPacket(GifPathId::Path2, data + pos, qwCount * 16, true, directHl);
  
-@@ -572,6 +634,20 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -572,6 +644,27 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
  
              const bool zeroExtend = (imm & 0x4000u) != 0u;
  
@@ -1699,6 +1709,13 @@ index f872edd..8fc1a9a 100644
 +            {
 +                static uint64_t total = 0, truncated = 0;
 +                ++total;
++                static std::set<uint64_t> seenUnpack;
++                const uint64_t ukey = (static_cast<uint64_t>(cmd) << 16) | (vif1_regs.tops & 0x3FFu);
++                if (seenUnpack.insert(ukey).second && seenUnpack.size() < 400u)
++                    std::fprintf(stderr, "[vif1] UNPACK cmd=0x%08x vn=%u vl=%u num=%u dest=0x%x%s%s cycle=%u/%u tops=0x%x bytes=%u\n", cmd,
++                                 (cmd >> 26) & 3u, (cmd >> 24) & 3u, num, vuAddr * 16u, (imm & 0x8000u) ? " +TOPS" : "",
++                                 (imm & 0x4000u) ? " unsigned" : "", vif1_regs.cycle & 0xFFu, (vif1_regs.cycle >> 8) & 0xFFu,
++                                 vif1_regs.tops & 0x3FFu, totalBytes);
 +                if (pos + totalBytes > sizeBytes)
 +                {
 +                    ++truncated;

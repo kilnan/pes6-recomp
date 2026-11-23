@@ -129,6 +129,18 @@ is wrong for the 3D path. Narrowed down [F]: the packet VU1 kicks at VU address 
 sites (pc 0x2E40, 0x2AB8, 0x2208, 0x1ED8) — which VI register gives the kick address, and which SQ/ISW should have
 written the GIFtag there. A reference trace (PCSX2) would make this far quicker.
 
+Further facts from the full-speed runs (scene 9 is now reached in ~150 s with `recomp/harness/pad/mc_to_match.txt`):
+- The VU1 program is the same 15,816-byte set and is **re-uploaded every frame** (code generation +8 per frame);
+  in-match entry points are MSCAL 0x80, 0xA00, 0x680 (code words `40000029 000002ff` etc. = branch + NOP).
+- In-match VIF1 streams (`PS2X_VIF_TRACE_UNPACK=1` lists each distinct UNPACK once): per object, V4-16/V2-16 headers
+  at TOPS+0x00/0x20, vertex streams with STCYCL CL=4 WL=1 (positions V3-32 at +0x40, normals V3-16 at +0x50,
+  UVs V2-16 at +0x70, masked S-16 at +0x40), then V4-32 templates written *absolutely* to 0x1E00 (1 qword) and
+  0x3E00 (9 qwords) and to 0x1FD0/0x3FD0 (3 qwords). TOPS alternates 0x000/0x200 (double buffering works).
+- So the GIFtag template IS uploaded to 0x1E00, yet the qword is zero when the VU kicks from there: either the VU1
+  program (or a later write) clears it before the kick, or the kick happens before that frame's template upload.
+  CL/WL addressing and the write mask in the UNPACK code look right on reading. Next: a per-instruction VU1 trace
+  between MSCAL and the failing XGKICK (pc 0x2E40), with the VI register that holds the kick address.
+
 **Memory card backed by `mc0/`: WORKS, saves persist [F].** Save path: Save on the "Option File has not been
 loaded" dialog → "Enter user name" → on-screen keyboard (`ime.ovl`, now linked) → "Saving option file…" →
 "Finished saving option file." (`work/frames_mc3/`). The card holds `mc0/BESLES-54203PES6OPT/` (option file
