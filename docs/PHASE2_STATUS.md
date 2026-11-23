@@ -1011,6 +1011,18 @@ created fresh in `mc0/`.
   2. Deferred FINISH: raise CSR.FINISH/IRQ from the worker when the queue reaches the FINISH marker.
   3. Spikes.
 
+### Session 29: feedback primitives drawn by one worker (not yet verified)
+
+- **Implemented (patch), not verified [F].** With `PS2X_GS_RTT=1`, a textured primitive whose TEX0 pages (or CBP)
+  lie inside its own frame or Z buffer (feedback: fades, blur, downsampling) is drawn by worker 0 alone, over all
+  rows, between two barriers. The other bands drop their texture caches. Other render-to-texture overlaps keep
+  the barrier + cache flush from session 28.
+- **Verification interrupted:** the deterministic menu comparison (single-thread vs 3 bands, both with
+  `PS2X_GS_RTT=1`) was stopped before the single-thread reference finished, so the 278/278 check is still open.
+  RTT therefore stays opt-in. Rerun: `PS2X_GS_RTT=1 PS2X_REALTIME=` with `to5700` pad timing, `PS2X_GS_SNAP` every
+  10, then compare `snap_*` hashes.
+- The black-players in-match comparison was not run.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
