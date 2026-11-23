@@ -231,6 +231,27 @@ What the traces show [F]:
   failures (kick from ITOP+0x200 when ITOP=0x3E0) are not what keeps the screen black.
 - `PS2X_VU1_KICKDUMP=1` (new) dumps VU1 memory at kicks of the 0xA00 program.
 
+### Session 7: the "missing half" was a capture race; captions render fully
+
+- **Not a rasteriser bug [F].** `PS2X_GS_TRACE_TRI=1` (new) logs large triangles with vertices, colours, STQ/UV,
+  TEST/ZBUF and per-pixel outcomes: both triangles of every in-match quad are rasterised (one with positive, one
+  with negative area), every inside pixel passes alpha/destination-alpha/Z tests and is written, and both have the
+  same attributes. The diagonal cut came from `PS2X_HEADLESS_DRAWBUF`/the presentation capture reading VRAM from the
+  host thread while the game thread was still drawing.
+- **Race-free snapshots [F].** `PS2X_GS_SNAP=<dir>,<display fbp hex>,<source fbp hex>,<source fbw>,<every>` (new)
+  saves, from inside the GS, the finished frame (FBP 0, when the copy to the display buffer starts) and the display
+  buffer (FBP 0x80, PSMCT16S, when the copy ends). In-match frames, complete: `work/snap1/snap_02161.png`
+  ("Exhibition / Austria – Austria"), `work/snap1/snap_01961.png` ("Rotterdam Stadion" stadium caption and
+  "Comments: Christian Jeanpierre" commentator caption). The display copy is correct: `work/snap2/disp_02161.png`
+  equals `work/snap2/snap_02161.png`.
+- **Remaining wall:** the 3D scene (pitch, stands, players) is not in the finished frames; only the 2D captions are.
+  ~167k textured strips go to FBP 0 per 200k primitives, so 3D is being submitted, but it does not survive to the
+  end of the frame (overdrawn, Z-rejected against a 16-bit Z buffer, or degenerate from the VU1 output). Next: trace
+  the 3D strips specifically (the small ones; the trace above only logs triangles with area > 20k px²), and check
+  the Z buffer clear and depth range used by the 3D pass.
+- Presentation capture (`PS2X_HEADLESS_FRAME_DIR`) should be taken on the game thread (at the GS display switch) to
+  avoid the race; not done yet.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG

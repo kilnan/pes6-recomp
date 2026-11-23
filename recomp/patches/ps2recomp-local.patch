@@ -1074,7 +1074,7 @@ index 5110ee2..0de421d 100644
          }
  
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f0ad507..363ac80 100644
+index f0ad507..ac111b8 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -12,6 +12,11 @@
@@ -1089,7 +1089,7 @@ index f0ad507..363ac80 100644
  #include <iostream>
  #include <stdexcept>
  
-@@ -712,6 +717,78 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
+@@ -712,6 +717,130 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
  {
      const GSDrawState &state = batch.state;
      const auto &ctx = state.context;
@@ -1121,6 +1121,58 @@ index f0ad507..363ac80 100644
 +                             std::get<2>(key), std::get<3>(key), std::get<4>(key), static_cast<unsigned long long>(count));
 +            stats.counts.clear();
 +        }
++    }
++    // pes6-recomp patch: PS2X_GS_SNAP=<dir>,<fbp hex of display copy target>,<src fbp hex>,<src fbw>,<every>: when
++    // a sprite starts writing to the display target after other targets were drawn, save the source buffer (the
++    // finished frame) as raw RGBA 512x448 every <every>-th time. Taken inside the GS, so never half-drawn.
++    if (const char *snapSpec = std::getenv("PS2X_GS_SNAP"))
++    {
++        static char snapDir[512] = {0};
++        static unsigned dstFbp = 0x80, srcFbp = 0, srcFbw = 8, every = 50;
++        static bool parsed = false;
++        if (!parsed)
++        {
++            parsed = true;
++            const char *comma = std::strchr(snapSpec, ',');
++            const size_t len = comma ? static_cast<size_t>(comma - snapSpec) : std::strlen(snapSpec);
++            std::memcpy(snapDir, snapSpec, std::min<size_t>(len, sizeof(snapDir) - 1));
++            if (comma)
++                std::sscanf(comma + 1, "%x,%x,%u,%u", &dstFbp, &srcFbp, &srcFbw, &every);
++        }
++        static bool lastWasDst = false;
++        static unsigned occurrences = 0;
++        const bool isDst = ctx.frame.fbp == dstFbp;
++        if (isDst && !lastWasDst && state.prim.type == 6u && (occurrences++ % std::max(every, 1u)) == 0u)
++        {
++            std::vector<uint32_t> px(512u * 448u);
++            for (uint32_t y = 0; y < 448u; ++y)
++                for (uint32_t x = 0; x < 512u; ++x)
++                    px[y * 512u + x] = ReadVramUnlocked(GS_PSM_CT32, srcFbp * 32u, srcFbw, x, y) | 0xFF000000u;
++            char name[640];
++            std::snprintf(name, sizeof(name), "%s/snap_%05u.rgba", snapDir, occurrences);
++            if (FILE *f = std::fopen(name, "wb"))
++            {
++                std::fwrite(px.data(), 4, px.size(), f);
++                std::fclose(f);
++            }
++        }
++        static unsigned endOccurrences = 0;
++        if (!isDst && lastWasDst && (endOccurrences++ % std::max(every, 1u)) == 0u)
++        {
++            // end of the copy pass: save the display target (16-bit) as well
++            std::vector<uint32_t> px(512u * 448u);
++            for (uint32_t y = 0; y < 448u; ++y)
++                for (uint32_t x = 0; x < 512u; ++x)
++                    px[y * 512u + x] = Rgba5551ToRgba8888(ReadVramUnlocked(GS_PSM_CT16S, dstFbp * 32u, 8u, x, y)) | 0xFF000000u;
++            char name[640];
++            std::snprintf(name, sizeof(name), "%s/disp_%05u.rgba", snapDir, endOccurrences);
++            if (FILE *f = std::fopen(name, "wb"))
++            {
++                std::fwrite(px.data(), 4, px.size(), f);
++                std::fclose(f);
++            }
++        }
++        lastWasDst = isDst;
 +    }
 +    static const char *texDumpDir = std::getenv("PS2X_GS_TEXDUMP");
 +    if (texDumpDir != nullptr && state.prim.tme)
@@ -1168,7 +1220,56 @@ index f0ad507..363ac80 100644
      PS2_IF_AGRESSIVE_LOGS({
          const uint32_t primitiveIndex = s_debugPrimitiveCount.fetch_add(1u, std::memory_order_relaxed);
          if (primitiveIndex < 64u)
-@@ -1127,6 +1204,11 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
+@@ -846,8 +975,17 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
+     }
+ }
+ 
++namespace
++{
++    // pes6-recomp patch: per-pixel outcome counters for PS2X_GS_TRACE_TRI
++    bool g_triCount = false;
++    uint64_t g_triEdge = 0, g_triAfail = 0, g_triDfail = 0, g_triZfail = 0, g_triWritten = 0;
++}
++
+ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint8_t fog)
+ {
++    if (g_triCount)
++        ++g_triEdge;
+     const auto &ctx = state.context;
+     if (x < ctx.scissor.x0 || x > ctx.scissor.x1 || y < ctx.scissor.y0 || y > ctx.scissor.y1)
+         return;
+@@ -874,6 +1012,8 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+     const PixelWriteMask writeMask = classifyAlphaTest(ctx.test, a, static_cast<uint8_t>(fpsm));
+     if (!writeMask.writesAnything())
+     {
++        if (g_triCount)
++            ++g_triAfail;
+         return;
+     }
+ 
+@@ -906,6 +1046,8 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+ 
+     if (!passesDestinationAlphaTest(ctx.test, static_cast<uint8_t>(fpsm), rawFramebufferPixel))
+     {
++        if (g_triCount)
++            ++g_triDfail;
+         return;
+     }
+ 
+@@ -931,8 +1073,12 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+ 
+     if (!zpass)
+     {
++        if (g_triCount)
++            ++g_triZfail;
+         return;
+     }
++    if (g_triCount)
++        ++g_triWritten;
+ 
+     if (writeMask.writesFramebuffer())
+     {
+@@ -1127,6 +1273,11 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
      const float fx = sampleU - static_cast<float>(u0);
      const float fy = sampleV - static_cast<float>(v0);
  
@@ -1180,7 +1281,51 @@ index f0ad507..363ac80 100644
      const uint32_t c00 = samplePoint(u0, v0);
      const uint32_t c10 = samplePoint(u1, v0);
      const uint32_t c01 = samplePoint(u0, v1);
-@@ -1463,7 +1545,21 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
+@@ -1311,6 +1462,28 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+     const float invAbsDenom = 1.0f / std::fabs(denom);
+     constexpr float kEdgeEpsilon = 1.0e-4f;
+ 
++    // pes6-recomp patch: PS2X_GS_TRACE_TRI=1 logs large triangles (vertices, Z, TEST, ZBUF) - diagnostics.
++    static const bool traceTri = std::getenv("PS2X_GS_TRACE_TRI") != nullptr;
++    if (traceTri && std::fabs(denom) > 40000.0f)
++    {
++        static int shown = 0;
++        if (shown++ < 3000)
++            std::fprintf(stderr, "[gs:tri] prim=%u fbp=0x%x denom=%.0f v0=(%.1f,%.1f,z=%.0f) v1=(%.1f,%.1f,z=%.0f) v2=(%.1f,%.1f,z=%.0f) test=0x%llx zbuf zbp=0x%x psm=0x%x zmsk=%u scissor=(%d,%d)-(%d,%d) bbox=(%d,%d)-(%d,%d) tme=%u abe=%u\n",
++                         state.prim.type, ctx.frame.fbp, denom, fx0, fy0, v0.z, fx1, fy1, v1.z, fx2, fy2, v2.z,
++                         static_cast<unsigned long long>(ctx.test), ctx.zbuf.zbp, static_cast<unsigned>(ctx.zbuf.psm),
++                         static_cast<unsigned>(ctx.zbuf.zmask), ctx.scissor.x0, ctx.scissor.y0, ctx.scissor.x1, ctx.scissor.y1,
++                         minX, minY, maxX, maxY, state.prim.tme, state.prim.abe);
++        if (shown <= 3000)
++        {
++            std::fprintf(stderr, "[gs:tri]   rgba v0=%u,%u,%u,%u v1=%u,%u,%u,%u v2=%u,%u,%u,%u iip=%u fst=%u stq v0=(%g,%g,%g) v1=(%g,%g,%g) v2=(%g,%g,%g) uv v0=(%u,%u) v1=(%u,%u) v2=(%u,%u) tex tbp=0x%x psm=0x%x tfx=%u tcc=%u\n",
++                         v0.r, v0.g, v0.b, v0.a, v1.r, v1.g, v1.b, v1.a, v2.r, v2.g, v2.b, v2.a, state.prim.iip, state.prim.fst,
++                         v0.s, v0.t, v0.q, v1.s, v1.t, v1.q, v2.s, v2.t, v2.q, v0.u, v0.v, v1.u, v1.v, v2.u, v2.v,
++                         ctx.tex0.tbp0, static_cast<unsigned>(ctx.tex0.psm), static_cast<unsigned>(ctx.tex0.tfx), static_cast<unsigned>(ctx.tex0.tcc));
++            g_triCount = true;
++            g_triEdge = g_triAfail = g_triDfail = g_triZfail = g_triWritten = 0;
++        }
++    }
++
+     for (int y = minY; y <= maxY; ++y)
+     {
+         float py = static_cast<float>(y) + 0.5f;
+@@ -1391,6 +1564,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+             WritePixel(state, x, y, static_cast<u32>(z + 0.5), r, g, b, a, fog);
+         }
+     }
++    if (g_triCount)
++    {
++        std::fprintf(stderr, "[gs:tri]   pixels: inside=%llu alpha-fail=%llu dest-alpha-fail=%llu z-fail=%llu written=%llu\n",
++                     static_cast<unsigned long long>(g_triEdge), static_cast<unsigned long long>(g_triAfail),
++                     static_cast<unsigned long long>(g_triDfail), static_cast<unsigned long long>(g_triZfail),
++                     static_cast<unsigned long long>(g_triWritten));
++        g_triCount = false;
++    }
+ }
+ 
+ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
+@@ -1463,7 +1644,21 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
  void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
  {
      std::lock_guard<std::mutex> lock(m_mutex);
@@ -1202,7 +1347,7 @@ index f0ad507..363ac80 100644
      m_transferState.x = command.trxpos.dsax;
      m_transferState.y = command.trxpos.dsay;
      m_transferState.totalPixels = static_cast<uint32_t>(command.trxreg.rrw) * static_cast<uint32_t>(command.trxreg.rrh);
-@@ -1485,6 +1581,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1485,6 +1680,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
      if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
          return;
  
