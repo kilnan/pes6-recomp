@@ -760,6 +760,28 @@ index f247ff9..b67919f 100644
      bool m_insideInterrupt = false;
      uint32_t m_pendingEeTimerInterrupts = 0;
      uint64_t m_eeCycle = 0;
+diff --git a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
+index 2421f9e..8cd1e5c 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
++++ b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
+@@ -11,6 +11,8 @@ class GSCpuBackend final : public GSRasterBackend
+ {
+ public:
+     GSCpuBackend();
++    // pes6-recomp patch: draw only rows y with y % count == index (row-interleaved banding across worker threads).
++    void SetBand(int index, int count) { m_bandIndex = index; m_bandCount = count < 1 ? 1 : count; }
+ 
+     void Initialize(uint8_t *vram, uint32_t vramSize) override;
+     void Reset() override;
+@@ -65,6 +67,8 @@ private:
+     using ReadVramFunc = uint32_t (*)(uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t);
+ 
+     static constexpr size_t kPsmHandlerCount = 1u << 6u;
++    int m_bandIndex = 0, m_bandCount = 1;
++    int BandFirstRow(int y0) const { return y0 + (((m_bandIndex - y0) % m_bandCount) + m_bandCount) % m_bandCount; }
+     mutable std::mutex m_mutex;
+     uint8_t *m_vram = nullptr;
+     uint32_t m_vramSize = 0;
 diff --git a/ps2xRuntime/include/runtime/gs/gs_texture_page_cache.h b/ps2xRuntime/include/runtime/gs/gs_texture_page_cache.h
 index 1cb1540..144c0b6 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_texture_page_cache.h
@@ -807,17 +829,22 @@ index 1cb1540..144c0b6 100644
  }
 diff --git a/ps2xRuntime/include/runtime/gs/gs_threaded_backend.h b/ps2xRuntime/include/runtime/gs/gs_threaded_backend.h
 new file mode 100644
-index 0000000..2ce9a69
+index 0000000..0e0ea2f
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/gs/gs_threaded_backend.h
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,89 @@
 +#pragma once
 +
-+// pes6-recomp patch: runs a GS raster backend on its own thread. Commands that only change GS memory or state
++// pes6-recomp patch: runs the CPU raster backend on worker threads. Commands that only change GS memory or state
 +// (primitives, CLUT loads, transfers, uploads, VRAM writes, texture flushes) are queued in order and the caller
-+// continues; anything that reads results (Present, ReadVram, SnapshotVram, local-to-host reads, transfer state,
-+// ClearFramebuffer, Sync, Reset/Initialize) first waits until the queue is empty and then runs on the caller's
-+// thread. Results are therefore identical to running the backend directly. Enabled with PS2X_GS_THREAD=1.
++// continues; anything that reads results (Present, ReadVram, SnapshotVram, local-to-host reads, ClearFramebuffer,
++// Sync other than FINISH, Reset/Initialize) first waits until the queue is empty.
++//
++// With more than one band (PS2X_GS_BANDS=n), n workers each own a CPU backend that draws only the rows
++// y % n == k, all sharing the same VRAM. Every worker walks the same command list, so per-pixel order is kept.
++// Before a VRAM write (transfer, upload, WriteVram) and before the first primitive after a render-target (FBP)
++// change or a CLUT load, all workers meet at a barrier; VRAM writes are done by worker 0 alone, followed by another
++// barrier. That keeps render-to-texture and uploads ordered across bands. Enabled with PS2X_GS_THREAD=1.
 +
 +#include "runtime/gs/gs_backend.h"
 +
@@ -831,7 +858,7 @@ index 0000000..2ce9a69
 +class GSThreadedBackend final : public GSRasterBackend
 +{
 +public:
-+    explicit GSThreadedBackend(std::unique_ptr<GSRasterBackend> inner);
++    explicit GSThreadedBackend(int bands);
 +    ~GSThreadedBackend() override;
 +
 +    void Initialize(uint8_t *vram, uint32_t vramSize) override;
@@ -860,6 +887,8 @@ index 0000000..2ce9a69
 +    struct Command
 +    {
 +        Kind kind;
++        bool barrierBefore = false; // all workers meet before this command
++        bool barrierAfter = false;  // ... and after it (VRAM writes done by worker 0)
 +        GSPrimitiveBatch batch;
 +        GSTex0Reg tex0;
 +        GSTexClutReg texclut;
@@ -870,17 +899,28 @@ index 0000000..2ce9a69
 +
 +    void push(Command &&command, const uint8_t *upload = nullptr, uint32_t uploadSize = 0);
 +    void drain() const;
-+    void worker();
-+    void execute(const Command &command, const std::vector<uint8_t> &uploads);
++    void worker(int index);
++    void barrier();
 +
-+    std::unique_ptr<GSRasterBackend> m_inner;
++    int m_bands = 1;
++    std::vector<std::unique_ptr<GSRasterBackend>> m_inners;
 +    mutable std::mutex m_mutex;
 +    mutable std::condition_variable m_wake, m_idle;
 +    std::vector<Command> m_pending, m_running;
 +    std::vector<uint8_t> m_pendingUploads, m_runningUploads;
++    uint64_t m_generation = 0; // bumped when a new running list is handed to the workers
++    int m_finished = 0;        // workers done with the current running list
 +    mutable bool m_busy = false;
 +    bool m_stop = false;
-+    std::thread m_thread;
++    // producer-side state for barrier placement
++    uint32_t m_lastFbp = 0xFFFFFFFFu;
++    bool m_lastWasWrite = false;
++    // barrier
++    std::mutex m_barrierMutex;
++    std::condition_variable m_barrierCv;
++    int m_barrierCount = 0;
++    uint64_t m_barrierGeneration = 0;
++    std::vector<std::thread> m_threads;
 +};
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
 index ea86a9c..661b42d 100644
@@ -1368,7 +1408,7 @@ index 5110ee2..0de421d 100644
          }
  
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f0ad507..c6cdff8 100644
+index f0ad507..481f77a 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -12,6 +12,11 @@
@@ -1391,7 +1431,7 @@ index f0ad507..c6cdff8 100644
 +    // RGBA (decoded through the current CLUT) plus a line per textured sprite to <dir>/prims.txt (first 4000).
 +    // pes6-recomp patch: PS2X_GS_FBSTATS=1 counts primitives per (FBP, FBW, PSM, prim type, textured) and prints the
 +    // table when the program exits.
-+    if (std::getenv("PS2X_GS_FBSTATS") != nullptr)
++    if (m_bandIndex == 0 && std::getenv("PS2X_GS_FBSTATS") != nullptr)
 +    {
 +        struct FbStats
 +        {
@@ -1419,7 +1459,7 @@ index f0ad507..c6cdff8 100644
 +    // pes6-recomp patch: PS2X_GS_SNAP=<dir>,<fbp hex of display copy target>,<src fbp hex>,<src fbw>,<every>: when
 +    // a sprite starts writing to the display target after other targets were drawn, save the source buffer (the
 +    // finished frame) as raw RGBA 512x448 every <every>-th time. Taken inside the GS, so never half-drawn.
-+    if (const char *snapSpec = std::getenv("PS2X_GS_SNAP"))
++    if (const char *snapSpec = m_bandIndex == 0 ? std::getenv("PS2X_GS_SNAP") : nullptr)
 +    {
 +        static char snapDir[512] = {0};
 +        static unsigned dstFbp = 0x80, srcFbp = 0, srcFbw = 8, every = 50;
@@ -1473,7 +1513,7 @@ index f0ad507..c6cdff8 100644
 +    // 0x80, the display copy), log each primitive to FBP 0 whose bounding box covers >= 1/8 of the screen, with
 +    // its index in the frame, registers that could black the frame, and the mean brightness of FBP 0 just before
 +    // it; plus per-frame totals. Diagnostics only.
-+    if (const char *passSpec = std::getenv("PS2X_GS_PASSLOG"))
++    if (const char *passSpec = m_bandIndex == 0 ? std::getenv("PS2X_GS_PASSLOG") : nullptr)
 +    {
 +        static const unsigned every = std::max(1u, static_cast<unsigned>(std::strtoul(passSpec, nullptr, 0)));
 +        static unsigned frame = 0, primIndex = 0, bigCount = 0;
@@ -1548,7 +1588,7 @@ index f0ad507..c6cdff8 100644
 +        }
 +    }
 +    static const char *texDumpDir = std::getenv("PS2X_GS_TEXDUMP");
-+    if (texDumpDir != nullptr && state.prim.tme)
++    if (texDumpDir != nullptr && state.prim.tme && m_bandIndex == 0)
 +    {
 +        static std::set<std::string> seen;
 +        static int primLines = 0;
@@ -1593,7 +1633,7 @@ index f0ad507..c6cdff8 100644
      PS2_IF_AGRESSIVE_LOGS({
          const uint32_t primitiveIndex = s_debugPrimitiveCount.fetch_add(1u, std::memory_order_relaxed);
          if (primitiveIndex < 64u)
-@@ -846,8 +1054,17 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
+@@ -846,11 +1054,22 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
      }
  }
  
@@ -1611,7 +1651,12 @@ index f0ad507..c6cdff8 100644
      const auto &ctx = state.context;
      if (x < ctx.scissor.x0 || x > ctx.scissor.x1 || y < ctx.scissor.y0 || y > ctx.scissor.y1)
          return;
-@@ -874,9 +1091,18 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
++    if (m_bandCount > 1 && ((y % m_bandCount) + m_bandCount) % m_bandCount != m_bandIndex)
++        return;
+ 
+     if (state.prim.fge)
+     {
+@@ -874,9 +1093,18 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
      const PixelWriteMask writeMask = classifyAlphaTest(ctx.test, a, static_cast<uint8_t>(fpsm));
      if (!writeMask.writesAnything())
      {
@@ -1630,7 +1675,7 @@ index f0ad507..c6cdff8 100644
      const uint32_t ztestMethod = static_cast<uint32_t>((ctx.test >> 17) & 3u);
      const bool alphaBlendEnabled = state.prim.abe;
      const bool preserveDestinationAlpha = writeMask.writeRgb && !writeMask.writeAlpha && fpsm == GS_PSM_CT32;
-@@ -906,6 +1132,8 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+@@ -906,6 +1134,8 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
  
      if (!passesDestinationAlphaTest(ctx.test, static_cast<uint8_t>(fpsm), rawFramebufferPixel))
      {
@@ -1639,7 +1684,7 @@ index f0ad507..c6cdff8 100644
          return;
      }
  
-@@ -931,8 +1159,12 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+@@ -931,8 +1161,12 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
  
      if (!zpass)
      {
@@ -1652,7 +1697,7 @@ index f0ad507..c6cdff8 100644
  
      if (writeMask.writesFramebuffer())
      {
-@@ -1127,6 +1359,11 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
+@@ -1127,6 +1361,11 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
      const float fx = sampleU - static_cast<float>(u0);
      const float fy = sampleV - static_cast<float>(v0);
  
@@ -1664,13 +1709,32 @@ index f0ad507..c6cdff8 100644
      const uint32_t c00 = samplePoint(u0, v0);
      const uint32_t c10 = samplePoint(u1, v0);
      const uint32_t c01 = samplePoint(u0, v1);
-@@ -1311,6 +1548,51 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+@@ -1234,7 +1473,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
+         if (spriteH < 1.0f)
+             spriteH = 1.0f;
+ 
+-        for (int y = drawY0; y <= drawY1; ++y)
++        for (int y = BandFirstRow(drawY0); y <= drawY1; y += m_bandCount)
+         {
+             float ty = (static_cast<float>(y - unclippedY0) + 0.5f) / spriteH;
+             float texVf = v0f + (v1f - v0f) * ty;
+@@ -1269,7 +1508,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
+     }
+     else
+     {
+-        for (int y = drawY0; y <= drawY1; ++y)
++        for (int y = BandFirstRow(drawY0); y <= drawY1; y += m_bandCount)
+             for (int x = drawX0; x <= drawX1; ++x)
+                 WritePixel(state, x, y, z1, r, g, b, a, v1.fog);
+     }
+@@ -1311,7 +1550,52 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
      const float invAbsDenom = 1.0f / std::fabs(denom);
      constexpr float kEdgeEpsilon = 1.0e-4f;
  
+-    for (int y = minY; y <= maxY; ++y)
 +    // pes6-recomp patch: PS2X_GS_SPIKES=<max>: log thin, long triangles ("spikes": longest edge > 120 px, area below
 +    // 4% of edge^2) drawn to FBP 0, with all three vertices (screen xy, z, rgba, stq) - for the player-model spikes.
-+    if (static const char *spikeSpec = std::getenv("PS2X_GS_SPIKES"); spikeSpec && ctx.frame.fbp == 0u)
++    if (static const char *spikeSpec = std::getenv("PS2X_GS_SPIKES"); spikeSpec && ctx.frame.fbp == 0u && m_bandIndex == 0)
 +    {
 +        static const int maxSpikes = std::atoi(spikeSpec);
 +        static int shown = 0;
@@ -1693,7 +1757,7 @@ index f0ad507..c6cdff8 100644
 +
 +    // pes6-recomp patch: PS2X_GS_TRACE_TRI=1 logs large triangles (vertices, Z, TEST, ZBUF) - diagnostics.
 +    static const bool traceTri = std::getenv("PS2X_GS_TRACE_TRI") != nullptr;
-+    if (traceTri && std::fabs(denom) > 40000.0f)
++    if (traceTri && m_bandIndex == 0 && std::fabs(denom) > 40000.0f)
 +    {
 +        static int shown = 0;
 +        if (shown++ < 3000)
@@ -1713,10 +1777,11 @@ index f0ad507..c6cdff8 100644
 +        }
 +    }
 +
-     for (int y = minY; y <= maxY; ++y)
++    for (int y = BandFirstRow(minY); y <= maxY; y += m_bandCount)
      {
          float py = static_cast<float>(y) + 0.5f;
-@@ -1391,6 +1673,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+         for (int x = minX; x <= maxX; ++x)
+@@ -1391,6 +1675,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
              WritePixel(state, x, y, static_cast<u32>(z + 0.5), r, g, b, a, fog);
          }
      }
@@ -1731,7 +1796,7 @@ index f0ad507..c6cdff8 100644
  }
  
  void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
-@@ -1463,7 +1753,35 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
+@@ -1463,7 +1755,35 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
  void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
  {
      std::lock_guard<std::mutex> lock(m_mutex);
@@ -1767,7 +1832,7 @@ index f0ad507..c6cdff8 100644
      m_transferState.x = command.trxpos.dsax;
      m_transferState.y = command.trxpos.dsay;
      m_transferState.totalPixels = static_cast<uint32_t>(command.trxreg.rrw) * static_cast<uint32_t>(command.trxreg.rrh);
-@@ -1485,6 +1803,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1485,6 +1805,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
      if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
          return;
  
@@ -1790,7 +1855,7 @@ index f0ad507..c6cdff8 100644
      const uint32_t dbw = std::max<uint32_t>(m_transfer.bitbltbuf.dbw, 1u);
      const uint8_t dpsm = m_transfer.bitbltbuf.dpsm;
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-index 9281d5f..8bed0e7 100644
+index 9281d5f..83fed21 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 @@ -1,5 +1,6 @@
@@ -1808,7 +1873,7 @@ index 9281d5f..8bed0e7 100644
  #include <iostream>
  #include <sstream>
  
-@@ -105,8 +107,16 @@ namespace
+@@ -105,8 +107,19 @@ namespace
  }
  
  
@@ -1816,7 +1881,10 @@ index 9281d5f..8bed0e7 100644
 +static std::unique_ptr<GSRasterBackend> makeDefaultBackend()
 +{
 +    if (std::getenv("PS2X_GS_THREAD") != nullptr)
-+        return std::make_unique<GSThreadedBackend>(std::make_unique<GSCpuBackend>());
++    {
++        const char *bands = std::getenv("PS2X_GS_BANDS");
++        return std::make_unique<GSThreadedBackend>(bands ? std::atoi(bands) : 1);
++    }
 +    return std::make_unique<GSCpuBackend>();
 +}
 +
@@ -1826,7 +1894,7 @@ index 9281d5f..8bed0e7 100644
  {
      reset();
  }
-@@ -117,7 +127,7 @@ void GS::init(uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs)
+@@ -117,7 +130,7 @@ void GS::init(uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs)
      m_localMemorySize = vramSize;
      m_privRegs = privRegs;
      if (!m_backend)
@@ -1835,7 +1903,7 @@ index 9281d5f..8bed0e7 100644
      m_backend->Initialize(vram, vramSize);
      reset();
  }
-@@ -1529,6 +1539,22 @@ void GS::vertexKick(bool drawing)
+@@ -1529,6 +1542,22 @@ void GS::vertexKick(bool drawing)
  {
      ++m_vtxCount;
      ++m_vtxIndex;
@@ -1860,22 +1928,31 @@ index 9281d5f..8bed0e7 100644
          const uint32_t debugIndex = s_debugGsVertexKickCount.fetch_add(1, std::memory_order_relaxed);
 diff --git a/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp b/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp
 new file mode 100644
-index 0000000..a39524f
+index 0000000..c195ca8
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,305 @@
 +// pes6-recomp patch: see gs_threaded_backend.h.
 +#include "runtime/gs/gs_threaded_backend.h"
++#include "runtime/gs/gs_cpu_backend.h"
 +
++#include <cstdlib>
 +#include <cstring>
 +#include <utility>
 +
-+GSThreadedBackend::GSThreadedBackend(std::unique_ptr<GSRasterBackend> inner)
-+    : m_inner(std::move(inner))
++GSThreadedBackend::GSThreadedBackend(int bands)
++    : m_bands(bands < 1 ? 1 : (bands > 8 ? 8 : bands))
 +{
++    for (int i = 0; i < m_bands; ++i)
++    {
++        auto cpu = std::make_unique<GSCpuBackend>();
++        cpu->SetBand(i, m_bands);
++        m_inners.push_back(std::move(cpu));
++    }
 +    m_pending.reserve(4096);
 +    m_running.reserve(4096);
-+    m_thread = std::thread([this] { worker(); });
++    for (int i = 0; i < m_bands; ++i)
++        m_threads.emplace_back([this, i] { worker(i); });
 +}
 +
 +GSThreadedBackend::~GSThreadedBackend()
@@ -1886,13 +1963,35 @@ index 0000000..a39524f
 +        m_stop = true;
 +    }
 +    m_wake.notify_all();
-+    if (m_thread.joinable())
-+        m_thread.join();
++    for (std::thread &t : m_threads)
++        if (t.joinable())
++            t.join();
 +}
 +
 +void GSThreadedBackend::push(Command &&command, const uint8_t *upload, uint32_t uploadSize)
 +{
-+    bool wasEmpty;
++    // barrier placement (only matters with more than one band)
++    const bool isWrite = command.kind == Kind::BeginTransfer || command.kind == Kind::Upload || command.kind == Kind::WriteVram;
++    if (m_bands > 1)
++    {
++        if (isWrite)
++        {
++            command.barrierBefore = !m_lastWasWrite;
++            command.barrierAfter = true;
++        }
++        else if (command.kind == Kind::Submit)
++        {
++            const uint32_t fbp = command.batch.state.context.frame.fbp;
++            command.barrierBefore = fbp != m_lastFbp;
++            m_lastFbp = fbp;
++        }
++        else if (command.kind == Kind::LoadClut)
++            command.barrierBefore = true;
++    }
++    m_lastWasWrite = isWrite;
++
++    bool wake = false;
++    bool tooMany = false;
 +    {
 +        std::lock_guard<std::mutex> lock(m_mutex);
 +        if (upload && uploadSize)
@@ -1901,11 +2000,25 @@ index 0000000..a39524f
 +            command.uploadSize = uploadSize;
 +            m_pendingUploads.insert(m_pendingUploads.end(), upload, upload + uploadSize);
 +        }
-+        wasEmpty = m_pending.empty();
 +        m_pending.push_back(std::move(command));
++        if (!m_busy)
++        {
++            // hand the list to the workers
++            m_running.swap(m_pending);
++            m_runningUploads.swap(m_pendingUploads);
++            m_pending.clear();
++            m_pendingUploads.clear();
++            m_busy = true;
++            m_finished = 0;
++            ++m_generation;
++            wake = true;
++        }
++        tooMany = m_pending.size() > (1u << 20);
 +    }
-+    if (wasEmpty)
-+        m_wake.notify_one();
++    if (wake)
++        m_wake.notify_all();
++    if (tooMany)
++        drain(); // keep the queue bounded if the game runs far ahead of the rasteriser
 +}
 +
 +void GSThreadedBackend::drain() const
@@ -1914,64 +2027,107 @@ index 0000000..a39524f
 +    m_idle.wait(lock, [this] { return m_pending.empty() && !m_busy; });
 +}
 +
-+void GSThreadedBackend::worker()
++void GSThreadedBackend::barrier()
 +{
++    if (m_bands <= 1)
++        return;
++    std::unique_lock<std::mutex> lock(m_barrierMutex);
++    const uint64_t generation = m_barrierGeneration;
++    if (++m_barrierCount == m_bands)
++    {
++        m_barrierCount = 0;
++        ++m_barrierGeneration;
++        m_barrierCv.notify_all();
++        return;
++    }
++    m_barrierCv.wait(lock, [&] { return m_barrierGeneration != generation; });
++}
++
++void GSThreadedBackend::worker(int index)
++{
++    GSRasterBackend &inner = *m_inners[static_cast<size_t>(index)];
++    uint64_t seen = 0;
 +    std::unique_lock<std::mutex> lock(m_mutex);
 +    for (;;)
 +    {
-+        m_wake.wait(lock, [this] { return m_stop || !m_pending.empty(); });
-+        if (m_pending.empty() && m_stop)
++        m_wake.wait(lock, [&] { return m_stop || m_generation != seen; });
++        if (m_generation == seen && m_stop)
 +            return;
-+        m_running.swap(m_pending);
-+        m_runningUploads.swap(m_pendingUploads);
-+        m_busy = true;
++        seen = m_generation;
++        const std::vector<Command> &list = m_running;
++        const std::vector<uint8_t> &uploads = m_runningUploads;
 +        lock.unlock();
-+        for (const Command &command : m_running)
-+            execute(command, m_runningUploads);
-+        m_running.clear();
-+        m_runningUploads.clear();
++        for (const Command &c : list)
++        {
++            if (c.barrierBefore)
++                barrier();
++            switch (c.kind)
++            {
++            case Kind::Submit:
++                inner.Submit(c.batch);
++                break;
++            case Kind::LoadClut:
++                inner.LoadClut(c.tex0, c.texclut);
++                break;
++            case Kind::TextureFlush:
++                inner.TextureFlush();
++                break;
++            case Kind::BeginTransfer:
++                if (index == 0)
++                    inner.BeginTransfer(c.transfer);
++                else
++                    inner.TextureFlush(); // other bands: drop cached texture pages the transfer may overwrite
++                break;
++            case Kind::Upload:
++                if (index == 0)
++                    inner.UploadImage(uploads.data() + c.uploadOffset, c.uploadSize);
++                break;
++            case Kind::WriteVram:
++                if (index == 0)
++                    inner.WriteVram(c.psm, c.base, c.bw, c.x, c.y, c.value);
++                break;
++            }
++            if (c.barrierAfter)
++                barrier();
++        }
 +        lock.lock();
-+        m_busy = false;
-+        if (m_pending.empty())
-+            m_idle.notify_all();
-+    }
-+}
-+
-+void GSThreadedBackend::execute(const Command &c, const std::vector<uint8_t> &uploads)
-+{
-+    switch (c.kind)
-+    {
-+    case Kind::Submit:
-+        m_inner->Submit(c.batch);
-+        break;
-+    case Kind::LoadClut:
-+        m_inner->LoadClut(c.tex0, c.texclut);
-+        break;
-+    case Kind::BeginTransfer:
-+        m_inner->BeginTransfer(c.transfer);
-+        break;
-+    case Kind::Upload:
-+        m_inner->UploadImage(uploads.data() + c.uploadOffset, c.uploadSize);
-+        break;
-+    case Kind::TextureFlush:
-+        m_inner->TextureFlush();
-+        break;
-+    case Kind::WriteVram:
-+        m_inner->WriteVram(c.psm, c.base, c.bw, c.x, c.y, c.value);
-+        break;
++        if (++m_finished == m_bands)
++        {
++            m_running.clear();
++            m_runningUploads.clear();
++            if (!m_pending.empty())
++            {
++                m_running.swap(m_pending);
++                m_runningUploads.swap(m_pendingUploads);
++                m_pending.clear();
++                m_pendingUploads.clear();
++                m_finished = 0;
++                ++m_generation;
++                m_wake.notify_all();
++            }
++            else
++            {
++                m_busy = false;
++                m_idle.notify_all();
++            }
++        }
 +    }
 +}
 +
 +void GSThreadedBackend::Initialize(uint8_t *vram, uint32_t vramSize)
 +{
 +    drain();
-+    m_inner->Initialize(vram, vramSize);
++    for (auto &inner : m_inners)
++        inner->Initialize(vram, vramSize);
 +}
 +
 +void GSThreadedBackend::Reset()
 +{
 +    drain();
-+    m_inner->Reset();
++    for (auto &inner : m_inners)
++        inner->Reset();
++    m_lastFbp = 0xFFFFFFFFu;
++    m_lastWasWrite = false;
 +}
 +
 +void GSThreadedBackend::Submit(const GSPrimitiveBatch &batch)
@@ -2009,8 +2165,7 @@ index 0000000..a39524f
 +
 +void GSThreadedBackend::Flush()
 +{
-+    drain();
-+    m_inner->Flush();
++    // queued work is flushed by the workers in order; nothing reads VRAM here
 +}
 +
 +void GSThreadedBackend::TextureFlush()
@@ -2022,32 +2177,39 @@ index 0000000..a39524f
 +
 +void GSThreadedBackend::Sync(GSSyncReason reason)
 +{
++    // FINISH (once or more per frame) only signals "drawing submitted"; every VRAM reader drains on its own, so
++    // waiting here would make the game thread wait for the rasteriser every frame.
++    // Not draining on FINISH changed frames (text missing in the memory-card dialog, session 27; cause not found),
++    // so it stays opt-in: PS2X_GS_NODRAIN_FINISH=1.
++    static const bool noDrainFinish = std::getenv("PS2X_GS_NODRAIN_FINISH") != nullptr;
++    if (reason == GSSyncReason::Finish && noDrainFinish)
++        return;
 +    drain();
-+    m_inner->Sync(reason);
++    m_inners[0]->Sync(reason);
 +}
 +
 +PresentationFrame GSThreadedBackend::Present(const GSPresentationRequest &request)
 +{
 +    drain();
-+    return m_inner->Present(request);
++    return m_inners[0]->Present(request);
 +}
 +
 +bool GSThreadedBackend::ClearFramebuffer(const GSContext &context, uint32_t rgba)
 +{
 +    drain();
-+    return m_inner->ClearFramebuffer(context, rgba);
++    return m_inners[0]->ClearFramebuffer(context, rgba);
 +}
 +
 +uint32_t GSThreadedBackend::ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes)
 +{
 +    drain();
-+    return m_inner->ConsumeLocalToHostBytes(dst, maxBytes);
++    return m_inners[0]->ConsumeLocalToHostBytes(dst, maxBytes);
 +}
 +
 +uint32_t GSThreadedBackend::ReadVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const
 +{
 +    drain();
-+    return m_inner->ReadVram(psm, base, bw, x, y);
++    return m_inners[0]->ReadVram(psm, base, bw, x, y);
 +}
 +
 +void GSThreadedBackend::WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value)
@@ -2066,14 +2228,14 @@ index 0000000..a39524f
 +void GSThreadedBackend::SnapshotVram(std::vector<uint8_t> &out) const
 +{
 +    drain();
-+    m_inner->SnapshotVram(out);
++    m_inners[0]->SnapshotVram(out);
 +}
 +
 +GSTransferSnapshot GSThreadedBackend::GetTransferSnapshot() const
 +{
-+    // Only feeds the GS debug history (called per GIF tag); draining here would serialise the two threads. The
++    // Only feeds the GS debug history (called per GIF tag); draining here would serialise the threads. The
 +    // inner backend locks its own state, so this is safe but may lag behind queued transfers.
-+    return m_inner->GetTransferSnapshot();
++    return m_inners[0]->GetTransferSnapshot();
 +}
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
 index 37b6a4d..751ae19 100644

@@ -39,9 +39,10 @@ entrance skip (session 24).
 
 **Open (next):**
 1. Spikes on the players (a few skinned vertices); then actual play with pad input.
-2. Speed: with full scenes the guest runs well below real time (about 2 displayed frames per second). The
-   session-19 profile puts the GS CPU rasteriser at ~74% of the game thread and IOP emulation at ~16%; EE code and
-   VU1 are negligible. A separate GS thread is the first win.
+2. Speed: with full scenes the guest runs well below real time. The session-19 profile puts the GS CPU rasteriser
+   at ~74% of the game thread and IOP emulation at ~16%. Session 27: 3 raster bands (`PS2X_GS_THREAD=1
+   PS2X_GS_BANDS=3`) give ~1.7× more frames, byte-identical in the menus. Black players in the match camera with
+   bands are still to be checked.
 3. The remaining 5 bad GIF packets per run (VU address 0x3f10).
 4. PMADDW (wrong but unused).
 5. Rebuild ps2xRecomp before regenerating code.
@@ -962,6 +963,33 @@ created fresh in `mc0/`.
   1. Log by texture instead of shape: in the kick-off frame, list the textures the skinning programs draw with
      and log every triangle of the kit/skin texture with an edge > 60 px.
   2. Speed before longer pad tests: present without waiting for the GS, and the IOP (16%).
+
+### Session 27: GS rasterisation across 3 threads (row bands)
+
+- **`PS2X_GS_THREAD=1 PS2X_GS_BANDS=n` (new, patch) [F].** `GSThreadedBackend` runs n workers. Each owns a
+  `GSCpuBackend` that draws only the rows y % n == k (`SetBand`, row-interleaved so the load is even), all
+  sharing VRAM.
+  - Every worker walks the same command list, so the order of primitives per pixel is unchanged.
+  - The workers meet at a barrier before VRAM writes (transfers, uploads, WriteVram; done by worker 0 alone,
+    then another barrier), before a CLUT load, and before the first primitive after a render-target (FBP) change.
+    That keeps uploads and render-to-texture ordered across bands. Other bands drop their texture page cache on
+    each transfer.
+  - Debug instrumentation (snapshots, pass log, stats, spike/triangle traces) runs only in band 0.
+- **Byte-identical [F]:** with deterministic pacing (`PS2X_REALTIME=`), all 269 snapshots common to the
+  single-thread run and the 3-band run match byte for byte (memory-card dialog, logos, title, menus, team select).
+- **Not draining on FINISH broke frames [F].** The text in the memory-card dialog disappeared even with one band,
+  for a reason not found. It is kept only as opt-in `PS2X_GS_NODRAIN_FINISH=1`. The game thread still waits for
+  the GS at every FINISH.
+- **Speed (single runs, same pad script and entrance skip) [F]:**
+  - 3 bands: **3,651 display copies in 1,200 s**, getting past kick-off into the match camera with the HUD
+    (`work/snapS3/snap_03651.png`).
+  - Single-thread, same 1,200 s (spd0): **2,101 display copies**, ending at the kick-off close-up.
+  - So 3 bands give ~1.74× as many display copies in the same time. In the heavy match scenes the gain is larger,
+    because both runs spend the same ~10 minutes in the light front end.
+- **To check:** in the last 3-band frames the players in the match camera are black silhouettes (`snapS3/
+  snap_03651.png`), while the kick-off close-up two frames earlier is correctly coloured. Whether this is a banding
+  artefact (e.g. a texture or CLUT read across bands without a barrier) or the game's own lighting is not
+  determined [?]. The single-thread run s_67 showed coloured players in the match camera.
 
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
