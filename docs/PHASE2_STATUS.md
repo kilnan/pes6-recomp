@@ -424,6 +424,37 @@ and `.vu1data`. An in-match dump is in `work/runs/s_17.ram*`.
     checked. Those 5 packets, from a different set of programs (probably the
     skinned player models), are the next suspect.
 
+### Session 12: the 5 remaining bad packets; players still not visible
+
+- **The conditional-branch stale rule is not involved [F].**
+  - `PS2X_VU1_TRACE_HAZARD=1` (new) logs every conditional branch that reads a stale VI value different from the
+    current one. Over a full in-match run (s_27) it logged **none**.
+  - In the in-match microcode, the only conditional branches placed right after a write to their VI are the clip
+    idiom `FCAND/FCOR vi1, mask ; IBNE vi1, vi0`. FC* ops do not arm the stale rule, so the branch sees the new vi1,
+    as the idiom needs.
+  - `PS2X_VU1_NO_BRANCH_HAZARD=1` (new, experiment) turns the rule off entirely. One run (s_26) had 0 bad packets,
+    but the repeat (s_28) had the usual 5, so that was timing variance. Real-time pacing makes runs not exactly
+    repeatable.
+- **What the 5 bad packets are [F].** They are always at VU addr 0x3f10, from program 0xd0 and its siblings.
+  - The program's entry (MSCAL 0xd0) does `XITOP vi12` (0x3e0), then `IADDI vi1, vi12, 1 ; XGKICK vi1`, i.e. it
+    kicks the EE's GS template at ITOP+1. Then it alternates output buffers with `vi12 = 0x1f0 / += 0x200`.
+  - After the E bit at 0x1ee0, an MSCNT continues at 0x1ef0 with the same sequence but *without* XITOP. vi12 is still
+    the output pointer (0x2bf0 → 0x3f0), so it kicks 0x3f1, which holds vertex data written by pc 0x2bb0.
+  - Either the VIF stream at that point should be an MSCAL (re-entering with XITOP), or something before the E bit
+    should reset vi12 [?].
+  - It happens only 5 times per run, at the start of the match, so it is probably not why the players are missing.
+- **Frames [F].** The pitch, lines, HUD and radar render steadily. Some frames are black (fades/cuts) and the grass
+  brightness varies.
+  - The white dots with dark rings on the pitch may be players, the ball or shadows seen from far away, or radar
+    markers; not determined.
+  - No player meshes are visible. The camera seems very close to the turf, so it may simply be the pre-kick-off
+    camera.
+- **Next:**
+  1. Find where player models are drawn: GS primitive stats by texture (TBP) during the match, and whether any
+     skinned-model VU program runs at all (count MSCAL/MSCNT per program).
+  2. Bone palette: watch the UNPACKs that carry matrices for those programs.
+  3. Check the camera: let the match run past kick-off with pad input and see whether the view changes.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
