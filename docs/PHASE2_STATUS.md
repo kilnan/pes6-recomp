@@ -276,6 +276,46 @@ What the traces show [F]:
   DIV/RSQRT and Q).
 - Movies: still skipped (`PES6_PLAY_MOVIES=1` plays them).
 
+### Session 9: where the first FLT_MAX comes from
+
+- **The VU interpreter's float rules check out [F].**
+  - Results that overflow are clamped to ±FLT_MAX (`normalizeResult`), and inf/NaN inputs are treated as ±FLT_MAX
+    (`normalizeOperand`).
+  - FTOI0/4/12 saturate to INT32_MAX/MIN.
+  - DIV by zero gives ±FLT_MAX and sets D/I.
+  - So no inf/NaN can come out of the interpreter. The saturated GS vertices (session 8) are FLT_MAX values,
+    produced by the game's own code from bad inputs.
+- **New switch:** `PS2X_VU1_TRACE_HUGE=<skip>` (with `PS2X_VU1_TRACE=1`). After `<skip>` program starts, it dumps
+  the last 300 instruction pairs and all VF registers the first time (up to 3) a VF result reaches |v| ≥ 1e30.
+  `recomp/run_headless.sh` now rebuilds `ps2_runtime` before the harness.
+- **Chain of events [F] (runs s_14, s_15, in-match program at 0x140):**
+  1. **Clip routine.** The first FLT_MAX comes from the clip routine (pc 0x3948–0x3a38).
+     - `LQ vf16, 7(vi3)` with vi3=0xd92 reads qword 0x199 (the address wraps), which is all zeros.
+     - `DIV Q, vf0.w, vf16.z` then divides by 0, so Q=FLT_MAX, and the vertex built from Q is ±FLT_MAX.
+  2. **Clip output overwrites a pointer table.** The clip routine's output reaches VU1 qword 0x17f.
+     - `PS2X_VU1_WATCH=17f0` shows pc 0x3758 writing `7f7fffff ff7fffff 7f7fffff …` and zeros there.
+     - That same qword holds an entry of a pointer table at 0x17c–0x17f. The EE/VIF writes it with x=0x8134, and
+       programs 0x0858/0x0ba0/0x1190 only update its z lane.
+  3. **The next program reads the bad pointer.** Program 0x140's loop (pc 0x2ba0–0x2e20, `IBNE vi2, vi3`, vi2
+     incremented first) reads the entry with `ILW.x vi4, 0(vi2)`. For vi2=0x17f it gets 0 instead of 0x8134.
+     `LQ vf7, 0(vi4)` then reads the integer header at qword 0 (1, 0, 4, 344), and `DIV Q, vf0.w, vf7.z` divides by
+     a denormal, i.e. 0.
+  4. **Q leaks into the next program.** Q=FLT_MAX carries into the next program start. At 0x28e0–0x28e8 an upper
+     op uses Q before the new DIV is ready. These values end up in the GS packets as saturated X/Z, and in the
+     GIFtag area: a bad tag at 0x1e00 contains `7f7fffff`.
+- **So the root is the clip routine's input [I]:**
+  - either the clip working buffer (around qword 0x18a–0x199 after wrapping) should have been filled first, by an
+    UNPACK or an earlier program;
+  - or the clip routine should not have been entered for this primitive, because the CLIP flag judgement differs
+    (CLIP/FCAND/FCOR with the 3-deep flag history and its timing);
+  - or a pointer it uses (vi5/vi12 = 0x58a/0xd8a, i.e. qword 0x18a) is wrong.
+- **Next:**
+  1. Watch qwords 0x18a–0x199 together with the UNPACK destinations (the UNPACK trace only prints the first few
+     today; make it windowed).
+  2. Compare the CLIP flag pipeline against the VU spec: the CLIP result becomes visible to FCAND 4 cycles later,
+     and FCAND/FCOR read the 24-bit history.
+  3. A PCSX2 VU1 dump at the same point would settle it.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG

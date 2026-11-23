@@ -2043,7 +2043,7 @@ index f872edd..a91690c 100644
  
              if (pos > sizeBytes)
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index f19e281..8cbe3a5 100644
+index f19e281..921bb7e 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -840,6 +840,11 @@ void VU1Interpreter::commitReadyPipelines()
@@ -2116,7 +2116,7 @@ index f19e281..8cbe3a5 100644
      m_xgkick = {};
      m_xgkick.active = true;
      m_xgkick.sourceAddress = sourceAddress;
-@@ -1572,6 +1615,70 @@ VU1Interpreter::DecodedInstructionPair VU1Interpreter::getDecodedInstructionPair
+@@ -1572,6 +1615,71 @@ VU1Interpreter::DecodedInstructionPair VU1Interpreter::getDecodedInstructionPair
      return m_decodedCodeCache[pairIndex];
  }
  
@@ -2143,6 +2143,7 @@ index f19e281..8cbe3a5 100644
 +    size_t g_vuTraceNext = 0;
 +    bool g_vuTraceWrapped = false;
 +    bool g_vuKickFailedOnce = false;
++    unsigned long g_vuProgramStarts = 0;
 +    bool vuTraceEnabled()
 +    {
 +        static const bool enabled = std::getenv("PS2X_VU1_TRACE") != nullptr;
@@ -2187,7 +2188,7 @@ index f19e281..8cbe3a5 100644
  void VU1Interpreter::reportReservedInstruction(bool upper, uint32_t instruction)
  {
      RUNTIME_ERROR(
-@@ -1591,6 +1698,34 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
+@@ -1591,6 +1699,37 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
                               uint32_t maxCycles)
  {
      resetScheduler();
@@ -2216,13 +2217,16 @@ index f19e281..8cbe3a5 100644
 +        g_vuTracePrevCount = count;
 +        g_vuTracePrevStart = g_vuTraceCurStart;
 +        g_vuTraceCurStart = startPC;
++        ++g_vuProgramStarts;
++        if ((g_vuProgramStarts % 200000ul) == 0ul && std::getenv("PS2X_VU1_TRACE_HUGE"))
++            std::fprintf(stderr, "[VU1 huge] %lu program starts\n", g_vuProgramStarts);
 +        g_vuTraceNext = 0;
 +        g_vuTraceWrapped = false;
 +    }
      m_state.pc = startPC & microAddressMask();
      m_state.ebit = false;
      m_state.haltAfterDelaySlot = false;
-@@ -1660,6 +1795,42 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1660,6 +1799,42 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
          if (m_cycle >= budgetEnd)
              break;
  
@@ -2265,7 +2269,7 @@ index f19e281..8cbe3a5 100644
          uint8_t writtenVi = 0u;
          int32_t oldVi = 0;
          for (uint32_t reg = 1; reg < 16u; ++reg)
-@@ -1724,6 +1895,19 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1724,6 +1899,59 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
  
          m_viBranchBackupValid = false;
  
@@ -2281,6 +2285,46 @@ index f19e281..8cbe3a5 100644
 +        {
 +            traceEntry->lowerReg = lowerWrite.reg;
 +            std::memcpy(traceEntry->lowerVal, m_state.vf[lowerWrite.reg], sizeof(traceEntry->lowerVal));
++        }
++        // pes6-recomp patch: PS2X_VU1_TRACE_HUGE=<skip> (with PS2X_VU1_TRACE): after <skip> program starts, dump the
++        // last 300 pairs of the current program the first time (x3) a VF result reaches |v| >= 1e30 (VU max is FLT_MAX).
++        if (traceEntry && (traceEntry->upperReg || traceEntry->lowerReg))
++        {
++            static const char *hugeSpec = std::getenv("PS2X_VU1_TRACE_HUGE");
++            static const unsigned long hugeSkip = hugeSpec ? std::strtoul(hugeSpec, nullptr, 0) : 0ul;
++            static int hugeDumps = 0;
++            auto isHuge = [](const float *v)
++            {
++                for (int c = 0; c < 4; ++c)
++                    if (std::isfinite(v[c]) && std::fabs(v[c]) >= 1e30f)
++                        return true;
++                return false;
++            };
++            if (hugeSpec && hugeDumps < 3 && g_vuProgramStarts > hugeSkip &&
++                ((traceEntry->upperReg && isHuge(traceEntry->upperVal)) || (traceEntry->lowerReg && isHuge(traceEntry->lowerVal))))
++            {
++                ++hugeDumps;
++                const size_t have = g_vuTraceWrapped ? kVuTraceSize : g_vuTraceNext;
++                const size_t count = std::min<size_t>(have, 300u);
++                std::fprintf(stderr, "[VU1 huge] program start #%lu at 0x%x: first |v|>=1e30 at pc=%04x; last %zu pairs:\n",
++                             g_vuProgramStarts, g_vuTraceCurStart, traceEntry->pc, count);
++                for (size_t k = 0; k < count; ++k)
++                {
++                    const VuTraceEntry &e = g_vuTrace[(g_vuTraceNext + kVuTraceSize - count + k) % kVuTraceSize];
++                    std::fprintf(stderr, "  pc=%04x L=%08x U=%08x vi:", e.pc, e.lower, e.upper);
++                    for (int r = 1; r < 16; ++r)
++                        std::fprintf(stderr, " %x", static_cast<uint32_t>(e.vi[r]) & 0xFFFFu);
++                    if (e.upperReg)
++                        std::fprintf(stderr, " | U vf%u=(%g %g %g %g)", e.upperReg, e.upperVal[0], e.upperVal[1], e.upperVal[2], e.upperVal[3]);
++                    if (e.lowerReg)
++                        std::fprintf(stderr, " | L vf%u=(%g %g %g %g)", e.lowerReg, e.lowerVal[0], e.lowerVal[1], e.lowerVal[2], e.lowerVal[3]);
++                    std::fprintf(stderr, " q=%g\n", e.q);
++                }
++                std::fprintf(stderr, "[VU1 huge] VF registers now:");
++                for (int r = 0; r < 32; ++r)
++                    std::fprintf(stderr, "%s vf%d=(%g %g %g %g)", (r % 4) ? "" : "\n ", r, m_state.vf[r][0], m_state.vf[r][1], m_state.vf[r][2], m_state.vf[r][3]);
++                std::fprintf(stderr, "\n");
++            }
 +        }
          if (hasUpperWrite)
          {
