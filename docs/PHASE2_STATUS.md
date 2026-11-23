@@ -252,6 +252,30 @@ What the traces show [F]:
 - Presentation capture (`PS2X_HEADLESS_FRAME_DIR`) should be taken on the game thread (at the GS display switch) to
   avoid the race; not done yet.
 
+### Session 8: the 3D pass is not blacked out later; its vertices are garbage from the start
+
+- **Longer run past the entrance [F].** `recomp/harness/pad/mc_to_kickoff.txt` (new: `mc_to_match` plus CROSS every
+  200 vblanks from 6,150 to 14,000) reaches vblank 13,958 in 300 s with game.ovl and enter.ovl loaded. Snapshots
+  (`work/snap3`, `work/snap4`, every 60/100 display copies) show captions, then black frames; never pitch or players.
+  Only ~2,900 display copies happen in ~14,000 vblanks, i.e. in-match frames are far slower than real time.
+- **No late fade or clear [F].** `PS2X_GS_PASSLOG=<every>` (new) logs, for every N-th frame, each primitive to FBP 0
+  that covers ≥ 1/8 of the screen, with ALPHA/TEST/FBMSK/ZBUF/TEX0 and the FBP 0 mean brightness *before* it. In
+  the in-match frame 2800 (6,365 primitives to FBP 0, 398 "big") the brightness is 0.0 before every big primitive
+  and at the end: nothing is drawn and then lost; nothing visible is drawn at all.
+- **Z is not the cause [F].** The 3D pass uses TEST=0x3000d, i.e. ZTE=1, ZTST=ALWAYS (the 0x5000d GEQUAL pass is
+  the 2D caption layer, z=2795, all pixels pass). ZBUF zbp=0xc0, PSMZ16S, ZMSK=0. Still fixed on the way: Z is now
+  clamped to the Z format's maximum (0xFFFF for Z16/Z16S, 0xFFFFFF for Z24) before the test and the write, as on
+  the GS; before, a Z16 buffer kept the wrapped low 16 bits while the test used the full value.
+- **The real wall [F]: the 3D vertices are saturated.** The big 3D strips have X at exactly 0 or 4095 (the
+  12.4 fixed-point extremes), Z at exactly 0xFFFFFF or 0..128, and vertex colour 0,0,0,0 (with TFX=MODULATE, so
+  black even where they land). That is the signature of FTOI4/FTOI0 on huge or infinite floats (saturating to
+  0x7FFFFFFF / 0x80000000), so the VU1 transform is producing inf/huge values: a zero divisor (Q), an unloaded or
+  mis-unpacked matrix in VU1 data memory, or a VU1 instruction that mishandles a value [I]. This fits the earlier
+  observation that some XGKICKs fail. Next: `PS2X_VU1_TRACE` on one in-match 3D program, find the first VF register
+  that becomes inf/huge, and check where its inputs come from (UNPACK with STROW/STCOL/mask, the matrix upload,
+  DIV/RSQRT and Q).
+- Movies: still skipped (`PES6_PLAY_MOVIES=1` plays them).
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
