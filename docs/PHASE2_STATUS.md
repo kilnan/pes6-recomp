@@ -502,6 +502,55 @@ Findings [F]:
    operand order, ACC handling).
 3. Let the match run past kick-off with pad input, to see whether the camera ever moves.
 
+### Session 14: camera matrix traced; two EE-side bugs fixed (VCALLMSR, CVT.W.S)
+
+- **Where the matrix comes from [F].**
+  - New switch `PS2X_VIF_WATCH_QW=<qword>[,<max>]` logs every VIF1 UNPACK that covers a VU1 qword: the source
+    words, where the source lies (RDRAM/SPR/other), and the qwords as floats.
+  - The 4 rows program 0x150 reads (0x1ec–0x1ef) come from a V4-32 UNPACK of 4 qwords per batch (plus a 13-qword
+    block at 0x1e0, and a 3-qword one at 0x1ed). The source buffer is neither RDRAM nor scratchpad, i.e. a copy
+    made by the DMA path.
+  - The same view matrix sits in RDRAM in the DMA packet area (0x43ca00, 0x43ca40, …; 8+ copies per frame):
+    rows (0.707, −0.707, 0.0123), (0, 0.0175, 0.9998), (−0.707, −0.707, 0.0123), translation (−2980, 417, 1153).
+  - **Reading [I]:** the depth axis is (0.0123, 0.9998, 0.0123), i.e. the camera looks straight along world Y
+    (vertical), and the horizontal axes are at exactly 45°. That is what a look-at gives when the eye is directly
+    above the target: the horizontal eye offset is zero, so the yaw falls back to a degenerate 45°. So the bad input
+    is the camera position math (trig/sqrt of the camera pitch/distance) on the EE, not the matrix multiply.
+- **Fixed: VCALLMSR read the wrong register [F].**
+  - The recompiler translated `VCALLMSR $vi27` as `ctx->vi[27] & 0x1FF`. `vi[]` has 16 entries, so this read past
+    the array instead of reading CMSAR0.
+  - It is used by the game's VU0 micro-call helper at 0x102788 (`ctc2 $a0, $vi27 ; vcallmsr`).
+  - Fixed in `vu_translation_helpers.cpp` (now uses `ctx->vu0_cmsar0`). The one generated site in
+    `work/gen/main/src/main_chunk_00040.cpp` was patched in place; the ps2xRecomp binary still has to be rebuilt
+    before the next regeneration (`ninja -C work/ps2recomp-build`).
+  - VU0 microcode itself runs through the same interpreter as VU1 (`executeVU0Microprogram`), and since session 11
+    without the cycle cut-off.
+- **Fixed: CVT.W.S rounded to nearest [F].**
+  - `FPU_CVT_W_S` was `nearbyintf` (round to nearest even). The EE truncates toward zero and saturates
+    (PCSX2: exponent above 0x9D gives 0x7FFFFFFF or 0x80000000).
+  - That moves table indices and sin/cos quadrant selection by one whenever the fraction is ≥ 0.5.
+  - Fixed in `ps2_runtime_macros.h` (`ps2_cvt_w_s`); the harness was fully rebuilt.
+- **Result (run s_38) [F]:** the in-match view changed. A slanted band of grass, with a dark textured area (probably
+  stands) top left, black bottom right, HUD and radar, and two small blue markers.
+  - The frames from about display copy 6,900 on are identical (the game may be waiting, e.g. on the kick-off
+    input).
+  - At one point drawing vertex kicks rose to 280k per 2M kicks (from about 90k), then fell back.
+  - Players are still not visible; the camera still looks wrong.
+- **Checked, look right [F]:**
+  - VU0 macro ops VMULA/VMADDA/VMSUBA with broadcast (field select, dest-mask lane order);
+  - FPU MADD/MSUB/ADDA/MULA use the ACC as on the EE;
+  - RSQRT.S is fs/sqrt(ft);
+  - DIV.S by zero gives ±max.
+- **Not checked yet:** the EE camera code itself; whether the FPU add/mul honour the EE's round-toward-zero and
+  clamping (`ps2_fadd/ps2_fmul`); C.LT/C.LE mapping (0x34/0x36 are decoded as C.OLT/C.OLE, which is equivalent
+  without NaNs); QMFC2/QMTC2 interlock; CFC2/CTC2 of Q/R/I.
+- **Next:**
+  1. Find the camera-update function: search RAM for the eye/target vectors (eye ≈ −Rᵀ·t from the matrix above),
+     then the code that writes them.
+  2. Trace its float inputs (FPU registers) per instruction for one frame, looking for the first value that is
+     zero or wrong (sin/cos/atan2/sqrt).
+  3. Pad input past kick-off once the camera is sane.
+
 **Next steps (as of the main menu):** (1) an exhibition match: MATCH → teams → kick-off, loading `game.ovl`
 (the biggest image, 4,577 functions); expect new walls there; (2) memory card: the game reports "not found" (libmc
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG

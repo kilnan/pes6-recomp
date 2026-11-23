@@ -569,6 +569,33 @@ index 7684097..ebb1b3e 100644
          case OPCODE_DADDI:
              return fmt::format(
                  "{{ int64_t src = (int64_t)GPR_S64(ctx, {}); "
+diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+index 509fd07..dfad065 100644
+--- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
++++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+@@ -164,17 +164,17 @@ namespace ps2recomp
+ 
+     std::string CodeGenerator::translateVU_VCALLMSR(const Instruction &inst)
+     {
+-        // VCALLMSR calls a VU0 microprogram at address stored in integer register
+-        uint8_t vis_reg_idx = inst.rd; // Source integer register (vis)
++        // VCALLMSR calls the VU0 microprogram whose start address (in instructions) is in CMSAR0 (control
++        // register 27). pes6-recomp patch: this read ctx->vi[27], past the end of the 16-entry VI array.
++        (void)inst;
+ 
+         return fmt::format(
+             "{{ "
+-            "    uint16_t instr_index = ctx->vi[{}] & 0x1FF; "             // Get instruction index from VI[IS], mask to 9 bits
++            "    uint16_t instr_index = ctx->vu0_cmsar0 & 0x1FF; "         // CMSAR0 holds the instruction index, mask to 9 bits
+             "    uint32_t target_byte_addr = (uint32_t)instr_index << 3; " // Convert to byte address
+             "    ctx->vu0_pc = target_byte_addr; "
+             "    runtime->vu0StartMicroProgram(rdram, ctx, target_byte_addr); "
+-            "}}",
+-            vis_reg_idx);
++            "}}");
+     }
+ 
+     std::string CodeGenerator::translateVU_VRNEXT(const Instruction &inst)
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
 index 4b9242c..c5115af 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
@@ -582,6 +609,29 @@ index 4b9242c..c5115af 100644
  
      void drainCompletedDmacHandlers(uint8_t *rdram);
  
+diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
+index 0485d50..6878420 100644
+--- a/ps2xRuntime/include/ps2_runtime_macros.h
++++ b/ps2xRuntime/include/ps2_runtime_macros.h
+@@ -853,7 +853,17 @@ inline __m128i ps2_u64_to_epi64_pair(uint64_t value)
+ #define FPU_FLOOR_W_S(a) ((int32_t)floorf((float)(a)))
+ #define FPU_CVT_S_W(a) ((float)(int32_t)(a))
+ #define FPU_CVT_S_L(a) ((float)(int64_t)(a))
+-#define FPU_CVT_W_S(a) ((int32_t)nearbyintf((float)(a)))
++// pes6-recomp patch: the EE's CVT.W.S truncates toward zero and saturates (PCSX2: exponent > 0x9D -> 0x7FFFFFFF or
++// 0x80000000 by sign); it used nearbyintf (round to nearest), which shifts table indices / quadrants by one.
++static inline int32_t ps2_cvt_w_s(float value)
++{
++    uint32_t bits;
++    std::memcpy(&bits, &value, sizeof(bits));
++    if ((bits & 0x7F800000u) <= 0x4E800000u)
++        return static_cast<int32_t>(value);
++    return (bits & 0x80000000u) ? static_cast<int32_t>(0x80000000u) : 0x7FFFFFFF;
++}
++#define FPU_CVT_W_S(a) ps2_cvt_w_s((float)(a))
+ #define FPU_CVT_L_S(a) ((int64_t)(float)(a))
+ #define FPU_C_F_S(a, b) (0)
+ #define FPU_C_UN_S(a, b) (isnan((float)(a)) || isnan((float)(b)))
 diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
 index f247ff9..b67919f 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
@@ -1905,7 +1955,7 @@ index 45cb9d2..f53e1db 100644
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-index f872edd..a91690c 100644
+index f872edd..2780779 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 @@ -1,3 +1,6 @@
@@ -2050,10 +2100,44 @@ index f872edd..a91690c 100644
                  const bool directHl = (opcode == VIF_DIRECTHL);
                  submitGifPacket(GifPathId::Path2, data + pos, qwCount * 16, true, directHl);
  
-@@ -572,6 +656,35 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -572,6 +656,69 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
  
              const bool zeroExtend = (imm & 0x4000u) != 0u;
  
++            // pes6-recomp patch: PS2X_VIF_WATCH_QW=<qword hex>[,<max>]: log UNPACKs whose destination range covers that VU1
++            // qword, with the EE address of the source data (when it is in RDRAM) and the first source words.
++            if (const char *watchSpec = std::getenv("PS2X_VIF_WATCH_QW"))
++            {
++                static unsigned watchQw = 0, watchMax = 40, shown = 0;
++                static bool parsed = false;
++                if (!parsed)
++                {
++                    parsed = true;
++                    std::sscanf(watchSpec, "%x,%u", &watchQw, &watchMax);
++                }
++                const uint32_t span = std::max<uint32_t>(num, 1u) * std::max<uint32_t>(1u, (vif1_regs.cycle & 0xFFu) >= ((vif1_regs.cycle >> 8) & 0xFFu) ? 1u : 2u);
++                const uint32_t rel = (watchQw - vuAddr) & 0x3FFu;
++                if (rel < span && shown < watchMax)
++                {
++                    ++shown;
++                    const uint8_t *src = data + pos;
++                    const long eeAddr = (m_rdram && src >= m_rdram && src < m_rdram + PS2_RAM_SIZE) ? static_cast<long>(src - m_rdram) : -1;
++                    uint32_t w[8] = {};
++                    std::memcpy(w, src, std::min<uint32_t>(32u, sizeBytes - pos));
++                    const long sprAddr = (m_scratchpad && src >= m_scratchpad && src < m_scratchpad + 0x4000) ? static_cast<long>(src - m_scratchpad) : -1;
++                    std::fprintf(stderr, "[vif1 watch] UNPACK cmd=0x%08x vn=%u vl=%u num=%u dest qw 0x%x (watch +%u) cycle=%u/%u mode=%u mask=%08x src EE=0x%lx SPR=0x%lx: %08x %08x %08x %08x %08x %08x %08x %08x\n",
++                                 cmd, (cmd >> 26) & 3u, (cmd >> 24) & 3u, num, vuAddr, rel, vif1_regs.cycle & 0xFFu, (vif1_regs.cycle >> 8) & 0xFFu,
++                                 vif1_regs.mode, ((cmd >> 28) & 1u) ? vif1_regs.mask : 0u, eeAddr, sprAddr, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
++                    if (((cmd >> 24) & 0xFu) == 0xCu && pos + num * 16u <= sizeBytes)
++                        for (uint32_t q = 0; q < num && q < 16u; ++q)
++                        {
++                            float f[4];
++                            std::memcpy(f, src + q * 16u, 16u);
++                            std::fprintf(stderr, "[vif1 watch]   qw 0x%x: %g %g %g %g\n", (vuAddr + q) & 0x3FFu, f[0], f[1], f[2], f[3]);
++                        }
++                }
++            }
++
 +            if (std::getenv("PS2X_VIF_TRACE_UNPACK") != nullptr)
 +            {
 +                static uint64_t total = 0, truncated = 0;
@@ -2086,7 +2170,7 @@ index f872edd..a91690c 100644
              if (m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
              {
                  const uint8_t *srcBase = data + pos;
-@@ -769,6 +882,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -769,6 +916,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                      std::memcpy(m_vu1Data + destOff, lanes, sizeof(lanes));
                  }
              }
