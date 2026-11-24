@@ -1,5 +1,106 @@
 # Phase 2 status: file loading, first overlay, full link, frame capture
 
+## 24 November: local multiplayer, up to 8 controllers on one team (session 41)
+
+- **Up to 8 controllers [F]:** every host pad (all GLFW joysticks, or all GameController.framework pads with
+  `PS2X_PAD_SOURCE=gc`) becomes a PS2 controller in PES6's own order (1 = port 1, 2 = port 2, 3-5 / 6-8 = slots B-D of
+  a multitap on port 1 / port 2), with hot-plug (a reconnected pad gets its number back) and a log line per change.
+  Keyboard: shared with controller 1 (default) or its own controller (`PS2X_PAD_KEYBOARD=<1-8>`).
+- **Multitap emulated:** PES6's libmtap (one SIF RPC server, 0x80000900) and libpad are answered by the runtime per
+  port *and* slot (before: slot A only, and port 2 mirrored port 1). `PS2X_MULTITAP=both|1|2|none`.
+- **Verified headless with scripted pads [F]:** Exhibition with 8 controllers plugged in, 4 on HOME + 2 on AWAY: six
+  numbered cursors in the match. **Master League: all 8 controllers on the user's team** (ML's Player Settings
+  refuses AWAY: the opponent is always the CPU), and all 8 cursors on that team in the first ML match. Pulling a
+  controller out and back in shows on the Player Settings screen.
+- Pad scripts drive any controller (`P<n>:` prefix, `PS2X_PAD_CONNECT`, `UNPLUG`). Not yet tried with several real
+  pads. Details: session 41 below.
+
+## 24 November: higher internal resolution, progressive picture, frame rate (session 39)
+
+- **Internal resolution ×N (`PS2X_GS_SCALE=2..8`, default 1 = unchanged) [F].** First the study: in 420 s of menus,
+  entrance, match and training PES6 renders into two buffers only (3D frame FBP 0, CT32 + Z16S; display FBP 0x80,
+  CT16S) and reads exactly one drawn texture: the frame→display copy (16 point-sampled 1:1 strips). No shadow maps,
+  blur, bloom or CLUT from a drawn buffer (`PS2X_GS_RTTLOG=1`). So the upscaler keeps the renderer's model: GS local
+  memory exists N² times ("planes", same swizzled layout, plane 0 = local memory itself), plane i+j·N holds every pixel
+  sampled at (x+(i+½)/N, y+(j+½)/N); the GPU draws each segment once at N× size into the planes; drawn textures are
+  sampled across the planes as one N× texture, uploads/CLUTs go to every plane; CPU-side operations run on every plane;
+  presentation interleaves the N² presented planes. Design: `docs/GS_METAL.md`.
+- **Scale 1 identical [F]:** `PS2X_GS_VERIFY=gpu` (session-35 shader as shadow): 215 snapshots through menus and
+  entrance + 257 in the match, **0 pixels and 0 bytes of local memory different**.
+- **Cost [F, machine heavily loaded by other jobs]:** GPU time per game frame in the match (deterministic, median):
+  ×1 23.8 ms, ×2 40.7 ms (first version with an extra exact native pass: 51.1 ms); ×3/×4 did not reach the match in
+  the same time (all-phase median 35 / 45 ms vs 15 at ×1). The match budget is 40 ms (25 frames/s): **×2 is at the
+  limit, ×3 and ×4 are too slow on the M3** in the match. Menus stay at ~46–48 images/s at ×2 like ×1. Real-time
+  match speed could not be measured meaningfully (load average 20–120 from other agents' builds and runs: even ×1 fell
+  to 8 frames/s in the match); repeat `work/upscale/seq.sh` on an idle machine. Window at ×2 [F]: 45 presentations/s,
+  but building the 2× picture costs ~16 ms per vblank on the window thread (×1: ~2.4 ms); the game thread is not
+  affected.
+- **Progressive picture by default [F]:** the game draws whole 512×448 frames; the two read circuits (DY 73/72, PMODE
+  ALP 0x7f = the console's flicker filter) read the same buffer and the presenter already ignored their offset, so the
+  full buffer ("weave") is the exact progressive picture. `PS2X_DEINTERLACE` now defaults to `off` (was `bob`).
+- **Frame rate [F]:** (1) PES6 PAL has a **60 Hz mode** in its boot dialog ("Set Video Mode to NTSC(60Hz)"): the match
+  then draws 30 frames/s instead of 25, at the speed the game was designed for. The runtime now follows the mode the
+  game sets (`PS2X_VBLANK_HZ=auto`: SetGsCrt NTSC → 59.94 Hz, PAL → 50 Hz). (2) The match logic advances one step per
+  vblank: the main loop waits `interval` vblanks (byte 0x4FDC11; the match sets 2) and the game then advances
+  `interval` steps; **drawing every vblank (50 images/s) keeps the game speed** (`PES6_FRAME_INTERVAL_MAX=1`) but only
+  while the host renders 50 frames/s; otherwise the match runs in slow motion. Opt-in. (3) Frame interpolation: not
+  done (no motion vectors in the GS stream; would need the native-renderer route in `docs/TODO.md`).
+- **Found on the way:** `PES6_SKIP_ENTRANCE=1` leaves the frame interval at 1 in the match (the skip bypasses the
+  code that doubles it), so every skip-entrance run so far drew the match at "50 Hz" and ran slower than real time
+  when the host could not keep up. The thin light straight lines on the pitch/stadium (reported by session 38) are
+  the shared diagonal of two-triangle quads drawn twice (inclusive edges with a 1e-4 epsilon, as the CPU backend) under
+  blending; at ×2 they are one fine pixel wide. Not changed (both renderers would have to switch to a fill rule).
+- No widescreen option in PES6 (searched all languages in `E_TEXT.AFS`: only "Adjust screen position" and camera
+  "Wide"); a projection patch was not attempted.
+- Try: `PS2X_GS_SCALE=2 recomp/play.sh`. Details: session 39 below.
+
+## 24 November: the match memory map (session 40)
+
+- **`docs/MEMORY_MAP.md` (new)**: where the match lives in RAM, with a confidence level per field, and
+  **`recomp/runtime/pes6_state.{h,cpp}` (new)**: reads it at every frame start (0x1210E0, once per vblank in the match)
+  and writes one JSON line per frame with `PES6_STATE_DUMP=<file>`. Hooked from `main.cpp` (2 lines); source list and
+  zlib in `recomp/CMakeLists.txt`. No runtime/ext change.
+- **Verified on captured frames [F]** (`work/mmap/verify_*.png`): the 22 player positions (0x58E5B0 + id·0x240, +0xE0),
+  the ball (`*0x3E7574` +0x10), the camera (world→screen at 0x3FB2B0 in render units = (−x, y, z)/5; eye/target at
+  0x520590/0x5205A0), the **skeletons** (player → info → model record → instance; pose layer 0 at instance +0x140, 19
+  bones × 0x110, joint = row 3 × ≈0.128 through the root matrix at instance +0x50), **the human-controlled player**
+  (player +0x47 = pad 0–7, 8 = AI; pad cursor table 0x592800, 8 × 0x28, +0x10 = player id), shirt numbers (squad
+  record +0x10 + 1), database ids (squad +0x46 → names in the option data), velocities (speed +0x1C, direction +0x28,
+  1/256 unit × 1.2 per vblank), the clock (0x591E0C, −1 per vblank in play, matches the HUD time).
+- Built on `ext/pes6decomp`'s names (match players, squads, ball, context, scene stack), which turned out to be right
+  wherever checked.
+- **Open [?]:** the score (0x591EF8[team] is the goal counter by its code, but writing it does not change the HUD;
+  no goal happened in the runs), play-state events (foul/throw-in/goal/replay/pause), the meaning of the action ids
+  (+0x16/+0x18), stamina scale (squad +0xD8 [I]), a per-matrix check of the VU1 bone palette, and where the AI
+  decides. Details: session 40 below.
+
+## 24 November: the broken faces and the player spikes fixed (session 38)
+
+- **Cause [F]: VIF0 was half emulated.** PES6 morphs faces (eyes, mouth, nose) and hands on **VU0**: the EE
+  (0x141660, called per morph target from 0x1414xx) sends a VIF0 packet `UNPACK V4-16` (the deltas) +
+  `UNPACK S-32` (the weight) + `MSCAL` + `FLUSHE`, then copies VU0 data memory to the scratchpad (toSPR, MADR
+  0x11004000) and adds each result vector to the base position whose index is in its W word; the sum is converted
+  (`VFTOI4`) and uploaded to VU1 as `UNPACK V3-32`. The runtime's VIF0 only wrote 32-bit UNPACKs (`vl == 0`) and
+  treated `MSCAL` as an unknown code that ended the packet, so **the morph microprogram never ran** and the morphed
+  vertices came out of stale VU0 memory: in a line-up close-up 2,095 of the player vertices of one frame had
+  position (0,0,0) (+ a few units), i.e. they sat on their bone's origin, and dozens of face triangles fanned into one
+  point under the chin. That is the "faccia sminchiata" (nose/mouth cone, eyes pulled apart) and the wedge spikes.
+  Stale indices from the same copy are very likely what corrupted a player model in session 31 [I].
+- **Fix (patch, `ps2_vif1_interpreter.cpp`, `ps2_runtime.cpp`):** VIF0 `UNPACK` now does every format (V1-V4 x
+  32/16/8, V4-5), USN, the write mask, MODE (offset/difference) with ROW/COL and STCYCL skipping/filling, same rules
+  as VIF1 (VU0 data memory = 256 qwords, no TOPS on VIF0); VIF0 `MSCAL`/`MSCALF`/`MSCNT` run the VU0 microprogram
+  synchronously on the EE context's COP2 registers (as `VCALLMS` does; ITOP from ITOPS). No header changed (relink
+  only); the VU1 AOT module is still valid (`loaded, 1096 compiled pair addresses`).
+- **Verified [F]:** same line-up shot before/after (`work/spk/compare/lineup_before_r2_006402.png` →
+  `lineup_after_f1_006404.png`; also `lineup_before_r1_006371.png`) and kick-off close-up
+  (`kickoff_before_r2_008004.png` → `kickoff_after_f1_008006.png`): normal faces and hands. Player vertices at the
+  origin in the dumped frame: 2,095 → 0. `PS2X_VU1_VERIFY=1 PS2X_GS_VERIFY=gpu` (400 s, menus → line-up):
+  VU1 800,000 programs and **VU0 16,384 programs** (the morph, which never ran before) with 0 mismatches,
+  470 GS snapshots with 0 pixels / 0 VRAM bytes different.
+- Not this bug: faint 1-pixel vertical/horizontal lines over the pitch in some match shots are in the before runs
+  too (pitch/board seams, GS side). VIF1's V4-5 UNPACK writes the 5-bit fields unshifted (PCSX2 shifts them to
+  8 bits); PES6 sends no V4-5 to VIF1 in the frames checked, so it was left alone. Details: session 38 below.
+
 ## 24 November: full speed in the window too, and the pad fixed (session 37)
 
 - **Why the window was slow while the headless runs reached 50 vblanks/s [F].** The window loop latched the displayed
@@ -1576,6 +1677,50 @@ Work files: `work/win/` (private PS2Recomp copy, runtime build `work/ps2runtime-
   8-vblank CROSS taps arrive as exactly one press each (`PS2X_PAD_LOG`). The double input and the GLFW fix could not
   be tested on the real pad (not connected); the cause is in GLFW's code as quoted.
 
+### Session 38: the face/hand spikes (VIF0 UNPACK formats and MSCAL, VU0 morph)
+
+Code: `recomp/patches/ps2recomp-local.patch` — `ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp` (VIF0 UNPACK, VIF0
+MSCAL/MSCALF/MSCNT, hook `g_ps2xVif0MscalHook`), `ps2_runtime.cpp` (installs the hook), plus two diagnostics.
+Work files: `work/spk/` (private PS2Recomp copy, runtime build `work/ps2runtime-build-spk`, `link.sh`, `run.sh`
+(deterministic, Metal), binaries `pes6_d1/d2` (diagnostics) and `pes6_f1` (fix), runs in `work/spk/runs/`,
+pictures in `work/spk/compare/`, analysis scripts below).
+
+- **How it was found.**
+  1. `PS2X_VU1_PROGDUMP` (new): VU state + VU1 data memory before and after every VU1 program in a vblank window
+     (`work/spk/progdump.py` reads it). A full VU disassembler (upper + lower, `work/spk/vudis2.py`, on the s_62 code
+     dump) gave the pipeline: entry 0x10 (B 0x160) = skinning with matrices premultiplied by the EE, formats by
+     `header.y/2`: rigid, 2, 3, 4 bones (weights ITOF12 in qword 2), and variants with a colour index in position W;
+     0x60/0x70 = lighting, 0x90 = UV transform, 0xd0/0x140 = projection, clipping, strips, XGKICK. Entry 0x150
+     (view matrix multiplied on VU1) is not used in these scenes. Position W of the matrices equals Z (the game puts
+     view Z in W for clipping): intended.
+  2. `work/spk/skincheck.py` recomputes the skinning in float64 from the input memory: **0 differences** over ~40k
+     vertices per frame (all formats), weights sum to 1, bone matrices orthonormal × model scale. So VU1 skinning
+     was right and so were the matrices.
+  3. `work/spk/stripplot.py` rebuilds the strips of program 0xd0 in screen space: in the face, many triangles of
+     one batch meet in one point under the chin (`work/spk/compare/strips_before_fan.png`). `findv.py`: dozens of
+     different vertices sit on that point; their input position (qword 0 of the record) is (0,0,0) or (1..10,0,0),
+     while normal, UV and colour index are normal.
+  4. `PS2X_VIF_LOG=<from>,<to>` (new): every VIF1 UNPACK in a window. Static meshes come as V3-16, these as
+     **V3-32** from the scratchpad: computed by the EE. The code that writes them (0x1415B0/0x1415F4: `LQC2`,
+     `VFTOI4.xyz`, `SQC2` over 0x70000000) and the morph loop above it (0x141660: VIF0 packet with
+     `UNPACK V4-16`, `UNPACK S-32` weight, `MSCAL 0x10`, `FLUSHE`; toSPR from VU0 memory; 0x103DA8 adds each record
+     to the base vector at its index) led to `PS2Memory::processVIF0Data`: UNPACK handled only `vl == 0` and
+     `MSCAL` fell into the "unknown code: stop" branch.
+- **Fix [F].** `vif0Unpack()` (all formats, USN, mask, MODE 1/2 with ROW, COL, STCYCL; V3 leaves W as VIF1 does) and
+  VIF0 MSCAL/MSCALF/MSCNT → `executeVU0Microprogram` on the current EE context (the scheduler's, else the main one),
+  synchronously, ITOP = ITOPS. No PS2Memory/PS2Runtime layout change (the hook is a global function pointer).
+- **Verification [F].** Before: runs `r1`, `r2`, `r3`; after: `f1` (330 s, frames every 10 vblanks), `v1`
+  (`PS2X_VU1_VERIFY=1 PS2X_GS_VERIFY=gpu`, 400 s: VU1 800,000 programs, VU0 16,384, 0 mismatches; 470 snapshots
+  identical), `h1` (the rebuilt `work/harness-build/pes6_headless` with the AOT module: loads, 1096 pairs).
+  Player vertices at (0,0,0) in the dumped frame 6400: 2,095 → 0 (crowd billboards keep their small offsets, as
+  before). Pictures: `work/spk/compare/` (line-up and kick-off, before/after).
+- **Left:** faint straight lines over the pitch in some shots (present before the fix; GS seams, not geometry);
+  VIF1 V4-5 not shifted to 8 bits (unused here); VIF0 MSCAL runs to the end at once (no VU0 busy time; the game
+  waits with FLUSHE anyway).
+- **Tools added:** `PS2X_VU1_PROGDUMP=<file>,<vblank from>,<vblank to>[,<pc hex>...]`, `PS2X_VIF_LOG=<from>,<to>`;
+  scripts `work/spk/{progdump,skincheck,bonecheck,bonepair,meshplot,frameplot,stripplot,findv,montage}.py`,
+  `work/spk/vudis2.py`.
+
 Earlier analysis, kept for the record: `PS2X_GS_TEXDUMP=<dir>` (new) dumps every indexed
 texture through its CLUT plus prims/transfer logs. The glyph cache (PSMT4 128×128 at TBP 0x2040, re-uploaded whole
 every frame from EE RAM) is intact but every glyph sits 16 texels (8 bytes) right of where the game's UVs expect
@@ -1599,6 +1744,191 @@ so Rosetta itself works. While it hangs, `syspolicyd` logs `Unable to initialize
 still `0181` (the "user approved" bit 0x40 is not set), and still no `~/Library/Application Support/PCSX2`
 exists, i.e. the app never got as far as writing settings when opened by hand either [I]. Route stopped as
 instructed; quarantine not touched.
+
+### Session 39: internal resolution, progressive picture, frame rate
+
+Code: in `recomp/patches/ps2recomp-local.patch` — `gs/hw/gs_hw_renderer.cpp` (planes, `GSF_HITEX`, per-plane CPU
+backends, high-resolution presentation, `PS2X_GS_RTTLOG`), `gs/hw/gs_metal_device.mm` (high-resolution pipeline and
+pass, plane snapshots), `gs/hw/gs_hw_shader_common.h` (sample position as a parameter of `gs_shade`; `GS_HIRES`
+sampling), `gs/hw/gs_hw_device.h`, `gs/hw/gs_hw_present.h`, `include/runtime/gs/gs_hw_renderer.h`,
+`include/runtime/gs/gs_cpu_backend.h` (`PresentInPlace`), `gs/gs_cpu_backend.cpp` (deinterlace default),
+`ps2_runtime.cpp` (window draws the high-resolution picture, `hframe_*.png` captures), `Kernel/EeScheduler.cpp` +
+`Kernel/Syscalls/System.cpp` (`PS2X_VBLANK_HZ=auto`). No header the generated code includes changed. Harness:
+`recomp/runtime/pes6_overrides.cpp` (`PES6_FRAME_INTERVAL_MAX`/`_LOG`). Work files: `work/upscale/` (private
+PS2Recomp copy and baseline `base/`, runtime build `work/ps2runtime-build-up`, `link.sh`, `run.sh`, `det.sh`, `seq.sh`,
+`gpuframe.py`, `tools/sbs.py`, game.ovl disassembly `game.dis`, runs in `runs/`).
+
+- **What PES6 draws into and reads back [F]** (`PS2X_GS_RTTLOG=1`, run `runs/rtt1`, 420 s, menus → entrance → match →
+  training): render targets FBP 0x000 (CT32, FBW 8) with Z at 0x0C0 (Z16S), FBP 0x080 (CT16S, the display), plus a few
+  single clears; one render-to-texture signature, the frame→display copy: `prim6 T 0000/8/00 512x512 lin0 -> F 080/8/0a
+  abe1 al44`, sprites x −0.5..31.5 (+32 steps) × y −0.5..511.5 with u 0..32, v 0..512 (point sampling, 1:1, blended with
+  the frame's alpha). Nothing else. The VIF1 read-back after the entrance (session 22) is the only CPU read.
+- **Design** (`docs/GS_METAL.md`, "Higher internal resolution"): planes of local memory; plane 0 is local memory itself,
+  planes 1..N²−1 one extra buffer; one high-resolution pass per segment replaces the native pass; `gs_shade` takes the
+  sample point (natively `x+0.5` as before, every term exact, so scale 1 is unchanged); `GSF_HITEX` primitives
+  (texture pages last written by a draw, page map cleared by uploads) sample the planes as one N× texture; uploads
+  write every plane; CLUTs and uploaded textures are read from plane 0; local-to-local, clears, single writes and
+  CPU uploads run on every plane (one `GSCpuBackend` per plane); presentation runs the CPU presenter on each plane in
+  parallel and interleaves; the async snapshot copies only the bytes the display reads from planes 1... A first
+  version kept an exact native pass next to the planes: at ×2 that pass was half of the GPU time (51 ms per match
+  frame vs 41 without), so native local memory now holds plane 0's samples when N > 1.
+- **Identity at scale 1 [F]:** `PS2X_GS_VERIFY=gpu`, deterministic, `runs/v1` (no skip: menus, entrance, 215
+  snapshots) and `runs/v2` (entrance skipped: match, 257 snapshots): 0 differing pixels, 0 differing bytes.
+- **GPU cost [F]** (`det.sh`, deterministic, entrance skipped, `PS2X_GS_METAL_TIMING`; `gpuframe.py` = GPU busy time
+  per game frame in 2-s windows with ≥3000 primitives per frame; the GPU was shared with other agents' Metal/Vulkan
+  tests and the load average was 30–120, so treat as indicative):
+
+  | scale | match, GPU ms per frame (median / p90) | all phases (median) |
+  |---|---|---|
+  | 1 (`d1`) | 23.8 / 41.2 | 15.4 |
+  | 2, first version with native pass (`d2`) | 51.1 / 65.2 | — |
+  | 2, all samples in plane 0 (`d2s`, measurement only) | 38.5 / 58.5 | — |
+  | 2 (`d2n`, final) | 40.7 / 59.0 | 18.9 |
+  | 3 (`d3n`) | did not reach the match in 240 s | 35.0 |
+  | 4 (`d4n`) | did not reach the match in 240 s | 45.3 |
+
+  A match frame has 40 ms at 25 frames/s: ×2 is at the limit on this M3, ×3/×4 are not playable in the match.
+  Real time (play.sh conditions, `seq.sh`, no entrance skip, load average 12–40 during the runs, so far below the
+  session-36/37 numbers for both): menus ×1 47.5 / ×2 45.8 images/s (21% paced sleep each); match ×1 7.7 / ×2 7.0
+  images/s, both limited by the shared CPU, not by the scale. Window at ×2: 45 presentations/s, latch 16 ms per vblank
+  (the 4 plane presentations + interleave on the window thread; ×1: 2.4 ms).
+- **Progressive [F]:** SMODE2 = 1 (interlaced, field mode); both circuits read FBP 0x80 with the same DBX/DBY, the
+  presenter places both at the top-left (the DY 73/72 offset that makes the console's two-line flicker filter is not
+  emulated), so blending them changes nothing and `weave` = the whole progressive frame the game drew. Default now
+  `off`; `bob`/`adaptive`/`blend`/`double` remain.
+- **Frame rate [F/I]:**
+  - The main loop (0x13E5C8) waits until `interval` vblanks have passed (byte 0x4FDC11, mode 0x4FDC12, setter
+    0x13E2D0); menus 1, the match doubles it (game.ovl 0xC394FC–0xC3952C: saves the old value, sets 2× and mode 2);
+    `PES6_FRAME_INTERVAL_LOG=1` shows 2 during the entrance and match of a normal run.
+  - The logic advances `interval` steps per drawn frame (e.g. 0x13AE70 loops `interval` times; session 40: the clock
+    0x591E0C goes −1 per vblank). Check [F]: with interval 1 (`runs/fa`) the HUD clock advanced 33 s in ~188 drawn
+    frames = 5.7 steps per HUD second, i.e. 30,800 steps = 10.3 min at 50 steps/s for 90 HUD minutes: PES6's default
+    10-minute match. So one step = one vblank and drawing every vblank keeps the game speed.
+  - `PES6_FRAME_INTERVAL_MAX=1` (new, opt-in) caps the byte where the wait reads the counter (0x14AAA0): the match is
+    then drawn at 50 images/s. It needs twice the per-second work of today's match (session 36/37: 25 frames/s with
+    ~26% paced sleep, i.e. ~34 frames/s at most); below 50 the match runs slower than real time. Not the default.
+  - 60 Hz: the boot dialog offers NTSC (60Hz) (`E_TEXT.AFS` entry 1, all languages). `PS2X_VBLANK_HZ=auto` makes the
+    runtime follow SetGsCrt (videoMode 2 → 59.94 Hz, 3 → 50 Hz). Checked [F] (`runs/n60`, pad script
+    `work/upscale/pad/ntsc_probe.txt` = DOWN, DOWN, CROSS on the dialog, then the usual script): the game calls
+    SetGsCrt(NTSC), the dialog shows "Current Video Mode: NTSC(60Hz)", the runtime switches to 59.94 Hz, menus run at
+    60 images/s (54.9 counted), the match keeps interval 2 (30 images/s target) and draws a normal 512×448 picture.
+    Speed in the match could not be judged under the load (14 images/s, as low as PAL then).
+  - Frame interpolation: not attempted (the GS stream has no motion information; the clean route is the native
+    renderer in `docs/TODO.md`, which can interpolate the 50 Hz logic state).
+  - `PES6_SKIP_ENTRANCE=1` bypasses the doubling: those runs drew the match at interval 1.
+- **Seams [F]:** the thin light straight lines (most visible across the stadium and on full-screen overlays) are the
+  shared diagonal of two-triangle quads covered by both triangles (inclusive edges + 1e-4 epsilon, the CPU backend's
+  rule, kept for bit-identity) and blended twice. At ×2 they are half as wide. A fill rule (GS: top-left) in both
+  renderers would remove them; left for later (`docs/TODO.md`).
+- **Widescreen:** no 16:9 option in the game (all `E_TEXT.AFS` languages searched); not patched.
+- **Pictures** (native left, enlarged without filtering; ×2 right; run `runs/r2`): `work/upscale/compare/`
+  `menu_{crop,full}.png`, `ingresso_*.png` (entrance), `schieramento_*.png` (line-up), `primo_piano_*.png` (close-up),
+  `partita_larga_*.png` (match camera). Edges, net, stadium truss, lines and players are sharp; HUD text and 1:1 sprites
+  are unchanged in shape (no seams between the 32-pixel strips of the frame copy or between HUD sprites). The faces in
+  these captures are still the pre-session-38 ones (the private tree did not have that fix).
+
+### Session 40: the match memory map
+
+Files: `docs/MEMORY_MAP.md`, `recomp/runtime/pes6_state.{h,cpp}`, 2 lines in `recomp/harness/main.cpp`, source + `z`
+in `recomp/CMakeLists.txt`. Work files `work/mmap/` (private build `pes6_mm` from a snapshot of the harness objects
+and runtime libraries in `work/harness-build-mm`, `build.sh`, `run.sh`, analysis scripts, verification pictures,
+pruned RAM images `runs/m2ram`, `runs/m5ram`).
+
+- **Method.** RAM images (gzip, `PES6_STATE_RAMDUMP`) at chosen frame starts, also 48 consecutive frames, next to the
+  frame captured at the same vblank; overlays of every field on the frame. Clock and speeds checked as series.
+- **Findings worth knowing beyond the map:**
+  - The match logic steps **every vblank** (50 Hz), the picture is drawn at 25 Hz.
+  - The camera module matrices (session 16): 0x3FB230 is world→view, **0x3FB3B0 is its inverse** (view→world; its
+    translation row is the eye), 0x3FB2B0 = world→screen. Render units = game units (−x, y, z)/5.
+  - The headless capture is the 512×512 display buffer: pixel = GS coordinate − 1792 on both axes.
+  - Pose layer 0 is what is drawn; the per-part skinning palettes (part instance +0x1C, 19 × 4×4, per-axis
+    player scale) lag one drawn frame behind at the frame start.
+  - `PES6_SKIP_ENTRANCE=1` with `mc_cross_all.txt` reaches the match scene at vblank ~4170 (vs ~8230 with the
+    entrance); with `PES6_STATE_MATCHREL=1` the dump windows count from the match start.
+- **Not done:** the VU1 per-matrix comparison (`PS2X_VU1_PROGDUMP` exists only in the `ps2runtime-build-spk`
+  library; the run with it was too slow on the loaded machine: load average ~105, 20% of real time); a run with a
+  goal; play-state events; AI decision point (the readers of +0x47 are listed in the map).
+- **Switches added:** `PES6_STATE_DUMP`, `PES6_STATE_EVERY`, `PES6_STATE_ALL`, `PES6_STATE_RAMDUMP`,
+  `PES6_STATE_LOG`, `PES6_STATE_POKE`, `PES6_STATE_MATCHREL` (see the map).
+
+### Session 41: local multiplayer, up to 8 controllers (multitap)
+
+Code: in `recomp/patches/ps2recomp-local.patch` — `ps2xRuntime/src/lib/Kernel/Stubs/Pad.{cpp,h}` (libpad HLE per
+port *and* slot, plug/unplug, libmtap HLE), `ps2_pad.cpp` (host side: all pads, assignment, keyboard), `ps2_pad_host.h`,
+`ps2_pad_gc.mm` (all GameController.framework pads), `ps2_runtime.cpp` (pad scripts per controller). Harness: new
+`recomp/runtime/pes6_mtap.cpp` (binds the game's libmtap by address), one call in `pes6_overrides.cpp`, one source in
+`recomp/CMakeLists.txt`. No header the generated code includes changed (relink only). New pad scripts
+`recomp/harness/pad/mp_exh_8pads.txt`, `mp_ml_8pads.txt`. Work files: `work/mp/` (private PS2Recomp copy
+`PS2Recomp/` + `base/`, runtime build `work/ps2runtime-build-mp`, `link.sh` = harness-build objects + private runtime
+into `work/harness-build-mp`, `run.sh`, scripts in `pad/`, runs in `runs/`, screenshots `*.png`).
+
+- **How PES6 finds controllers [F]** (static analysis of the resident ELF, confirmed by the runs):
+  - The pad manager (0x155510) calls `sceMtapInit` (0x154CB8) until 1, `scePadInit`, `sceMtapPortOpen(0)` and `(1)`
+    until 1, then `scePadPortOpen(port, slot)` for 2 ports × 4 slots into 8 records of 320 bytes at 0x50D8C0
+    (index port·4+slot). At start-up (0x2E9380) it also opens libmtap ports 2 and 3 (the memory-card side of a
+    multitap) and retries until they answer 1.
+  - libmtap is Sony's newer single-server version: SIF RPC 0x80000900, function 1 PortOpen, 2 PortClose, 3
+    GetConnection, 4 (two arguments, unused here), 5 module version (wants 0x31x), 6 set the shared status buffer.
+  - 0x155140 builds the connected-slot mask (gp−0x5B38): per controller port, `sceMtapGetConnection == 1` → slots
+    A-D (0xF << 4·port), else slot A only. It runs at boot and again from three places in menus (0x24A418, 0x26B804,
+    0x26BA7C), so the multitap is re-detected.
+  - Every frame 0x154550 reads 8 logical controllers through 0x1551D0: logical → record by the table at 0x3C73A0 =
+    {0,4,1,2,3,5,6,7}, i.e. **controller 1 = port 1 slot A, 2 = port 2 slot A, 3-5 = port 1 slots B-D, 6-8 = port
+    2 slots B-D**; `scePadGetState` per slot, the mode set-up (0x155680) when a pad becomes stable, `scePadRead`.
+  - Before: libpad was HLE'd for slot A only (`kPadSlotCount = 1`), the multitap went to the real MTAPMAN.IRX in the
+    IOP interpreter, which has no SIO2 to talk to; and port 2 read the same host pad as port 1 (headless scripts drove
+    both ports alike).
+- **What the runtime does now:**
+  - libpad HLE per port/slot (2 × 4). A slot is plugged in when a host controller sits there (window), or when the
+    pad script drives it (headless); `scePadGetState` reports DISCONNECTED otherwise. Plugging in/out is seen by the
+    game: the slot restarts digital and the game's pad task sets it to analog again (`[pad] game: port N slot X
+    controller plugged in/unplugged`). `scePadGetSlotMax` = 4 behind an open multitap.
+  - libmtap HLE (`sceMtapInit/PortOpen/PortClose/GetConnection` in Pad.cpp, bound by address in
+    `pes6_mtap.cpp`): ports 0-3 open; GetConnection = 1 for a controller port with the multitap (`PS2X_MULTITAP=both`
+    default, `1`, `2`, `none`), 0 for the memory-card side (cards stay single). The memory-card screen then says
+    "slot 1-A" [F] (loading/saving was not tried with it).
+  - Host side (`ps2_pad.cpp`, window thread): all GLFW joysticks 0-15 (read with `glfwGetGamepadState`, raylib's
+    limit of 4 pads no longer applies) or all GameController.framework pads (`PS2X_PAD_SOURCE=gc`). A pad that
+    appears takes the controller number it had before in this session if free, else the lowest free one; a pad
+    that disappears frees it. Log: `[pad] controller 2 (port 2 slot A) <- gamepad 1 "..." guid ..., mapped as a
+    gamepad` / `[pad] controller 2 (port 2 slot A): ... disconnected`. Controller 1 is always plugged in.
+    `PS2X_PAD_KEYBOARD=shared` (default, as before: keyboard drives controller 1 together with its pad),
+    `=<1-8>` (keyboard is its own controller there; pads skip that number), `=off`. Presses are latched per
+    controller as in session 37.
+  - Pad scripts: `P<n>:` (n = controller 1-8) or `1A`..`2D:` before the button list, e.g. `3100 8 P2:LEFT`;
+    controllers named anywhere in the script are plugged in from the start, `PS2X_PAD_CONNECT=P2,P3,...` plugs in
+    idle ones, `UNPLUG` pulls one out for the hold time. `PS2X_PAD_LOG=1` now logs every controller (`1A`, `2A`,
+    `1B`...).
+- **Exhibition [F]** (runs `work/mp/runs/exh2`, `exh6`, deterministic `PS2X_REALTIME=`, `PES6_SKIP_ENTRANCE=1`):
+  8 controllers in Player Settings (`work/mp/exh_player_settings_8pads.png`); controllers 1-4 moved to HOME, 5-6 to
+  AWAY, 7-8 left in the middle (`exh_player_settings_4home_2away.png`); in the match **cursors 1, 2, 3, 4 on the
+  home team and 5, 6 on the away team** (`exh_match_6cursors.png`, `_b.png`). 1P vs 2P without multitap
+  (`PS2X_MULTITAP=none`, run `exh5`): cursors 1 and 2. One run (`exh3`, controller 2 pressed CROSS on its row in
+  Player Settings just before controller 1 confirmed) had only cursor 1 in the match; without that press all
+  cursors were there. Not investigated further [?].
+- **Master League [F]** (runs `ml2`-`ml7`, script `mp_ml_8pads.txt`): ML → New Game opens its own Player Settings
+  screen first. **All 8 controllers can stand on HOME (the user's club)** (`work/mp/ml_player_settings_8home.png`);
+  a controller pushed towards AWAY does not move there (`ml_player_settings_7home_8away_refused.png`): in ML the
+  opponent is always the CPU.
+  **In the first ML match (run `ml7`, kick-off at vblank ~10400) all 8 cursors 1-8 are on the user's team**
+  (`work/mp/ml_match_8cursors.png`, `_b.png`; the radar shows 8 coloured rings). So the whole group can play the
+  same career together, up to 8 people.
+- **Route through a new ML in scripts** (useful later): New Game is UP from "Load Data"; the 7 environment questions
+  and the team/league screens take CROSS; the "Topics" help list after the league intro is left with UP (wraps to
+  OK) + CROSS (CROSS on a topic opens its text, CIRCLE closes it); the ML hub starts on Locker Room, LEFT once =
+  "To next match".
+- **Not tested:** real pads (only one Nimbus exists here and it was not connected): the GLFW/GameController
+  multi-pad code, hot-plug of real devices and the keyboard as its own controller ran only as far as the build;
+  the single-pad case goes through the same new code. Whether a new ML asked for Player Settings again before
+  later matches, and what "Load Data" of an ML save shows, was not checked [?].
+- **Shared build [F]:** `work/harness-build/pes6_headless` (rebuilt 15:37 from ext with this work and the other
+  sessions' changes) gives the same 8 controllers and 6 cursors with `mp_exh_8pads.txt`
+  (`work/mp/exh_match_6cursors_official_build.png`, run `work/mp/runs/official`).
+- **Hot-plug as the game sees it [F]** (run `unplug`, `pad/unplug.txt`): controller 3 pulled out on Player Settings
+  → its row empties (`work/mp/exh_controller3_unplugged.png`); plugged in again 200 vblanks later → its icon is back
+  (`exh_controller3_replugged.png`); log `[pad] game: port 1 slot B controller unplugged / plugged in`.
+- **Speed note:** the machine was heavily loaded (load average up to ~115) by other work; real-time runs then
+  drift against vblank-timed scripts (loads take more vblanks), so all verification runs here are deterministic.
 
 ## Where things stand
 

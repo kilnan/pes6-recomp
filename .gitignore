@@ -25,3 +25,7 @@ bios/
 # memory card contents (game saves) live in host folders and are never committed
 mc0/
 mc1/
+
+# the app made by "Build PES6.command" (recomp/app/build_app.py): it contains the game, never commit it
+*.app/
+.*.app.partial/

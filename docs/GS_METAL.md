@@ -138,6 +138,47 @@ Identity: the synthetic test passes byte for byte; `PS2X_GS_VERIFY=gpu` runs the
 (`gs_hw_shader_ref.h`) as a shadow renderer on the same commands (status file, session 36). `PS2X_GS_METAL_REF=1`
 makes the session-35 shader the main one (fallback).
 
+## Higher internal resolution: planes of local memory (session 39, `PS2X_GS_SCALE=N`)
+
+What PES6 renders into, and reads back as a texture, was measured first (`PS2X_GS_RTTLOG=1`, 420 s through menus,
+entrance, match and training): two render targets only, the 3D frame (FBP 0x000, CT32, 512 wide, Z16S at 0x0C0) and the
+display buffer (FBP 0x080, CT16S); and **one** render-to-texture pattern, the copy of the frame into the display buffer:
+sixteen 32x512 sprites, point sampled, texels mapped 1:1 to pixels, blended with the frame's alpha. No shadow maps, no
+blur or bloom chain, no half-resolution post-processing, no CLUT taken from a drawn buffer. Besides that the game reads
+the display buffer back once after the entrance (VIF1 DIR=0, 253 rows: the freeze frame while the match loads) and
+uploads it again.
+
+Design (the ParaLLEl-GS idea, kept inside this renderer's "local memory is the truth" model):
+
+- Local memory exists N^2 times, all in the real swizzled layout: **plane** `i + j*N` holds every pixel as sampled at
+  `(x + (i + 0.5)/N, y + (j + 0.5)/N)` instead of the pixel centre. Plane 0 *is* the runtime's local memory; planes
+  1..N^2-1 are one extra Metal buffer ((N^2-1) x 4 MiB).
+- With N > 1 the device draws every segment once, at N times the size, instead of the native pass: fine pixel
+  `(fx, fy)` = native pixel `(fx/N, fy/N)` of plane `(fx%N) + (fy%N)*N`. The fragment shader is the same GS pipeline
+  (`gs_shade` takes the sample position as a parameter; natively it is `x + 0.5` as before), so coverage, Z, colour,
+  fog, UVs are evaluated at the sub-pixel position: geometry edges and textures get the extra detail. One fine pixel is
+  one memory location of one plane, so the raster order group orders exactly the same-pixel accesses.
+- Sprites keep native-pixel coverage (their corners are whole native pixels): adjacent sprites and HUD strips cannot open
+  gaps, and 1:1 HUD text stays crisp (`floor(u)` of a 1:1 sprite gives the same texel in every sample).
+- Uploads and CLUTs: an upload quad writes its pixel into every plane, so uploaded textures and palettes are identical in
+  all planes and are read from plane 0. CLUT entries are read from plane 0.
+- **Drawn textures** (render-to-texture): the renderer keeps a page map of where draws wrote (`m_hiDetail`, cleared by
+  uploads). A textured primitive touching such pages gets `GSF_HITEX`: it samples the planes as one N-times larger texture
+  (fine texel `T = floor(u*N)` point, `u*N - 0.5` bilinear; fine texel `T` = native texel `T div N` of plane `T mod N`;
+  clamp at fine resolution, repeat per native texel). For PES6's frame copy this maps every fine pixel exactly onto the
+  fine texel rendered for it, so the display buffer is a full N-times copy of the frame.
+- CPU-side operations (local-to-local transfers, clears, single writes, uploads outside 2048x2048) run on every plane
+  with one CPU backend per plane, so a copied area keeps its detail. Local-to-host (the read-back) reads plane 0.
+- Presentation: every plane is presented with the normal CPU presenter (circuits, PMODE, deinterlacing), in parallel
+  (`dispatch_apply`), and the N^2 pictures are interleaved into one `N*w x N*h` picture (`gsHwHiResFrame`), which the
+  window draws (bilinear) and the headless capture writes as `hframe_<vblank>.png` next to `frame_<vblank>.png`. The
+  asynchronous snapshot also copies, from planes 1.., only the bytes the display reads.
+
+Consequences: with N > 1 native local memory holds the samples of plane 0 (a quarter-pixel off the pixel centre at
+2x) instead of the exact native rendering; the CPU read-back and the freeze frame see that (invisible), and
+`PS2X_GS_VERIFY` comparisons are only meaningful at scale 1. With N = 1 nothing of this runs: same pipeline, same
+passes; verified identical (status file, session 39).
+
 ## Switches
 
 | Switch | Effect |
@@ -153,6 +194,9 @@ makes the session-35 shader the main one (fallback).
 | `PS2X_GS_METAL_INFLIGHT=n` | command buffers in flight (default 3) |
 | `PS2X_GS_METAL_FULLRT=1` | every pass 2048×2048 (session 35) instead of fitted to its quads |
 | `PS2X_GS_METAL_EXP=...` | measurement only, wrong output: `noop`, `cover`, `notex`, `nowrite`, `norog` |
+| `PS2X_GS_SCALE=N` | (2..8, session 39) render at N times the resolution in N^2 planes of local memory; default 1 = native, unchanged |
+| `PS2X_GS_HIRES_EXP=sameplane` | measurement only (wrong output): every high-resolution sample in plane 0 |
+| `PS2X_GS_RTTLOG=1` | (study) textured primitives that read pages last written by a draw, and all render targets, every 10 s |
 | `PS2X_GS_HWSTATS=1` | now also pixel areas per 2 s (quads, covered, textured, bilinear, paletted, 32-bit CLUT, blended, Z-tested) |
 
 ## Adding an OpenGL 4.6 or Vulkan device (Windows)

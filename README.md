@@ -1,13 +1,112 @@
 # pes6-recomp
 
-Private project: a static recompilation of **Pro Evolution Soccer 6 for PlayStation 2 (Europe,
-SLES-54203)** into a native program, starting with the offline game (PAL, exhibition match, network
-stubbed). Status: early. All 22 offline code images are translated and linked; headless, the game boots
-through console and middleware start-up, mounts its archives and loads its first overlay. The screen is
-still black. See `docs/PHASE2_STATUS.md` for the current state.
+A static recompilation of **Pro Evolution Soccer 6 for PlayStation 2 (Europe, SLES-54203)** into a native Mac
+program. The game's MIPS code is translated to C++ ahead of time and compiled for Apple silicon; the PS2 hardware
+around it (graphics synthesizer, vector units, sound chip, I/O processor) is provided by the
+[PS2Recomp](https://github.com/ran-j/PS2Recomp) runtime with our patches. It is not an emulator of the main CPU.
 
-**This repository contains no game data and no generated code.** Everything derived from the disc lives
-under ignored folders and is regenerated from your own disc image.
+Status: **playable** on Apple silicon Macs: menus, exhibition matches and training at full PAL speed, with sound and a
+gamepad or the keyboard. Offline only. See "What works" below and `docs/PHASE2_STATUS.md` for the details.
+
+**This repository contains no game data and no generated code.** Everything derived from the disc is made on your
+own Mac from your own disc image, and stays there.
+
+Italiano: [docs/PLAY_IT.md](docs/PLAY_IT.md).
+
+## Play it
+
+You need:
+- a Mac with Apple silicon (M1 or newer); tested on macOS 27;
+- **your own copy of the European PAL disc of Pro Evolution Soccer 6 (SLES-54203)**, as an `.iso` image made from
+  your disc. Other releases (USA *Winning Eleven: Pro Evolution Soccer 2007*, Japanese *Winning Eleven 10*, other
+  PAL versions) do not work: the recompilation is made for this disc's exact code. Do not download the game;
+- the Xcode Command Line Tools (`xcode-select --install`) and CMake and Ninja (with [Homebrew](https://brew.sh):
+  `brew install cmake ninja`);
+- internet access for the first build (it downloads PS2Recomp and its libraries from GitHub, never game data),
+  about 2.5 GB of free disk space and about 40-60 minutes.
+
+Then:
+1. Download this repository (`git clone https://github.com/kilnan/pes6-recomp`, or "Code > Download ZIP").
+2. Double-click **`Build PES6.command`** (if macOS refuses to open it: right-click > Open). It checks the tools and
+   says how to install anything missing (it installs nothing itself), asks for your disc image, checks that it is
+   the right disc (serial and SHA-1 of the game code), builds, and makes **`PES 6.app`** in the same folder.
+   Stopped half-way? Run it again: it continues from the step it was on.
+   From a terminal: `"./Build PES6.command" --iso <your.iso>` (`--help` for the options).
+3. Double-click `PES 6.app` (you can move it to Applications). Close the window to quit.
+
+The app contains the game recompiled from your disc and a copy of your disc image (an APFS clone: no extra space on
+the same disk). It is for your own use: do not share it.
+
+Where things are:
+- saves (the memory card): `~/Library/Application Support/PES6 Recomp/mc0/`
+- settings (volume, pad, renderer): `~/Library/Application Support/PES6 Recomp/settings.txt` (made on the first start,
+  with explanations)
+- log: `~/Library/Logs/PES6 Recomp/play.log` (the run before: `play.previous.log`)
+
+Controls:
+
+| PS2 pad | Keyboard | Gamepad |
+|---|---|---|
+| D-pad | arrow keys | D-pad |
+| Left stick | - | left stick |
+| Cross / Circle / Square / Triangle | Z / X / A / S | south / east / west / north button |
+| L1 / R1 | Q / W | left / right shoulder |
+| L2 / R2 | 1 / 3 | left / right trigger |
+| Start | Enter | menu button |
+| Select | Right Shift | view/back button |
+
+**Several players (up to 8):** every connected gamepad (also one plugged in while the game runs) becomes the next free controller in PES6's order: 1 = port 1, 2 = port 2, 3-5 and 6-8 = the (emulated) multitaps on ports 1 and 2; a pad that is reconnected gets its number back, and `play.log` says which pad is which (`[pad] controller N ...`). The keyboard drives controller 1 too; `PS2X_PAD_KEYBOARD=2` (in settings.txt) makes it controller 2 of its own. In the game each player moves their pad icon to a side on the Player Settings screen; in Master League all on the left = all on your team (tested with 8 controllers). Tested with scripted pads, not yet with several real ones.
+
+The gamepad is the first one macOS sees (pad support was developed with an MFi pad, a SteelSeries Nimbus). If buttons are wrong, `recomp/pad_calibrate.sh`
+writes a mapping for your pad; copy the file it writes to `~/Library/Application Support/PES6 Recomp/gamepad_mappings.txt`.
+
+### What works and what does not
+
+Works (tested): boot, menus, an exhibition match from team choice through the entrance to the match, training after
+it, at full PAL speed (50 Hz, 25 game frames per second in a match, as on the console); saving and loading the option
+file on the memory card; sound (music, effects, crowd; the commentary clips are decoded and mixed but were not
+listened to one by one).
+
+Known limits:
+- **Offline only**: the network modes are left out.
+- The intro movies are skipped (`PES6_PLAY_MOVIES=1` in settings.txt to try them).
+- Native PS2 resolution, 4:3, interlaced output shown line-doubled; no upscaling yet.
+- Faint one-pixel lines over the pitch in some camera shots.
+- Spikes on players' faces and arms: fixed on 24 November (session 38); an app built from an older version shows
+  them, so update and build again.
+- Sound: very loud moments (goals) can clip; the SPU2 emulation uses a simpler interpolation than the console.
+  If the Mac is too busy to keep the game at full speed, the sound gets short gaps.
+- Master League and other long modes have not been played through in testing; they run the same code as the
+  rest, but expect surprises.
+- Only Apple silicon Macs. No Windows or Linux app yet.
+
+Problems: look at the log first; bug reports are welcome as GitHub issues (never attach game files or your app).
+
+## How it was made and how it is verified
+
+This project was written with Claude (Anthropic's AI model, through Claude Code) under the direction of the
+author, who chose the goals, ran and played the builds and decided what to keep. The AI wrote most of the code,
+the analysis and the notes. That is why the verification below matters: it does not rely on anyone's word that a
+change is right.
+
+- **Bit-for-bit checks.** The fast paths are compared, in the same run, against slower reference implementations:
+  - the GPU renderer (Metal) against the CPU renderer: `PS2X_GS_VERIFY` compares every snapshot of the PS2's video
+    memory; 902 snapshots from boot through menus, entrance, match and training with 0 pixels and 0 bytes different;
+  - the fast VU1 executor (and the VU1 code compiled ahead of time) against the reference interpreter:
+    `PS2X_VU1_VERIFY=1` runs every vector-unit program on both and compares registers, flags, pipelines, cycle
+    counts, VU memory and every packet sent to the GS; 0 mismatches over millions of programs (VU0 too, since
+    session 38);
+  - the sound: the music stream the game sends to the emulated sound chip matches an independent decode of the same
+    track (correlation 0.99999).
+- **Facts and guesses are kept apart.** The notes mark each claim as found [F] (seen in code, logs or measurements),
+  inferred [I] or unknown [?].
+- **The session diary**, with every change, measurement, dead end and open question, is in
+  `docs/PHASE2_STATUS.md` (newest first); feasibility and design in `docs/PHASE0_REPORT.md`,
+  `docs/PHASE1_REPORT.md`, `docs/DESIGN_OVERLAYS.md`, the GPU renderer in `docs/GS_METAL.md`, the plans in
+  `docs/TODO.md`.
+- Limits of this: the checks prove that the fast paths equal the reference ones, not that the reference emulation
+  equals a real PS2. Where the two could differ, the notes say so; comparisons with PCSX2 were made for some
+  questions, not for everything.
 
 ## Layout
 
@@ -18,14 +117,16 @@ under ignored folders and is regenerated from your own disc image.
 | `recomp/tools/` | yes | per-image recompilation and post-processing |
 | `recomp/runtime/` | yes | multi-image dispatch, loader hook, ISO file lookup, game overrides |
 | `recomp/harness/` | yes | headless test program, SDK binding lists, subset seeds |
-| `recomp/patches/` | yes | our changes to PS2Recomp, as a patch |
+| `recomp/patches/` | yes | our changes to PS2Recomp, as patches (local, audio) |
+| `recomp/app/` | yes | the app builder (`build_app.py`, run by `Build PES6.command`), the app's launcher, the icon drawing |
 | `disc/` | no | your disc image (`*.iso`) |
 | `bios/` | no | your console BIOS dump, only for PCSX2 reference runs |
 | `elf/` | no | `SLES_542.03` copied from the disc |
-| `work/` | no | extracted files, function maps, generated C++, builds, logs |
+| `work/` | no | extracted files, function maps, generated C++, builds, logs (`work/app-build/`: the app builder's state and logs) |
+| `PES 6.app` | no | the app the builder makes |
 | `ext/` | no | third-party checkouts: PS2Recomp, pes6decomp |
 
-## Regenerate everything
+## Regenerate everything (developers)
 
 Requirements: macOS or Linux, Python 3, CMake, Ninja, a C++20 compiler, `bsdtar`, git.
 Put your own disc image in `disc/`, then:

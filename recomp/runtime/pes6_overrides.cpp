@@ -17,6 +17,7 @@ namespace pes6
 {
     extern bool g_enterActive; // pes6_images.cpp
     void isoSearchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime); // pes6_iso.cpp
+    void installMultitap(PS2Runtime &runtime);                                   // pes6_mtap.cpp
 
     namespace
     {
@@ -317,6 +318,33 @@ namespace pes6
             });
             std::cerr << "[pes6] override 0x1210E0: frame start sets the entrance skip flag (PES6_SKIP_ENTRANCE)" << std::endl;
         }
+        // Session 39, frame rate. The main loop (0x13E5C8) waits until `interval` vblanks have passed since the last frame
+        // (byte 0x4FDC11, mode byte 0x4FDC12; set through 0x13E2D0); menus use 1, the match sets twice that (game.ovl
+        // 0xC3951C), and the logic then advances `interval` steps per drawn frame (e.g. 0x13AE70 loops that many times),
+        // so the game speed does not depend on it. PES6_FRAME_INTERVAL_MAX=n caps the byte (1 = the match drawn at every
+        // vblank, 50 images/s; right speed only while the host keeps up with it). PES6_FRAME_INTERVAL_LOG=1 only logs it.
+        if (const char *fi = std::getenv("PES6_FRAME_INTERVAL_MAX") ? std::getenv("PES6_FRAME_INTERVAL_MAX") : std::getenv("PES6_FRAME_INTERVAL_LOG"))
+        {
+            static unsigned s_max = std::getenv("PES6_FRAME_INTERVAL_MAX") ? static_cast<unsigned>(std::strtoul(fi, nullptr, 10)) : 0u;
+            // the wait reads the vblank counter through 0x14AAA0 every time round: cap the byte there
+            static PS2Runtime::RecompiledFunction s_vbOrig = runtime.lookupFunction(0x0014AAA0u);
+            runtime.replaceFunction(0x0014AAA0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                uint8_t &iv = rdram[0x004FDC11u];
+                static uint8_t lastIv = 0xFF;
+                if (iv != lastIv)
+                {
+                    std::fprintf(stderr, "[pes6:fps] vb%llu frame interval %u (mode %u)%s\n",
+                                 (unsigned long long)rt->eeScheduler().currentVSyncTick(), iv, rdram[0x004FDC12u],
+                                 (s_max != 0u && iv > s_max) ? " -> capped" : "");
+                    lastIv = iv;
+                }
+                if (s_max != 0u && iv > s_max)
+                    iv = static_cast<uint8_t>(s_max);
+                s_vbOrig(rdram, ctx, rt);
+            });
+            std::cerr << "[pes6] override 0x14AAA0: frame interval " << (s_max ? "capped to " + std::to_string(s_max) : std::string("logged"))
+                      << " (PES6_FRAME_INTERVAL_MAX/_LOG)" << std::endl;
+        }
         unsigned n = 0;
         for (size_t i = 0; i < sizeof(k_sdk) / sizeof(k_sdk[0]) && i < kMaxSdk; ++i)
         {
@@ -330,6 +358,7 @@ namespace pes6
         // After the generated bindings on purpose: file lookup comes from the disc image, not a host folder.
         runtime.replaceFunction(0x00113868u, isoSearchFile);
         std::cerr << "[pes6] override 0x113868: sceCdSearchFile answered from the ISO9660 directory" << std::endl;
+        installMultitap(runtime); // libmtap -> the runtime's multitap (session 41)
     }
 
     void dumpSdkCalls(std::ostream &os)

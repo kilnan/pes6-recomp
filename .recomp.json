@@ -1,0 +1,20 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Pro Evolution Soccer 6",
+  "system": "PS2",
+  "type": "recomp",
+  "toolchain": "PS2Recomp",
+  "status": "playable",
+  "original": {
+    "region": "Europe",
+    "serial": "SLES-54203",
+    "sha1": "ea3bad52bcc53acc5f007d0d286644245946260c"
+  },
+  "project": "pes6-recomp",
+  "targets": ["macOS"],
+  "started": "2026-11-22",
+  "launchers": [
+    { "path": "recomp/app/build_app.py", "in": "repo", "format": "python" }
+  ],
+  "notes": "Apple silicon Macs. Build the app from your own disc image; no game data is distributed. The sha1 is that of SLES_542.03, the main program on the disc."
+}

@@ -4,6 +4,7 @@
 // cd_root_dir = directory with the small disc files extracted (IOP/*.IRX ...); cdrom0: paths resolve there.
 #include "pes6_audio.h"
 #include "pes6_images.h"
+#include "pes6_state.h"
 #include "ps2_runtime.h"
 
 #include <cstdlib>
@@ -134,9 +135,11 @@ int main(int argc, char **argv)
     pes6::installOverrides(runtime);
     pes6::installProbes(runtime);
     pes6::installAudio(); // SPU2 output: speakers in the window build, PS2X_WAV_OUT=<file>, PS2X_AUDIO=0 = off
+    pes6::installState(runtime); // match state reader: PES6_STATE_DUMP=<file>, PES6_STATE_RAMDUMP=... (docs/MEMORY_MAP.md)
 
     runtime.run();
     pes6::shutdownAudio();
+    pes6::shutdownState();
     pes6::dumpState(std::cerr);
     pes6::dumpSdkCalls(std::cerr);
     pes6::dumpProbes(std::cerr);

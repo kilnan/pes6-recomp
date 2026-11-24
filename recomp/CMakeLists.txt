@@ -16,7 +16,7 @@ foreach(img IN LISTS PES6_IMAGES)
     include_directories("${PES6_ROOT}/work/gen/${img}/src")
 endforeach()
 
-add_executable(pes6_headless harness/main.cpp runtime/pes6_images.cpp runtime/pes6_overrides.cpp runtime/pes6_iso.cpp runtime/pes6_audio.cpp ${GEN_SOURCES})
+add_executable(pes6_headless harness/main.cpp runtime/pes6_images.cpp runtime/pes6_overrides.cpp runtime/pes6_iso.cpp runtime/pes6_audio.cpp runtime/pes6_state.cpp runtime/pes6_mtap.cpp ${GEN_SOURCES})
 target_include_directories(pes6_headless PRIVATE
     runtime
     "${PES6_ROOT}/work/gen"
@@ -34,4 +34,5 @@ target_link_libraries(pes6_headless PRIVATE
     "${PS2RT_BUILD}/_deps/raylib-build/raylib/libraylib.a"
     "-framework Cocoa" "-framework IOKit" "-framework CoreVideo" "-framework OpenGL"
     "-framework CoreAudio" "-framework AudioToolbox" "-framework CoreFoundation"
-    "-framework Metal" "-framework QuartzCore" "-framework GameController" "-framework Foundation")
+    "-framework Metal" "-framework QuartzCore" "-framework GameController" "-framework Foundation"
+    z) # zlib: gzip RAM images of pes6_state.cpp (PES6_STATE_RAMDUMP)

@@ -9,7 +9,8 @@
 # The generated code is derived from the game's microcode: it stays in work/. A module only runs pairs whose
 # instruction words match what it was generated from, and the runtime refuses it if it was built against other
 # runtime headers (rebuild it after changing the VU code). Missing pairs simply run on the interpreter.
-# Env: BIN (default work/harness-build/pes6_headless), PS2RECOMP (default ext/PS2Recomp), OUT (default work/vu1aot).
+# Env: BIN (default work/harness-build/pes6_headless), PS2RECOMP (default ext/PS2Recomp), OUT (default work/vu1aot),
+# PES6_ISO (default: the first image in disc/). The emit run starts from a copy of mc0/ (an empty card if there is none).
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${OUT:-$ROOT/work/vu1aot}"
@@ -19,9 +20,9 @@ case "$1" in
 emit)
     SECS="${2:-600}"
     BIN="${BIN:-$ROOT/work/harness-build/pes6_headless}"
-    ISO="$(ls "$ROOT"/disc/*.iso | head -1)"
+    ISO="${PES6_ISO:-$(ls "$ROOT"/disc/*.iso | head -1)}"
     RUN="$OUT/emit-run"
-    rm -rf "$RUN"; mkdir -p "$RUN/mc0"; cp -R "$ROOT/mc0/." "$RUN/mc0/"
+    rm -rf "$RUN"; mkdir -p "$RUN/mc0"; [ ! -d "$ROOT/mc0" ] || cp -R "$ROOT/mc0/." "$RUN/mc0/"
     cd "$RUN"
     PS2X_VBLANK_HZ=50 PS2X_REALTIME= PS2X_MC_ROOT="$RUN/mc0" PS2X_PAD_SCRIPT="$ROOT/recomp/harness/pad/mc_cross_all.txt" \
     PS2X_GS_BACKEND="${PS2X_GS_BACKEND:-metal}" PS2X_VU1_AOT_EMIT="$OUT/vu1_aot.cpp" \

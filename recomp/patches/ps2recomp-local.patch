@@ -818,7 +818,7 @@ index f247ff9..b67919f 100644
      uint32_t m_pendingEeTimerInterrupts = 0;
      uint64_t m_eeCycle = 0;
 diff --git a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
-index 2421f9e..e9c51e6 100644
+index 2421f9e..ff1667a 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
 @@ -4,6 +4,7 @@
@@ -842,7 +842,17 @@ index 2421f9e..e9c51e6 100644
  
      void Initialize(uint8_t *vram, uint32_t vramSize) override;
      void Reset() override;
-@@ -65,6 +72,11 @@ private:
+@@ -24,6 +31,9 @@ public:
+     void TextureFlush() override;
+     void Sync(GSSyncReason reason) override;
+     PresentationFrame Present(const GSPresentationRequest &request) override;
++    // pes6-recomp (session 39): present straight from the memory this backend was initialised with (no snapshot copy);
++    // the caller guarantees nothing writes it meanwhile.
++    PresentationFrame PresentInPlace(const GSPresentationRequest &request) { return PresentFromLocalMemory(request); }
+ 
+     bool ClearFramebuffer(const GSContext &context, uint32_t rgba) override;
+     uint32_t ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes) override;
+@@ -65,6 +75,11 @@ private:
      using ReadVramFunc = uint32_t (*)(uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t);
  
      static constexpr size_t kPsmHandlerCount = 1u << 6u;
@@ -1007,10 +1017,10 @@ index 0000000..3a99572
 +} // namespace GSHw
 diff --git a/ps2xRuntime/include/runtime/gs/gs_hw_renderer.h b/ps2xRuntime/include/runtime/gs/gs_hw_renderer.h
 new file mode 100644
-index 0000000..be90ba8
+index 0000000..83b1b7e
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/gs/gs_hw_renderer.h
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,144 @@
 +#pragma once
 +// pes6-recomp patch: hardware GS renderer, API-independent core (docs/GS_METAL.md). Selected with
 +// PS2X_GS_BACKEND=metal; the CPU backend stays the default and the fallback.
@@ -1092,6 +1102,13 @@ index 0000000..be90ba8
 +                      const GSHw::PageSet *writes2, uint32_t key2);
 +    void drawLocked(const GSPrimitiveBatch &batch);
 +    void snapshotHookLocked(const GSPrimitiveBatch &batch);
++    // session 39 (PS2X_GS_SCALE): the high-resolution picture; plane 0 = native, planes 1.. at planes + (k - 1) * 4 MiB
++    void presentHiRes(const uint8_t *native, const uint8_t *planes, const GSPresentationRequest &request) const;
++    template <class F> void forPlanes(F f)
++    {
++        for (auto &p : m_cpuHi)
++            f(*p);
++    }
 +
 +    std::unique_ptr<GSHw::Device> m_device;
 +    std::unique_ptr<GSCpuBackend> m_cpu; // same local memory; used after the GPU is idle
@@ -1137,6 +1154,13 @@ index 0000000..be90ba8
 +    GSTransferSnapshot m_transferState{};
 +    mutable uint32_t m_uploadFirst = 0, m_uploadCount = 0, m_uploadStaging = 0;
 +    bool m_uploadOnCpu = false;
++
++    // high-resolution planes (session 39): scale, one CPU backend per extra plane (1..scale^2-1; plane 0 is native local
++    // memory, m_cpu) for the operations done on the CPU (local-to-local, clears, single writes, uploads beyond 2048),
++    // pages whose planes hold drawn detail
++    uint32_t m_scale = 1;
++    std::vector<std::unique_ptr<GSCpuBackend>> m_cpuHi;
++    GSHw::PageSet m_hiDetail;
 +
 +    // statistics (PS2X_GS_HWSTATS=1)
 +    mutable uint64_t m_statSubmits = 0, m_statBarriers = 0, m_statWaits = 0, m_statBakes = 0, m_statPrims = 0;
@@ -1362,22 +1386,31 @@ index 67c8184..8e3f6dd 100644
  };
  
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..a50c9a2 100644
+index c5e31c4..fd35d86 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -1,3 +1,5 @@
+@@ -1,3 +1,6 @@
++#include <atomic>
 +#include <cstdio>
 +#include <cstdlib>
  #include "runtime/ee_scheduler.h"
  
  #include "ps2_log.h"
-@@ -31,7 +33,19 @@ namespace
+@@ -31,7 +34,27 @@ namespace
      constexpr uint32_t WEF_OR = 0x01u;
      constexpr uint32_t WEF_CLEAR = 0x10u;
      constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
 -    constexpr auto kVBlankPeriod = std::chrono::microseconds(16667);
 +    // pes6-recomp patch: the vblank rate was fixed at NTSC 60 Hz. PS2X_VBLANK_HZ=50 gives PAL timing (PES6 is PAL;
 +    // at 60 Hz every vblank-driven clock in the game ran 20% fast).
++    // Session 39: PS2X_VBLANK_HZ=auto follows the video mode the game asks for in SetGsCrt (NTSC 59.94 Hz, PAL 50 Hz;
++    // PAL until the first call): PES6's boot dialog offers "NTSC (60Hz)" (ps2xSetVideoModeVblank, Syscalls/System.cpp).
++    std::atomic<uint64_t> g_autoVblankPeriod{20000u};
++    bool vblankAuto()
++    {
++        static const bool a = [] { const char *hz = std::getenv("PS2X_VBLANK_HZ"); return hz && std::strcmp(hz, "auto") == 0; }();
++        return a;
++    }
 +    uint64_t vblankPeriodMicroseconds()
 +    {
 +        static const uint64_t period = []
@@ -1386,13 +1419,13 @@ index c5e31c4..a50c9a2 100644
 +            const double rate = hz != nullptr ? std::atof(hz) : 0.0;
 +            return rate >= 10.0 && rate <= 120.0 ? static_cast<uint64_t>(1000000.0 / rate + 0.5) : 16667ull;
 +        }();
-+        return period;
++        return vblankAuto() ? g_autoVblankPeriod.load(std::memory_order_relaxed) : period;
 +    }
 +#define kVBlankPeriod std::chrono::microseconds(vblankPeriodMicroseconds())
      constexpr auto kVBlankDuration = std::chrono::microseconds(500);
      constexpr uint64_t kAlarmTickMicroseconds = 64u;
      constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
-@@ -50,7 +64,7 @@ namespace
+@@ -50,7 +73,7 @@ namespace
          return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
      }
  
@@ -1401,7 +1434,7 @@ index c5e31c4..a50c9a2 100644
      constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
      constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
  
-@@ -286,6 +300,34 @@ void EeScheduler::run()
+@@ -286,6 +309,34 @@ void EeScheduler::run()
              continue;
          }
          PS2Runtime::RecompiledFunction function = m_runtime.lookupFunction(context.pc);
@@ -1436,7 +1469,7 @@ index c5e31c4..a50c9a2 100644
  
          if (checkpointDue(kGuestDispatchCycles))
          {
-@@ -314,6 +356,13 @@ void EeScheduler::run()
+@@ -314,6 +365,13 @@ void EeScheduler::run()
          }
  
          processPendingEvents();
@@ -1450,7 +1483,7 @@ index c5e31c4..a50c9a2 100644
          if (m_rescheduleRequested && m_currentThreadId != 0)
          {
              GuestThread *preempted = currentThread();
-@@ -358,6 +407,36 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+@@ -358,6 +416,36 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
  {
      accountCycles(cycles);
  
@@ -1487,7 +1520,7 @@ index c5e31c4..a50c9a2 100644
      if (m_checkpointPending.load(std::memory_order_acquire) ||
          m_stopRequested.load(std::memory_order_acquire))
      {
-@@ -377,6 +456,15 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+@@ -377,6 +465,15 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
      }
  
      const GuestThread *running = currentThread();
@@ -1503,7 +1536,7 @@ index c5e31c4..a50c9a2 100644
      if (running != nullptr && hasReadyAtOrAbovePriority(running->currentPriority))
      {
          m_rescheduleRequested = true;
-@@ -384,6 +472,17 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+@@ -384,6 +481,17 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
          return true;
      }
  
@@ -1521,7 +1554,7 @@ index c5e31c4..a50c9a2 100644
      renewTimeSlice();
      return false;
  }
-@@ -1219,7 +1318,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
+@@ -1219,7 +1327,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
      {
          handlers.erase(it);
      }
@@ -1540,7 +1573,7 @@ index c5e31c4..a50c9a2 100644
  }
  
  int EeScheduler::setIrqHandlerEnabled(bool dmac, int id, bool enabled)
-@@ -1240,6 +1349,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1240,6 +1358,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
      if (cause < 32u)
      {
          uint32_t &mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
@@ -1559,7 +1592,7 @@ index c5e31c4..a50c9a2 100644
          if (enabled)
          {
              mask |= 1u << cause;
-@@ -1248,6 +1369,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1248,6 +1378,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
          {
              mask &= ~(1u << cause);
          }
@@ -1567,7 +1600,7 @@ index c5e31c4..a50c9a2 100644
      }
      return KE_OK;
  }
-@@ -1255,7 +1377,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1255,7 +1386,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
  void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
  {
      assertExecutor();
@@ -1582,7 +1615,7 @@ index c5e31c4..a50c9a2 100644
      if (cause < 32u && (mask & (1u << cause)) == 0u)
      {
          return;
-@@ -1613,6 +1741,25 @@ void EeScheduler::removeReady(GuestThread &item)
+@@ -1613,6 +1750,25 @@ void EeScheduler::removeReady(GuestThread &item)
  
  GuestThread *EeScheduler::selectReady()
  {
@@ -1608,7 +1641,7 @@ index c5e31c4..a50c9a2 100644
      for (auto &queue : m_readyQueues)
      {
          if (queue.empty())
-@@ -1720,12 +1867,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
+@@ -1720,12 +1876,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
      }
  }
  
@@ -1642,7 +1675,7 @@ index c5e31c4..a50c9a2 100644
      if (m_currentThreadId == 0)
      {
          m_rescheduleRequested = false;
-@@ -1743,6 +1911,10 @@ void EeScheduler::applyPendingPreemption()
+@@ -1743,6 +1920,10 @@ void EeScheduler::applyPendingPreemption()
  void EeScheduler::processPendingEvents()
  {
      assertExecutor();
@@ -1653,7 +1686,7 @@ index c5e31c4..a50c9a2 100644
      processDueDeadlines();
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
-@@ -1800,9 +1972,28 @@ void EeScheduler::processDueDeadlines()
+@@ -1800,9 +1981,28 @@ void EeScheduler::processDueDeadlines()
  
              if (now < pacingDeadline)
              {
@@ -1682,7 +1715,7 @@ index c5e31c4..a50c9a2 100644
                  if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
                  {
                      updateNextDeadline();
-@@ -1843,8 +2034,13 @@ void EeScheduler::processDueDeadlines()
+@@ -1843,8 +2043,13 @@ void EeScheduler::processDueDeadlines()
              return;
          }
  
@@ -1697,7 +1730,7 @@ index c5e31c4..a50c9a2 100644
              if (scheduled.event.type == EeEventType::VBlankStart)
              {
                  scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
-@@ -1854,7 +2050,24 @@ void EeScheduler::processDueDeadlines()
+@@ -1854,7 +2059,24 @@ void EeScheduler::processDueDeadlines()
                                scheduled.hostDeadline + kVBlankPeriod,
                                EeEvent{EeEventType::VBlankStart, 0, 0});
              }
@@ -1723,7 +1756,7 @@ index c5e31c4..a50c9a2 100644
          }
      }
  }
-@@ -1867,6 +2080,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1867,6 +2089,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
@@ -1731,7 +1764,7 @@ index c5e31c4..a50c9a2 100644
          ++m_vsyncTick;
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
-@@ -1906,6 +2120,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1906,6 +2129,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          completeExternalWait(event.id, event.value, KE_OK);
          break;
      case EeEventType::VBlankEnd:
@@ -1739,6 +1772,20 @@ index c5e31c4..a50c9a2 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
+@@ -2144,3 +2368,13 @@ void EeScheduler::publishIdleDebugContext()
+         publishDebugContext(selected->activeContext());
+     }
+ }
++
++// Session 39: called by SetGsCrt (videoMode 2 = NTSC, 3 = PAL); only effective with PS2X_VBLANK_HZ=auto.
++void ps2xSetVideoModeVblank(int videoMode)
++{
++    if (!vblankAuto())
++        return;
++    const uint64_t period = videoMode == 2 ? 16683u : (videoMode == 3 ? 20000u : 0u);
++    if (period != 0u && g_autoVblankPeriod.exchange(period) != period)
++        std::fprintf(stderr, "[vblank] video mode %s: %.2f Hz\n", videoMode == 2 ? "NTSC" : "PAL", 1e6 / double(period));
++}
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
 index aed4cb5..7e5633b 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
@@ -1809,18 +1856,51 @@ index 564d873..b0a01d9 100644
              {
                  if (!paths.elfDirectory.empty())
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
-index b50a4cf..49b0e0b 100644
+index b50a4cf..c716694 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
-@@ -1,3 +1,7 @@
+@@ -1,5 +1,10 @@
 +#include <chrono>
 +#include <cstring>
 +#include <cstdlib>
 +#include <cstdio>
  #include "Common.h"
  #include "Pad.h"
++#include "../../ps2_pad_host.h"
  
-@@ -84,13 +88,38 @@ namespace ps2_stubs
+ namespace ps2_stubs
+ {
+@@ -14,7 +19,7 @@ namespace ps2_stubs
+         constexpr int32_t kPadStateExecCmd = 5;
+         constexpr int32_t kPadStateStable = 6;
+         constexpr size_t kPadPortCount = 2;
+-        constexpr size_t kPadSlotCount = 1;
++        constexpr size_t kPadSlotCount = 4; // pes6-recomp patch: multitap slots A-D (ps2_pad_host.h)
+ 
+         constexpr uint16_t kPadBtnSelect = 1u << 0;
+         constexpr uint16_t kPadBtnL3 = 1u << 1;
+@@ -58,13 +63,18 @@ namespace ps2_stubs
+             uint8_t lastData[32]{};
+             uint32_t readCount = 0u;
+             uint32_t lastReadDataAddr = 0u;
++            bool connected = false; // what GetState last reported (a controller plugged in at this port/slot)
+         };
+ 
+         std::mutex g_padOverrideMutex;
+         std::mutex g_padStateMutex;
++        // pes6-recomp patch: scripted input (headless pad scripts) per port/slot; a port/slot is plugged in while
++        // the script drives it (port 1 slot A always is)
+         bool g_padOverrideEnabled = false;
+-        PadInputState g_padOverrideState{};
+-        PadPortState g_padPorts[kPadPortCount]{};
++        PadInputState g_padOverrideState[kPadPortCount][kPadSlotCount]{};
++        bool g_padOverrideConnected[kPadPortCount][kPadSlotCount]{};
++        PadPortState g_padPorts[kPadPortCount][kPadSlotCount]{};
++        bool g_mtapOpen[4]{}; // libmtap ports: 0-1 = controller ports, 2-3 = memory card slots
+         int g_padReadLogCount = 0;
+ 
+         uint8_t axisToByte(float axis)
+@@ -84,13 +94,38 @@ namespace ps2_stubs
  
          int findFirstGamepad()
          {
@@ -1859,7 +1939,7 @@ index b50a4cf..49b0e0b 100644
              return -1;
          }
  
-@@ -154,6 +183,19 @@ namespace ps2_stubs
+@@ -154,6 +189,19 @@ namespace ps2_stubs
              setButton(state, kPadBtnLeft, IsKeyDown(KEY_LEFT));
              setButton(state, kPadBtnRight, IsKeyDown(KEY_RIGHT));
  
@@ -1879,7 +1959,7 @@ index b50a4cf..49b0e0b 100644
              setButton(state, kPadBtnSquare, IsKeyDown(KEY_Z));
              setButton(state, kPadBtnCross, IsKeyDown(KEY_X));
              setButton(state, kPadBtnCircle, IsKeyDown(KEY_C));
-@@ -161,6 +203,7 @@ namespace ps2_stubs
+@@ -161,6 +209,7 @@ namespace ps2_stubs
  
              setButton(state, kPadBtnL1, IsKeyDown(KEY_Q));
              setButton(state, kPadBtnR1, IsKeyDown(KEY_E));
@@ -1887,7 +1967,7 @@ index b50a4cf..49b0e0b 100644
              setButton(state, kPadBtnL2, IsKeyDown(KEY_ONE));
              setButton(state, kPadBtnR2, IsKeyDown(KEY_THREE));
  
-@@ -169,7 +212,7 @@ namespace ps2_stubs
+@@ -169,7 +218,7 @@ namespace ps2_stubs
              setButton(state, kPadBtnL3, IsKeyDown(KEY_LEFT_CONTROL));
              setButton(state, kPadBtnR3, IsKeyDown(KEY_RIGHT_CONTROL));
  
@@ -1896,16 +1976,94 @@ index b50a4cf..49b0e0b 100644
              {
                  return;
              }
-@@ -317,6 +360,26 @@ namespace ps2_stubs
+@@ -194,10 +243,9 @@ namespace ps2_stubs
+ 
+         void resetPadStateLocked()
+         {
+-            for (PadPortState &portState : g_padPorts)
+-            {
+-                portState = PadPortState{};
+-            }
++            for (auto &port : g_padPorts)
++                for (PadPortState &portState : port)
++                    portState = PadPortState{};
+         }
+ 
+         PadPortState *lookupPadPortStateLocked(int port, int slot)
+@@ -210,7 +258,23 @@ namespace ps2_stubs
+             {
+                 return nullptr;
+             }
+-            return &g_padPorts[port];
++            return &g_padPorts[port][slot];
++        }
++
++        // pes6-recomp patch: whether a controller is plugged in at port/slot (slots B-D only behind a multitap).
++        // Takes the override and host locks: never call it while holding g_padStateMutex.
++        bool padSlotConnected(int port, int slot)
++        {
++            if (port < 0 || port >= static_cast<int>(kPadPortCount) || slot < 0 || slot >= static_cast<int>(kPadSlotCount))
++                return false;
++            if (slot > 0 && !ps2PadMultitapEnabled(port))
++                return false;
++            {
++                std::lock_guard<std::mutex> lock(g_padOverrideMutex);
++                if (g_padOverrideEnabled)
++                    return g_padOverrideConnected[port][slot];
++            }
++            return ps2PadHostConnected(port, slot);
+         }
+ 
+         void initializePadPortLocked(PadPortState &portState, uint32_t dmaAddr)
+@@ -277,7 +341,7 @@ namespace ps2_stubs
+             {
+                 std::lock_guard<std::mutex> lock(g_padStateMutex);
+                 const PadPortState *sharedPortState = lookupPadPortStateLocked(port, slot);
+-                if (!sharedPortState || !sharedPortState->open)
++                if (!sharedPortState || !sharedPortState->open || !sharedPortState->connected)
+                 {
+                     return false;
+                 }
+@@ -290,7 +354,7 @@ namespace ps2_stubs
+                 std::lock_guard<std::mutex> lock(g_padOverrideMutex);
+                 if (g_padOverrideEnabled)
+                 {
+-                    state = g_padOverrideState;
++                    state = g_padOverrideState[port][slot];
+                     useOverride = true;
+                 }
+             }
+@@ -308,7 +372,7 @@ namespace ps2_stubs
+                     state.ly = backendData[7];
+                     usedBackend = true;
+                 }
+-                else
++                else if (!runtime && port == 0 && slot == 0)
+                 {
+                     applyGamepadState(state);
+                     applyKeyboardState(state, portState.analogMode);
+@@ -317,6 +381,38 @@ namespace ps2_stubs
  
              fillPadStatus(outData, state, portState);
  
 +            // pes6-recomp patch: PS2X_PAD_LOG=1 logs every change of what the game reads (mode byte, buttons as the
 +            // pressed mask, sticks in steps of 16), with the time since the first read
 +            static const bool padLog = std::getenv("PS2X_PAD_LOG") != nullptr;
-+            if (padLog && port == 0)
++            if (padLog)
 +            {
-+                static uint8_t last[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x80, 0x80, 0x80};
++                static uint8_t lastAll[kPadPortCount][kPadSlotCount][8];
++                static bool lastInit = false;
++                if (!lastInit)
++                {
++                    lastInit = true;
++                    for (auto &p : lastAll)
++                        for (auto &l : p)
++                        {
++                            const uint8_t init[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x80, 0x80, 0x80};
++                            std::memcpy(l, init, 8);
++                        }
++                }
++                uint8_t *last = lastAll[port][slot];
 +                static const auto t0 = std::chrono::steady_clock::now();
 +                bool changed = std::memcmp(last, outData, 4) != 0;
 +                for (int i = 4; i < 8; ++i)
@@ -1914,8 +2072,8 @@ index b50a4cf..49b0e0b 100644
 +                {
 +                    std::memcpy(last, outData, 8);
 +                    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-+                    std::fprintf(stderr, "[pad] %8.0f ms read %u: id=0x%02x pressed=0x%04x LX=%3u LY=%3u RX=%3u RY=%3u\n", ms,
-+                                 portState.readCount, outData[1], (~(outData[2] | (outData[3] << 8))) & 0xFFFFu, outData[6],
++                    std::fprintf(stderr, "[pad] %8.0f ms %d%c read %u: id=0x%02x pressed=0x%04x LX=%3u LY=%3u RX=%3u RY=%3u\n", ms,
++                                 port + 1, 'A' + slot, portState.readCount, outData[1], (~(outData[2] | (outData[3] << 8))) & 0xFFFFu, outData[6],
 +                                 outData[7], outData[4], outData[5]);
 +                }
 +            }
@@ -1923,7 +2081,49 @@ index b50a4cf..49b0e0b 100644
              {
                  std::lock_guard<std::mutex> lock(g_padStateMutex);
                  if (PadPortState *sharedPortState = lookupPadPortStateLocked(port, slot))
-@@ -530,13 +593,20 @@ namespace ps2_stubs
+@@ -446,19 +542,36 @@ namespace ps2_stubs
+     {
+         (void)rdram;
+         (void)runtime;
+-        // Most games use one slot unless multitap is active.
+-        setReturnS32(ctx, 1);
++        // pes6-recomp patch: 4 behind an (emulated) multitap the game opened with sceMtapPortOpen, else 1
++        const int port = static_cast<int>(getRegU32(ctx, 4));
++        std::lock_guard<std::mutex> lock(g_padStateMutex);
++        const bool mtap = port >= 0 && port < static_cast<int>(kPadPortCount) && g_mtapOpen[port] && ps2PadMultitapEnabled(port);
++        setReturnS32(ctx, mtap ? 4 : 1);
+     }
+ 
+     void scePadGetState(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+         (void)rdram;
+         (void)runtime;
++        const int port = static_cast<int>(getRegU32(ctx, 4));
++        const int slot = static_cast<int>(getRegU32(ctx, 5));
++        const bool connected = padSlotConnected(port, slot); // before g_padStateMutex (lock order)
+         std::lock_guard<std::mutex> lock(g_padStateMutex);
+-        PadPortState *portState = lookupPadPortStateLocked(static_cast<int>(getRegU32(ctx, 4)),
+-                                                           static_cast<int>(getRegU32(ctx, 5)));
++        PadPortState *portState = lookupPadPortStateLocked(port, slot);
+         int32_t state = kPadStateDisconnected;
+-        if (portState && portState->open)
++        if (portState && portState->open && connected != portState->connected)
++        {
++            // pes6-recomp patch: plugged in / pulled out. A pad that is plugged in starts digital again, like a real
++            // DualShock 2; the game's pad task notices the new state and sets it up (analog) again.
++            portState->connected = connected;
++            portState->analogMode = false;
++            portState->pressureEnabled = false;
++            portState->reqState = 0u;
++            portState->transientState = 0u;
++            std::fprintf(stderr, "[pad] game: port %d slot %c %s\n", port + 1, 'A' + slot,
++                         connected ? "controller plugged in" : "controller unplugged");
++        }
++        if (portState && portState->open && portState->connected)
+         {
+             if (portState->transientState != 0u)
+             {
+@@ -530,13 +643,20 @@ namespace ps2_stubs
              setReturnS32(ctx, 0);
              return;
          case 4: // PAD_MODETABLE
@@ -1946,7 +2146,7 @@ index b50a4cf..49b0e0b 100644
              }
              else
              {
-@@ -728,7 +798,11 @@ namespace ps2_stubs
+@@ -728,7 +848,11 @@ namespace ps2_stubs
              return;
          }
  
@@ -1959,11 +2159,195 @@ index b50a4cf..49b0e0b 100644
          portState->reqState = 0u;
          queueExecCmdStateLocked(*portState);
          setReturnS32(ctx, 1);
+@@ -804,11 +928,11 @@ namespace ps2_stubs
+         {
+             std::lock_guard<std::mutex> lock(g_padOverrideMutex);
+             snapshot.overrideEnabled = g_padOverrideEnabled;
+-            snapshot.overrideButtons = g_padOverrideState.buttons;
+-            snapshot.overrideRx = g_padOverrideState.rx;
+-            snapshot.overrideRy = g_padOverrideState.ry;
+-            snapshot.overrideLx = g_padOverrideState.lx;
+-            snapshot.overrideLy = g_padOverrideState.ly;
++            snapshot.overrideButtons = g_padOverrideState[0][0].buttons;
++            snapshot.overrideRx = g_padOverrideState[0][0].rx;
++            snapshot.overrideRy = g_padOverrideState[0][0].ry;
++            snapshot.overrideLx = g_padOverrideState[0][0].lx;
++            snapshot.overrideLy = g_padOverrideState[0][0].ly;
+         }
+ 
+         {
+@@ -818,7 +942,7 @@ namespace ps2_stubs
+             {
+                 for (size_t slot = 0; slot < kPadDebugSlotCount; ++slot)
+                 {
+-                    const PadPortState &src = g_padPorts[port];
++                    const PadPortState &src = g_padPorts[port][slot];
+                     PadDebugPortSnapshot &dst = snapshot.ports[port][slot];
+                     dst.open = src.open;
+                     dst.analogMode = src.analogMode;
+@@ -845,19 +969,105 @@ namespace ps2_stubs
+ 
+     void setPadOverrideState(uint16_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
+     {
++        setPadOverrideStateFor(0, 0, buttons, lx, ly, rx, ry);
++    }
++
++    void setPadOverrideStateFor(int port, int slot, uint16_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
++    {
++        if (port < 0 || port >= static_cast<int>(kPadPortCount) || slot < 0 || slot >= static_cast<int>(kPadSlotCount))
++            return;
+         std::lock_guard<std::mutex> lock(g_padOverrideMutex);
++        if (!g_padOverrideEnabled) // controller 1 is always plugged in
++            g_padOverrideConnected[0][0] = true;
+         g_padOverrideEnabled = true;
+-        g_padOverrideState.buttons = buttons;
+-        g_padOverrideState.lx = lx;
+-        g_padOverrideState.ly = ly;
+-        g_padOverrideState.rx = rx;
+-        g_padOverrideState.ry = ry;
++        PadInputState &st = g_padOverrideState[port][slot];
++        st.buttons = buttons;
++        st.lx = lx;
++        st.ly = ly;
++        st.rx = rx;
++        st.ry = ry;
++    }
++
++    void setPadOverrideConnected(int port, int slot, bool connected)
++    {
++        if (port < 0 || port >= static_cast<int>(kPadPortCount) || slot < 0 || slot >= static_cast<int>(kPadSlotCount))
++            return;
++        std::lock_guard<std::mutex> lock(g_padOverrideMutex);
++        g_padOverrideConnected[port][slot] = connected;
+     }
+ 
+     void clearPadOverrideState()
+     {
+         std::lock_guard<std::mutex> lock(g_padOverrideMutex);
+         g_padOverrideEnabled = false;
+-        g_padOverrideState = PadInputState{};
++        for (auto &p : g_padOverrideState)
++            for (PadInputState &st : p)
++                st = PadInputState{};
++        for (auto &p : g_padOverrideConnected)
++            for (bool &c : p)
++                c = false;
++    }
++
++    // pes6-recomp patch: libmtap (EE side of MTAPMAN.IRX, RPC 0x80000900) answered here, bound by address by the
++    // game's harness. The pads behind the multitap are the runtime's libpad slots B-D; there is no SIO2 to talk to.
++    void sceMtapInit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        (void)rdram;
++        (void)runtime;
++        setReturnS32(ctx, 1);
++    }
++
++    void sceMtapPortOpen(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        (void)rdram;
++        (void)runtime;
++        // ports 0-1: the controller side of a multitap in controller port 1/2; 2-3: its memory card side (PES6 opens
++        // both at boot, 0x2E9394, and retries until it gets 1). Memory cards stay single (GetConnection 0 there).
++        const int port = static_cast<int>(getRegU32(ctx, 4));
++        if (port < 0 || port >= 4)
++        {
++            setReturnS32(ctx, 0);
++            return;
++        }
++        {
++            std::lock_guard<std::mutex> lock(g_padStateMutex);
++            g_mtapOpen[port] = true;
++        }
++        if (port < 2)
++            std::fprintf(stderr, "[pad] game: sceMtapPortOpen(port %d): multitap %s\n", port + 1,
++                         ps2PadMultitapEnabled(port) ? "present (slots A-D)" : "not present (PS2X_MULTITAP)");
++        setReturnS32(ctx, 1);
++    }
++
++    void sceMtapPortClose(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        (void)rdram;
++        (void)runtime;
++        const int port = static_cast<int>(getRegU32(ctx, 4));
++        if (port >= 0 && port < 4)
++        {
++            std::lock_guard<std::mutex> lock(g_padStateMutex);
++            g_mtapOpen[port] = false;
++        }
++        setReturnS32(ctx, 1);
++    }
++
++    void sceMtapGetConnection(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        (void)rdram;
++        (void)runtime;
++        const int port = static_cast<int>(getRegU32(ctx, 4));
++        bool open = false;
++        if (port >= 0 && port < static_cast<int>(kPadPortCount))
++        {
++            std::lock_guard<std::mutex> lock(g_padStateMutex);
++            open = g_mtapOpen[port];
++        }
++        const bool connected = open && ps2PadMultitapEnabled(port);
++        static int logged = 0;
++        if (logged++ < 8)
++            std::fprintf(stderr, "[pad] game: sceMtapGetConnection(%s %d) -> %d\n", port < 2 ? "controller port" : "memory card slot",
++                         (port & 1) + 1, connected ? 1 : 0);
++        setReturnS32(ctx, connected ? 1 : 0);
+     }
+ }
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
+index c4de234..0ea6ecc 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
+@@ -39,7 +39,7 @@ namespace ps2_stubs
+     void scePadStateIntToStr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+ 
+     static constexpr size_t kPadDebugPortCount = 2u;
+-    static constexpr size_t kPadDebugSlotCount = 1u;
++    static constexpr size_t kPadDebugSlotCount = 4u; // pes6-recomp patch: multitap slots A-D
+     static constexpr size_t kPadDebugDataSize = 32u;
+ 
+     struct PadDebugPortSnapshot
+@@ -78,4 +78,15 @@ namespace ps2_stubs
+     PadDebugSnapshot getPadDebugSnapshot();
+     void setPadOverrideState(uint16_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry);
+     void clearPadOverrideState();
++
++    // pes6-recomp patch: scripted input for one port/slot (0-based); that port/slot counts as plugged in from then on.
++    // setPadOverrideState() is port 0 slot 0.
++    void setPadOverrideStateFor(int port, int slot, uint16_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry);
++    void setPadOverrideConnected(int port, int slot, bool connected); // scripted plug/unplug
++
++    // pes6-recomp patch: libmtap HLE (not in ps2_call_list.h: bound by address by the game's harness)
++    void sceMtapInit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
++    void sceMtapPortOpen(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
++    void sceMtapPortClose(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
++    void sceMtapGetConnection(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+ }
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
-index 9614016..4484f20 100644
+index 9614016..759cb57 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
-@@ -530,6 +530,13 @@ namespace ps2_syscalls
+@@ -1,6 +1,8 @@
+ #include "Common.h"
+ #include "System.h"
+ 
++void ps2xSetVideoModeVblank(int videoMode); // EeScheduler.cpp (session 39)
++
+ namespace ps2_syscalls
+ {
+     void GsSetCrt(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+@@ -25,6 +27,7 @@ namespace ps2_syscalls
+             }
+         }
+ 
++        ps2xSetVideoModeVblank(videoMode);
+         RUNTIME_LOG("PS2 GsSetCrt: interlaced=" << interlaced
+                                                 << ", videoMode=" << videoMode
+                                                 << ", frameMode=" << frameMode << std::endl);
+@@ -530,6 +533,13 @@ namespace ps2_syscalls
              initialStack = stack;
          }
  
@@ -1994,7 +2378,7 @@ index 5110ee2..0de421d 100644
          }
  
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f0ad507..5c1020d 100644
+index f0ad507..123095b 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -12,6 +12,11 @@
@@ -2009,18 +2393,20 @@ index f0ad507..5c1020d 100644
  #include <iostream>
  #include <stdexcept>
  
-@@ -394,20 +399,86 @@ namespace
+@@ -394,20 +399,89 @@ namespace
          return {(smode2 & 0x1ull) != 0ull, ((smode2 >> 1) & 0x1ull) != 0ull};
      }
  
 +    // pes6-recomp patch: deinterlacing for SMODE2 field mode (INT=1, FFMD=0), where the CRTC shows the even lines of
 +    // the buffer in one field and the odd lines in the next. PES6 draws whole frames into a full-height buffer, so the
 +    // buffer itself has no combing. PS2X_DEINTERLACE selects what the host shows at the field rate (50 images/s):
-+    //   bob (default)  the current field's lines, the others interpolated from their neighbours (half-line offset
++    //   bob            the current field's lines, the others interpolated from their neighbours (half-line offset
 +    //                  alternating with the field, like a TV)
 +    //   adaptive       motion-adaptive: the other field's line where the picture is still, interpolation where it moved
 +    //   blend          each pair of lines averaged (no flicker, half vertical detail)
-+    //   off / weave    the whole buffer as it is (sharpest for PES6)
++    //   off / weave    the whole buffer as it is (default since session 39: PES6 draws a whole progressive frame into
++    //                  the buffer, and the two read circuits it blends show the same lines, so this is the full
++    //                  progressive picture with neither deinterlacing nor the console's flicker filter)
 +    //   double         the old behaviour: the current field's lines doubled
 +    enum class Deinterlace { Bob, Adaptive, Blend, Weave, Double };
 +    Deinterlace deinterlaceMode()
@@ -2028,7 +2414,8 @@ index f0ad507..5c1020d 100644
 +        static const Deinterlace mode = []
 +        {
 +            const char *e = ([]() -> const char * { static const char *v = std::getenv("PS2X_DEINTERLACE"); return v; }());
-+            if (!e || !*e || std::strcmp(e, "bob") == 0) return Deinterlace::Bob;
++            if (!e || !*e) return Deinterlace::Weave;
++            if (std::strcmp(e, "bob") == 0) return Deinterlace::Bob;
 +            if (std::strcmp(e, "adaptive") == 0) return Deinterlace::Adaptive;
 +            if (std::strcmp(e, "blend") == 0) return Deinterlace::Blend;
 +            if (std::strcmp(e, "double") == 0) return Deinterlace::Double;
@@ -2102,7 +2489,7 @@ index f0ad507..5c1020d 100644
      }
  
      void normalizePresentationAlpha(std::vector<uint8_t> &pixels, uint32_t width, uint32_t height)
-@@ -548,6 +619,31 @@ void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
+@@ -548,6 +622,31 @@ void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
      std::lock_guard<std::mutex> lock(m_mutex);
      if (!m_vram || batch.vertexCount == 0u)
          return;
@@ -2134,7 +2521,7 @@ index f0ad507..5c1020d 100644
      DrawPrimitive(batch);
  }
  
-@@ -645,6 +741,7 @@ void GSCpuBackend::TextureFlush()
+@@ -645,6 +744,7 @@ void GSCpuBackend::TextureFlush()
  {
      std::lock_guard<std::mutex> lock(m_mutex);
      m_texturePageCache.Invalidate();
@@ -2142,7 +2529,7 @@ index f0ad507..5c1020d 100644
  }
  
  void GSCpuBackend::Sync(GSSyncReason)
-@@ -712,6 +809,209 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
+@@ -712,6 +812,209 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
  {
      const GSDrawState &state = batch.state;
      const auto &ctx = state.context;
@@ -2352,7 +2739,7 @@ index f0ad507..5c1020d 100644
      PS2_IF_AGRESSIVE_LOGS({
          const uint32_t primitiveIndex = s_debugPrimitiveCount.fetch_add(1u, std::memory_order_relaxed);
          if (primitiveIndex < 64u)
-@@ -846,11 +1146,22 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
+@@ -846,11 +1149,22 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
      }
  }
  
@@ -2375,7 +2762,7 @@ index f0ad507..5c1020d 100644
  
      if (state.prim.fge)
      {
-@@ -874,9 +1185,18 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+@@ -874,9 +1188,18 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
      const PixelWriteMask writeMask = classifyAlphaTest(ctx.test, a, static_cast<uint8_t>(fpsm));
      if (!writeMask.writesAnything())
      {
@@ -2394,7 +2781,7 @@ index f0ad507..5c1020d 100644
      const uint32_t ztestMethod = static_cast<uint32_t>((ctx.test >> 17) & 3u);
      const bool alphaBlendEnabled = state.prim.abe;
      const bool preserveDestinationAlpha = writeMask.writeRgb && !writeMask.writeAlpha && fpsm == GS_PSM_CT32;
-@@ -906,6 +1226,8 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+@@ -906,6 +1229,8 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
  
      if (!passesDestinationAlphaTest(ctx.test, static_cast<uint8_t>(fpsm), rawFramebufferPixel))
      {
@@ -2403,7 +2790,7 @@ index f0ad507..5c1020d 100644
          return;
      }
  
-@@ -931,8 +1253,12 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+@@ -931,8 +1256,12 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
  
      if (!zpass)
      {
@@ -2416,7 +2803,7 @@ index f0ad507..5c1020d 100644
  
      if (writeMask.writesFramebuffer())
      {
-@@ -1127,6 +1453,11 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
+@@ -1127,6 +1456,11 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
      const float fx = sampleU - static_cast<float>(u0);
      const float fy = sampleV - static_cast<float>(v0);
  
@@ -2428,7 +2815,7 @@ index f0ad507..5c1020d 100644
      const uint32_t c00 = samplePoint(u0, v0);
      const uint32_t c10 = samplePoint(u1, v0);
      const uint32_t c01 = samplePoint(u0, v1);
-@@ -1234,7 +1565,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
+@@ -1234,7 +1568,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
          if (spriteH < 1.0f)
              spriteH = 1.0f;
  
@@ -2437,7 +2824,7 @@ index f0ad507..5c1020d 100644
          {
              float ty = (static_cast<float>(y - unclippedY0) + 0.5f) / spriteH;
              float texVf = v0f + (v1f - v0f) * ty;
-@@ -1269,7 +1600,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
+@@ -1269,7 +1603,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
      }
      else
      {
@@ -2446,7 +2833,7 @@ index f0ad507..5c1020d 100644
              for (int x = drawX0; x <= drawX1; ++x)
                  WritePixel(state, x, y, z1, r, g, b, a, v1.fog);
      }
-@@ -1311,7 +1642,52 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+@@ -1311,7 +1645,52 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
      const float invAbsDenom = 1.0f / std::fabs(denom);
      constexpr float kEdgeEpsilon = 1.0e-4f;
  
@@ -2500,7 +2887,7 @@ index f0ad507..5c1020d 100644
      {
          float py = static_cast<float>(y) + 0.5f;
          for (int x = minX; x <= maxX; ++x)
-@@ -1391,6 +1767,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+@@ -1391,6 +1770,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
              WritePixel(state, x, y, static_cast<u32>(z + 0.5), r, g, b, a, fog);
          }
      }
@@ -2515,7 +2902,7 @@ index f0ad507..5c1020d 100644
  }
  
  void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
-@@ -1463,7 +1847,35 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
+@@ -1463,7 +1850,35 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
  void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
  {
      std::lock_guard<std::mutex> lock(m_mutex);
@@ -2551,7 +2938,7 @@ index f0ad507..5c1020d 100644
      m_transferState.x = command.trxpos.dsax;
      m_transferState.y = command.trxpos.dsay;
      m_transferState.totalPixels = static_cast<uint32_t>(command.trxreg.rrw) * static_cast<uint32_t>(command.trxreg.rrh);
-@@ -1485,6 +1897,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1485,6 +1900,21 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
      if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
          return;
  
@@ -3414,10 +3801,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_device.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_device.h
 new file mode 100644
-index 0000000..b2f8013
+index 0000000..f069b96
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_device.h
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,126 @@
 +#pragma once
 +// pes6-recomp patch: interface between the API-independent hardware GS renderer (gs_hw_renderer.cpp) and a thin
 +// graphics-API device (Metal today: gs_metal_device.mm; GL 4.6 / Vulkan later). See docs/GS_METAL.md.
@@ -3465,6 +3852,7 @@ index 0000000..b2f8013
 +    GSF_PABE = 1u << 8,
 +    GSF_FBA = 1u << 9,
 +    GSF_LINEAR = 1u << 10,
++    GSF_HITEX = 1u << 11, // (scale > 1 only) the texture was drawn: sample the high-resolution planes
 +};
 +
 +// One corner of a raster quad. The quad only selects pixels; the shader evaluates each primitive exactly as the CPU
@@ -3522,8 +3910,20 @@ index 0000000..b2f8013
 +    // one of a few snapshot buffers, ordered after everything submitted so far, and return at once; the slot number,
 +    // or -1 when unsupported or no slot is free. LatestSnapshot: the newest completed copy (slot, or -1 if none yet).
 +    // Both are called from one thread (the presenting one); a completed slot is not reused while it is the newest.
-+    virtual int QueueSnapshot() { return -1; }
-+    virtual int LatestSnapshot(const uint8_t **data) { (void)data; return -1; }
++    // With high-resolution planes (scale > 1), bytes [hiLo, hiHi) of planes 1.. are copied too (the display buffer).
++    virtual int QueueSnapshot(uint32_t hiLo = 0, uint32_t hiHi = 0) { (void)hiLo; (void)hiHi; return -1; }
++    virtual int LatestSnapshot(const uint8_t **data, const uint8_t **hiData = nullptr)
++    {
++        (void)data;
++        (void)hiData;
++        return -1;
++    }
++    // Session 39, PS2X_GS_SCALE: after Initialize, render every segment at scale times the resolution instead, into
++    // scale^2 planes of local memory (sample (i, j) of each pixel at (x + (i + 0.5) / scale, y + (j + 0.5) / scale)
++    // in plane i + j * scale; plane 0 is local memory itself). False if unsupported. HiResPlanes: CPU view of planes
++    // 1.. (plane k at (k - 1) * vramSize), valid while the GPU is idle (WaitIdle).
++    virtual bool InitializeHiRes(uint32_t scale) { (void)scale; return false; }
++    virtual uint8_t *HiResPlanes() { return nullptr; }
 +};
 +
 +// Defined by the Metal device (gs_metal_device.mm); null where Metal is not available.
@@ -3551,10 +3951,10 @@ index 0000000..5c28cd8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
 new file mode 100644
-index 0000000..32df436
+index 0000000..72426a0
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,19 @@
 +// pes6-recomp patch (session 37): presentation that does not wait for the GPU. Private to the runtime (not seen by
 +// the generated code).
 +#pragma once
@@ -3565,12 +3965,21 @@ index 0000000..32df436
 +// Snapshots taken for files (PS2X_HEADLESS_FRAME_DIR, PS2X_GS_SNAP) stay synchronous.
 +void gsHwSetAsyncPresentation(bool on);
 +bool gsHwAsyncPresentationWanted(); // PS2X_PRESENT_SYNC not set
++
++// Session 39, PS2X_GS_SCALE=N (2..8): the hardware renderer also renders at N times the resolution. Each presentation
++// then also builds the N-times-larger picture; the window and the headless frame capture take it from here.
++// gsHwScale: the active scale (1 = off). gsHwHiResFrame: the newest such picture (packed RGBA rows), its serial number
++// (changes with every new picture) and the size of the native picture it belongs to.
++#include <cstdint>
++#include <vector>
++uint32_t gsHwScale();
++bool gsHwHiResFrame(std::vector<uint8_t> &out, uint32_t &width, uint32_t &height, uint64_t *serial = nullptr);
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp b/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp
 new file mode 100644
-index 0000000..898341f
+index 0000000..4a6bad7
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp
-@@ -0,0 +1,1182 @@
+@@ -0,0 +1,1422 @@
 +// pes6-recomp patch: hardware GS renderer core (API independent). See gs_hw_renderer.h and docs/GS_METAL.md.
 +#include "runtime/gs/gs_hw_renderer.h"
 +#include "runtime/gs/gs_cpu_backend.h"
@@ -3579,11 +3988,15 @@ index 0000000..898341f
 +#include "gs_hw_present.h"
 +
 +#include <algorithm>
++#include <atomic>
++#include <dispatch/dispatch.h>
++#include <mutex>
 +#include <chrono>
 +#include <cmath>
 +#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
++#include <map>
 +#include <string>
 +
 +using namespace GSHw;
@@ -3629,11 +4042,80 @@ index 0000000..898341f
 +bool isFourBit(uint32_t psm) { return psm == GS_PSM_T4 || psm == GS_PSM_T4HL || psm == GS_PSM_T4HH; }
 +
 +const bool kHwStats = std::getenv("PS2X_GS_HWSTATS") != nullptr;
++// session 39: active high-resolution scale and the newest high-resolution picture
++std::atomic<uint32_t> g_scale{1};
++std::mutex g_hiMutex;
++std::vector<uint8_t> g_hiPixels;
++uint32_t g_hiW = 0, g_hiH = 0;
++uint64_t g_hiSerial = 0;
 +// PS2X_GS_HWSTATS: pixel work by kind (areas in pixels; the GPU runs the fragment shader on the raster quads)
 +struct AreaStats
 +{
 +    double quad = 0, covered = 0, tex = 0, linear = 0, pal = 0, clut32 = 0, abe = 0, ztest = 0;
 +} g_area;
++
++// PS2X_GS_RTTLOG=1 (study for the upscaler): textured primitives that read pages last written by a draw
++// (render-to-texture, feedback, frame-buffer copies), aggregated by signature every 10 s; also the render targets.
++const bool kRttLog = std::getenv("PS2X_GS_RTTLOG") != nullptr;
++struct RttAgg
++{
++    uint64_t n = 0;
++    double area = 0;
++    char ex[200] = {0};
++};
++std::map<std::string, RttAgg> g_rtt, g_targets;
++GSHw::PageSet g_drawnPages;
++void rttLog(const GSPrimitiveBatch &batch, const GSHw::PageSet &tex, const GSHw::PageSet &wf, const GSHw::PageSet &wz,
++            uint32_t rx0, uint32_t ry0, uint32_t rx1, uint32_t ry1, bool textured)
++{
++    const GSDrawState &st = batch.state;
++    const GSContext &c = st.context;
++    char key[200], ex[200];
++    const double area = double(rx1 - rx0 + 1) * double(ry1 - ry0 + 1);
++    std::snprintf(key, sizeof(key), "F %03x/%u/%02x Z %03x/%02x zt%u zm%u", c.frame.fbp, c.frame.fbw, c.frame.psm, c.zbuf.zbp,
++                  c.zbuf.psm, unsigned((c.test >> 17) & 3u), unsigned(c.zbuf.zmask ? 1 : 0));
++    RttAgg &t = g_targets[key];
++    ++t.n;
++    t.area += area;
++    if (textured && (tex & g_drawnPages).any())
++    {
++        const GSTex0Reg &x = c.tex0;
++        std::snprintf(key, sizeof(key), "prim%u T %04x/%u/%02x %ux%u lin%u -> F %03x/%u/%02x abe%u al%02llx fst%u fbmsk%x", st.prim.type,
++                      x.tbp0, x.tbw, x.psm, 1u << x.tw, 1u << x.th, st.linearFilter ? 1u : 0u, c.frame.fbp, c.frame.fbw, c.frame.psm,
++                      st.prim.abe ? 1u : 0u, (unsigned long long)(c.alpha & 0xFFu) | ((c.alpha >> 24) & 0xFF00u), st.prim.fst ? 1u : 0u,
++                      c.frame.fbmsk);
++        const GSVertex &a = batch.vertices[0], &b = batch.vertices[1];
++        const float ofx = float(c.xyoffset.ofx >> 4), ofy = float(c.xyoffset.ofy >> 4);
++        if (st.prim.fst)
++            std::snprintf(ex, sizeof(ex), "xy %.2f,%.2f-%.2f,%.2f uv %.3f,%.3f-%.3f,%.3f", a.x - ofx, a.y - ofy, b.x - ofx, b.y - ofy,
++                          a.u / 16.0, a.v / 16.0, b.u / 16.0, b.v / 16.0);
++        else
++            std::snprintf(ex, sizeof(ex), "xy %.2f,%.2f-%.2f,%.2f st %.4f,%.4f-%.4f,%.4f q %.3f", a.x - ofx, a.y - ofy, b.x - ofx,
++                          b.y - ofy, a.s * st.textureWidth, a.t * st.textureHeight, b.s * st.textureWidth, b.t * st.textureHeight, a.q);
++        RttAgg &r = g_rtt[key];
++        if (r.n == 0)
++            std::memcpy(r.ex, ex, sizeof(ex));
++        ++r.n;
++        r.area += area;
++    }
++    g_drawnPages |= wf;
++    g_drawnPages |= wz;
++    using clk = std::chrono::steady_clock;
++    static clk::time_point last = clk::now();
++    if (std::chrono::duration<double>(clk::now() - last).count() >= 10.0)
++    {
++        last = clk::now();
++        std::fprintf(stderr, "[rtt] ---- render targets (prims, Mpx bbox)\n");
++        for (auto &kv : g_targets)
++            std::fprintf(stderr, "[rtt] tgt %-40s n=%llu area=%.2f\n", kv.first.c_str(), (unsigned long long)kv.second.n, kv.second.area / 1e6);
++        std::fprintf(stderr, "[rtt] ---- textured from drawn pages\n");
++        for (auto &kv : g_rtt)
++            std::fprintf(stderr, "[rtt] %s n=%llu area=%.2f ex: %s\n", kv.first.c_str(), (unsigned long long)kv.second.n, kv.second.area / 1e6,
++                         kv.second.ex);
++        g_rtt.clear();
++        g_targets.clear();
++    }
++}
 +} // namespace
 +
 +std::vector<uint32_t> GSHwRenderer::BuildSwizzleTables()
@@ -3703,7 +4185,7 @@ index 0000000..898341f
 +    def("GSW_CLUT", GSW_CLUT); def("GSW_COUNT", GSW_COUNT);
 +    def("GSK_TRIANGLE", GSK_TRIANGLE); def("GSK_SPRITE", GSK_SPRITE); def("GSK_FLAT", GSK_FLAT); def("GSK_UPLOAD", GSK_UPLOAD);
 +    def("GSF_IIP", GSF_IIP); def("GSF_TME", GSF_TME); def("GSF_FGE", GSF_FGE); def("GSF_ABE", GSF_ABE);
-+    def("GSF_FST", GSF_FST); def("GSF_PABE", GSF_PABE); def("GSF_FBA", GSF_FBA); def("GSF_LINEAR", GSF_LINEAR);
++    def("GSF_FST", GSF_FST); def("GSF_PABE", GSF_PABE); def("GSF_FBA", GSF_FBA); def("GSF_LINEAR", GSF_LINEAR); def("GSF_HITEX", GSF_HITEX);
 +    return s;
 +}
 +
@@ -3771,6 +4253,27 @@ index 0000000..898341f
 +    m_ok = m_device->Initialize(vram, vramSize, m_swizzle.data(), static_cast<uint32_t>(m_swizzle.size()), defines);
 +    if (m_ok)
 +        std::fprintf(stderr, "[gs:hw] hardware GS renderer on %s\n", m_device->Name());
++    // session 39: PS2X_GS_SCALE=N renders everything a second time at N times the resolution (docs/GS_METAL.md)
++    if (m_ok && !m_isShadow && m_scale == 1u)
++        if (const char *sc = std::getenv("PS2X_GS_SCALE"))
++        {
++            const uint32_t n = static_cast<uint32_t>(std::strtoul(sc, nullptr, 10));
++            if (n >= 2u && n <= 8u && m_device->InitializeHiRes(n))
++            {
++                m_scale = n;
++                uint8_t *planes = m_device->HiResPlanes();
++                for (uint32_t k = 0; k + 1u < n * n; ++k)
++                {
++                    auto cpu = std::make_unique<GSCpuBackend>();
++                    cpu->SetDebugHooks(false);
++                    cpu->Initialize(planes + static_cast<size_t>(k) * vramSize, vramSize);
++                    m_cpuHi.push_back(std::move(cpu));
++                }
++                g_scale.store(n);
++            }
++            else if (n > 1u)
++                std::fprintf(stderr, "[gs:hw] PS2X_GS_SCALE=%s not available: native resolution\n", sc);
++        }
 +    Reset();
 +}
 +
@@ -3779,6 +4282,7 @@ index 0000000..898341f
 +    std::lock_guard<std::recursive_mutex> lock(m_mutex);
 +    syncCpuLocked();
 +    m_cpu->Reset();
++    forPlanes([](GSCpuBackend &c) { c.Reset(); });
 +    m_clutSlots.fill(ClutSlot{});
 +    m_clutIsBaked.fill(false);
 +    m_clutBaked.fill(0u);
@@ -4014,6 +4518,13 @@ index 0000000..898341f
 +        bakeClutLocked(wz, ctx.zbuf.zbp << 5, fbw, ctx.zbuf.psm, rx0, ry0, rx1, ry1);
 +    hazardLocked(reads, wf, spaceKey(ctx.frame.fbp << 5, fbw, ctx.frame.psm), &wz,
 +                 spaceKey(ctx.zbuf.zbp << 5, fbw, ctx.zbuf.psm));
++    if (kRttLog && !m_isShadow)
++    {
++        PageSet tp;
++        if (textured)
++            addTexturePages(tp, ctx.tex0);
++        rttLog(batch, tp, wf, wz, rx0, ry0, rx1, ry1, textured);
++    }
 +
 +    // state record
 +    uint32_t w[GSW_COUNT] = {};
@@ -4038,6 +4549,13 @@ index 0000000..898341f
 +    if (st.pabe) flags |= GSF_PABE;
 +    if (ctx.fba & 1u) flags |= GSF_FBA;
 +    if (st.linearFilter) flags |= GSF_LINEAR;
++    if (m_scale > 1u && textured)
++    {
++        PageSet tp;
++        addTexturePages(tp, ctx.tex0);
++        if ((tp & m_hiDetail).any())
++            flags |= GSF_HITEX; // a drawn texture: the high-resolution pass samples the planes
++    }
 +    w[GSW_FLAGS] = flags;
 +    w[GSW_FOGCOL] = st.fogR | (st.fogG << 8) | (st.fogB << 16);
 +    if (textured)
@@ -4055,6 +4573,11 @@ index 0000000..898341f
 +            w[GSW_CLUT] = currentClutLocked();
 +    }
 +    const uint32_t stIndex = emitStateLocked(w);
++    if (m_scale > 1u)
++    {
++        m_hiDetail |= wf;
++        m_hiDetail |= wz;
++    }
 +    auto account = [&](double quadArea, double coveredArea)
 +    {
 +        if (!kHwStats || m_isShadow)
@@ -4332,6 +4855,7 @@ index 0000000..898341f
 +            syncCpuLocked();
 +            m_uploadOnCpu = true;
 +            m_cpu->BeginTransfer(command);
++            forPlanes([&](GSCpuBackend &c) { c.BeginTransfer(command); });
 +        }
 +        return;
 +    }
@@ -4347,6 +4871,8 @@ index 0000000..898341f
 +        }
 +        syncCpuLocked();
 +        m_cpu->BeginTransfer(command);
++        if (command.direction == 2u)
++            forPlanes([&](GSCpuBackend &c) { c.BeginTransfer(command); }); // each plane copies its own samples
 +        m_transferState = m_cpu->GetTransferSnapshot();
 +    }
 +}
@@ -4361,6 +4887,7 @@ index 0000000..898341f
 +    if (m_uploadOnCpu)
 +    {
 +        m_cpu->UploadImage(data, sizeBytes);
++        forPlanes([&](GSCpuBackend &c) { c.UploadImage(data, sizeBytes); });
 +        m_transferState = m_cpu->GetTransferSnapshot();
 +        return;
 +    }
@@ -4419,6 +4946,11 @@ index 0000000..898341f
 +    bakeClutLocked(w, b.dbp, b.dbw, b.dpsm, dx, dy + row0, dx + rrw - 1u, dy + row1); // may submit (keeps our bytes)
 +    m_uploadFirst += m_uploadCount;
 +    m_uploadCount = 0;
++    for (int i = 0; i < 8; ++i)
++        m_hiDetail.w[i] &= ~w.w[i]; // uploaded texels are the same in every plane: sample them natively
++    if (kRttLog)
++        for (int i = 0; i < 8; ++i)
++            g_drawnPages.w[i] &= ~w.w[i];
 +    hazardLocked(PageSet{}, w, spaceKey(b.dbp, b.dbw, b.dpsm), nullptr, 0);
 +    uint32_t s[GSW_COUNT] = {};
 +    s[0] = (b.dbp & 0x3FFFu) | ((b.dbw & 63u) << 14) | ((b.dpsm & 63u) << 20);
@@ -4467,6 +4999,113 @@ index 0000000..898341f
 +};
 +AsyncPresentStats g_asyncStats;
 +} // namespace
++
++uint32_t gsHwScale()
++{
++    return g_scale.load();
++}
++
++bool gsHwHiResFrame(std::vector<uint8_t> &out, uint32_t &width, uint32_t &height, uint64_t *serial)
++{
++    std::lock_guard<std::mutex> lock(g_hiMutex);
++    if (g_hiPixels.empty())
++        return false;
++    out = g_hiPixels;
++    width = g_hiW;
++    height = g_hiH;
++    if (serial)
++        *serial = g_hiSerial;
++    return true;
++}
++
++// Bytes of local memory the display circuits read (conservative), for the plane copies of an async snapshot.
++static void displayByteRange(const GSPresentationRequest &r, uint32_t &lo, uint32_t &hi)
++{
++    lo = 0xFFFFFFFFu;
++    hi = 0u;
++    const uint64_t fbs[2] = {r.dispfb1, r.dispfb2}, ds[2] = {r.display1, r.display2};
++    for (int c = 0; c < 2; ++c)
++    {
++        if (!((r.pmode >> c) & 1u))
++            continue;
++        const uint32_t fbp = static_cast<uint32_t>(fbs[c] & 0x1FFu), fbw = static_cast<uint32_t>((fbs[c] >> 9) & 0x3Fu);
++        const uint32_t psm = static_cast<uint32_t>((fbs[c] >> 15) & 0x1Fu);
++        const uint32_t dby = static_cast<uint32_t>((fbs[c] >> 43) & 0x7FFu);
++        const uint32_t dh = static_cast<uint32_t>((ds[c] >> 44) & 0x7FFu) + 1u;
++        const GSHw::PageExtent pe = GSHw::pageExtent(psm);
++        const uint32_t rows = (dby + dh + pe.h - 1u) / pe.h + 1u;
++        const uint32_t perRow = std::max<uint32_t>(1u, (std::max<uint32_t>(fbw, 1u) * 64u) / pe.w);
++        lo = std::min(lo, fbp * 8192u);
++        hi = std::max(hi, std::min<uint32_t>(4u << 20, (fbp + rows * perRow + 1u) * 8192u));
++    }
++    if (lo >= hi)
++        lo = 0, hi = 4u << 20;
++}
++
++void GSHwRenderer::presentHiRes(const uint8_t *native, const uint8_t *planes, const GSPresentationRequest &request) const
++{
++    // Every plane is presented like native local memory (same circuits, blending, deinterlacing), in parallel, then the
++    // N^2 pictures are interleaved: plane (i, j) gives pixel (x * N + i, y * N + j).
++    const uint32_t n = m_scale, count = n * n;
++    struct Job
++    {
++        const GSHwRenderer *self;
++        const uint8_t *native, *planes;
++        const GSPresentationRequest *request;
++        PresentationFrame frames[64];
++    };
++    thread_local std::vector<std::unique_ptr<GSCpuBackend>> presenters;
++    while (presenters.size() < count)
++    {
++        presenters.push_back(std::make_unique<GSCpuBackend>());
++        presenters.back()->SetDebugHooks(false);
++    }
++    thread_local Job job;
++    job.self = this;
++    job.native = native;
++    job.planes = planes;
++    job.request = &request;
++    struct Ctx
++    {
++        Job *job;
++        std::vector<std::unique_ptr<GSCpuBackend>> *presenters;
++        uint32_t vramSize;
++    } ctx{&job, &presenters, m_vramSize};
++    dispatch_apply_f(count, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), &ctx, [](void *p, size_t k) {
++        Ctx &c = *static_cast<Ctx *>(p);
++        GSCpuBackend &pr = *(*c.presenters)[k];
++        uint8_t *mem = k == 0 ? const_cast<uint8_t *>(c.job->native) : const_cast<uint8_t *>(c.job->planes) + (k - 1) * c.vramSize;
++        pr.Initialize(mem, c.vramSize);
++        c.job->frames[k] = pr.PresentInPlace(*c.job->request);
++    });
++    const PresentationFrame &f0 = job.frames[0];
++    if (!f0 || f0.width > 640u)
++        return;
++    const uint32_t w = f0.width, h = f0.height, ow = w * n, oh = h * n;
++    for (uint32_t k = 0; k < count; ++k)
++        if (job.frames[k].width != w || job.frames[k].height != h || job.frames[k].pixels.size() < size_t(640u) * 4u * h)
++            return;
++    thread_local std::vector<uint8_t> out;
++    out.resize(size_t(ow) * oh * 4u);
++    uint32_t *o = reinterpret_cast<uint32_t *>(out.data());
++    for (uint32_t j = 0; j < n; ++j)
++        for (uint32_t i = 0; i < n; ++i)
++        {
++            const uint32_t *src = reinterpret_cast<const uint32_t *>(job.frames[j * n + i].pixels.data());
++            for (uint32_t y = 0; y < h; ++y)
++            {
++                const uint32_t *srow = src + size_t(y) * 640u;
++                uint32_t *orow = o + size_t(y * n + j) * ow + i;
++                for (uint32_t x = 0; x < w; ++x)
++                    orow[size_t(x) * n] = srow[x];
++            }
++        }
++    std::lock_guard<std::mutex> lock(g_hiMutex);
++    g_hiPixels.swap(out);
++    g_hiW = ow;
++    g_hiH = oh;
++    ++g_hiSerial;
++}
 +
 +void gsHwSetAsyncPresentation(bool on)
 +{
@@ -4560,7 +5199,10 @@ index 0000000..898341f
 +        int slot = -1;
 +        if (m_mutex.try_lock())
 +        {
-+            const int q = m_device->QueueSnapshot();
++            uint32_t lo = 0, hi = 0;
++            if (m_scale > 1u)
++                displayByteRange(request, lo, hi);
++            const int q = m_device->QueueSnapshot(lo, hi);
 +            if (q >= 0 && q < 8)
 +            {
 +                g_snapRequest[q] = request;
@@ -4572,7 +5214,8 @@ index 0000000..898341f
 +        }
 +        else
 +            ++g_asyncStats.skippedLock;
-+        slot = m_device->LatestSnapshot(&data);
++        const uint8_t *hiData = nullptr;
++        slot = m_device->LatestSnapshot(&data, &hiData);
 +        if (slot >= 0 && slot < 8 && data)
 +        {
 +            shownRequest = g_snapRequest[slot];
@@ -4601,7 +5244,9 @@ index 0000000..898341f
 +            thread_local GSCpuBackend asyncPresenter;
 +            asyncPresenter.SetDebugHooks(false);
 +            asyncPresenter.Initialize(const_cast<uint8_t *>(data), m_vramSize);
-+            return asyncPresenter.Present(shownRequest);
++            if (m_scale > 1u && hiData)
++                presentHiRes(data, hiData, shownRequest);
++            return asyncPresenter.PresentInPlace(shownRequest);
 +        }
 +        // nothing completed yet (first presentation): the synchronous path below
 +    }
@@ -4611,6 +5256,8 @@ index 0000000..898341f
 +            return {};
 +        syncCpuLocked();
 +        snapshot.assign(m_vram, m_vram + m_vramSize);
++        if (m_scale > 1u)
++            presentHiRes(m_vram, m_device->HiResPlanes(), request); // GPU idle, renderer locked: the planes are stable
 +    }
 +    thread_local GSCpuBackend presenter;
 +    presenter.SetDebugHooks(false);
@@ -4630,6 +5277,7 @@ index 0000000..898341f
 +    bakeClutLocked(w, context.frame.fbp << 5, context.frame.fbw, context.frame.psm, context.scissor.x0, context.scissor.y0,
 +                   context.scissor.x1, context.scissor.y1);
 +    syncCpuLocked();
++    forPlanes([&](GSCpuBackend &c) { c.ClearFramebuffer(context, rgba); });
 +    return m_cpu->ClearFramebuffer(context, rgba);
 +}
 +
@@ -4651,6 +5299,7 @@ index 0000000..898341f
 +        bakeClutLocked(rectPages(base, bw, psm, x, y, x, y), base, bw, psm, x, y, x, y);
 +        syncCpuLocked();
 +    }
++    forPlanes([&](GSCpuBackend &c) { c.WriteVram(psm, base, bw, x, y, value); });
 +    m_cpu->WriteVram(psm, base, bw, x, y, value);
 +}
 +
@@ -4755,10 +5404,10 @@ index 0000000..898341f
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_shader_common.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_shader_common.h
 new file mode 100644
-index 0000000..848ccdc
+index 0000000..f75b250
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_shader_common.h
-@@ -0,0 +1,593 @@
+@@ -0,0 +1,662 @@
 +#pragma once
 +// pes6-recomp patch: GS pixel pipeline shared by every hardware backend (docs/GS_METAL.md).
 +//
@@ -4768,6 +5417,7 @@ index 0000000..848ccdc
 +//   RES_DECL / RES   an extra leading parameter that carries the resources (MSL: thread const GsRes &r, / r,)
 +//   uint VRAM_LD32(RES_DECL uint wordIndex)          read a 32-bit word of GS local memory (frame/Z: ordered)
 +//   uint TEX_LD32(RES_DECL uint wordIndex)           the same for texture/CLUT reads (need not be ordered)
++//   uint TEX_LD32P(RES_DECL uint plane, uint wordIndex)  (GS_HIRES only) texture read from one high-resolution plane
 +//   void VRAM_ST32(RES_DECL uint wordIndex, uint v)  write a whole word
 +//   void VRAM_ST16(RES_DECL uint byteAddr, uint v)   write 16 bits (byteAddr even); must not touch the other half
 +//   void VRAM_ST8 (RES_DECL uint byteAddr, uint v)   write 8 bits; must not touch the other bytes
@@ -4779,6 +5429,11 @@ index 0000000..848ccdc
 +//   uint STG_LD8(RES_DECL uint i)   staging bytes for host-to-local uploads
 +//   float REC_LD(RES_DECL uint i)   primitive records (gs_hw_device.h)
 +// and the GSW_* / GSK_* constants (generated from gs_hw_layout.h, so C++ and shaders cannot disagree).
++// GS_HIRES / GS_SCALE (session 39, PS2X_GS_SCALE): compiled into the high-resolution pipeline, which then replaces the
++// native one. Local memory exists GS_SCALE^2 times ("planes", same swizzled layout; plane 0 is local memory itself):
++// plane i + j*GS_SCALE holds every pixel sampled at (x + (i + 0.5) / GS_SCALE, y + (j + 0.5) / GS_SCALE) instead of the
++// pixel centre. A primitive whose texture pages were drawn (GSF_HITEX) samples the planes as one GS_SCALE-times larger
++// texture; everything else (uploaded textures, CLUTs: the same in every plane) is read from plane 0.
 +// Accesses of one pixel must be ordered between overlapping fragments (Metal raster order groups, GL/Vulkan
 +// fragment shader interlock); see docs/GS_METAL.md.
 +
@@ -4985,6 +5640,14 @@ index 0000000..848ccdc
 +    return int((uint(c) & mn) | mx);
 +}
 +
++INLINE uint gs_texel_convert(RES_DECL GsTexState ts, uint psm, uint raw)
++{
++    uint texa = ts.texa;
++    if (psm == 0u || psm == 48u || psm == 1u || psm == 49u) return gs_texa(texa, psm, raw);
++    if (gs_is_16(psm)) return gs_texa(texa, psm, gs_5551_to_8888(raw));
++    if (gs_is_pal4(psm) || gs_is_pal8(psm)) return gs_clut(RES ts, raw & 0xFFu, psm);
++    return 0xFFFF00FFu;
++}
 +INLINE uint gs_texel(RES_DECL GsTexState ts, int u, int v)
 +{
 +    uint tex0a = ts.tex0a;
@@ -4995,12 +5658,48 @@ index 0000000..848ccdc
 +    v = gs_wrap(v, texH, (c0 >> 2u) & 3u, c1 & 1023u, (c1 >> 10u) & 1023u);
 +    uint tbp = tex0a & 0x3FFFu, tbw = (tex0a >> 14u) & 63u, psm = (tex0a >> 20u) & 63u;
 +    uint raw = gs_read(RES psm, tbp, tbw, uint(u), uint(v), true);
-+    uint texa = ts.texa;
-+    if (psm == 0u || psm == 48u || psm == 1u || psm == 49u) return gs_texa(texa, psm, raw);
-+    if (gs_is_16(psm)) return gs_texa(texa, psm, gs_5551_to_8888(raw));
-+    if (gs_is_pal4(psm) || gs_is_pal8(psm)) return gs_clut(RES ts, raw & 0xFFu, psm);
-+    return 0xFFFF00FFu;
++    return gs_texel_convert(RES ts, psm, raw);
 +}
++#ifdef GS_HIRES
++// floor(a / n) for n > 0
++INLINE int gs_floordiv(int a, int n) { return a >= 0 ? a / n : -((n - 1 - a) / n); }
++// wrap a fine texel coordinate: clamps at fine resolution, repeats per native texel (the sub-texel is kept)
++INLINE int gs_wrap_hi(int c, int size, uint mode, uint mn, uint mx)
++{
++    int n = int(GS_SCALE);
++    if (mode == 1u) return gs_clampi(c, 0, size * n - 1);
++    if (mode == 2u) return min(max(c, int(mn) * n), int(mx) * n + n - 1);
++    int t = gs_floordiv(c, n);
++    return gs_wrap(t, size, mode, mn, mx) * n + (c - t * n);
++}
++// one texel of the GS_SCALE-times larger texture: native texel (u, v) of plane (sub-u + sub-v * GS_SCALE)
++INLINE uint gs_texel_hi(RES_DECL GsTexState ts, int fu, int fv)
++{
++    uint tex0a = ts.tex0a;
++    uint wh = ts.wh;
++    uint c0 = ts.c0, c1 = ts.c1;
++    int texW = int(wh & 0xFFFFu), texH = int(wh >> 16u);
++    fu = gs_wrap_hi(fu, texW, c0 & 3u, (c0 >> 4u) & 1023u, (c0 >> 14u) & 1023u);
++    fv = gs_wrap_hi(fv, texH, (c0 >> 2u) & 3u, c1 & 1023u, (c1 >> 10u) & 1023u);
++    int n = int(GS_SCALE);
++    int u = gs_floordiv(fu, n), v = gs_floordiv(fv, n);
++    uint plane = uint(fv - v * n) * GS_SCALE + uint(fu - u * n);
++    uint tbp = tex0a & 0x3FFFu, tbw = (tex0a >> 14u) & 63u, psm = (tex0a >> 20u) & 63u;
++    uint bits = gs_bit_addr(RES psm, tbp, tbw, uint(u), uint(v));
++    uint size = gs_packed_bytes(psm);
++    uint byteAddr = (bits >> 3u) & (4194304u - size);
++    uint word = TEX_LD32P(RES plane, byteAddr >> 2u);
++    uint raw;
++    if (size == 4u) raw = (psm == 1u || psm == 49u) ? (word & 0xFFFFFFu) : word;
++    else if (size == 2u) raw = (word >> ((byteAddr & 3u) * 8u)) & 0xFFFFu;
++    else
++    {
++        raw = (word >> ((byteAddr & 3u) * 8u)) & 0xFFu;
++        if (psm == 20u || psm == 36u || psm == 44u) raw = (raw >> (bits & 7u)) & 15u;
++    }
++    return gs_texel_convert(RES ts, psm, raw);
++}
++#endif
 +
 +INLINE uint gs_lerp_ch(uint c00, uint c10, uint c01, uint c11, float fx, float fy)
 +{
@@ -5014,6 +5713,24 @@ index 0000000..848ccdc
 +INLINE uint gs_sample(RES_DECL uint st, float texUf, float texVf, bool linear)
 +{
 +    GsTexState ts = gs_tex_state(RES st);
++#ifdef GS_HIRES
++    if ((ST_LD(RES st + GSW_FLAGS) & GSF_HITEX) != 0u)
++    {
++        // a drawn texture: sample the planes as a GS_SCALE-times larger texture (texel centres at (k + 0.5) / GS_SCALE)
++        float n = float(GS_SCALE);
++        if (!linear) return gs_texel_hi(RES ts, int(floor(texUf * n)), int(floor(texVf * n)));
++        float hu = texUf * n - 0.5, hv = texVf * n - 0.5;
++        int h0 = int(floor(hu)), k0 = int(floor(hv));
++        float hx = hu - float(h0), hy = hv - float(k0);
++        if (hx == 0.0 && hy == 0.0) return gs_texel_hi(RES ts, h0, k0);
++        uint d00 = gs_texel_hi(RES ts, h0, k0), d10 = gs_texel_hi(RES ts, h0 + 1, k0);
++        uint d01 = gs_texel_hi(RES ts, h0, k0 + 1), d11 = gs_texel_hi(RES ts, h0 + 1, k0 + 1);
++        return gs_pack(gs_lerp_ch(d00 & 255u, d10 & 255u, d01 & 255u, d11 & 255u, hx, hy),
++                       gs_lerp_ch((d00 >> 8u) & 255u, (d10 >> 8u) & 255u, (d01 >> 8u) & 255u, (d11 >> 8u) & 255u, hx, hy),
++                       gs_lerp_ch((d00 >> 16u) & 255u, (d10 >> 16u) & 255u, (d01 >> 16u) & 255u, (d11 >> 16u) & 255u, hx, hy),
++                       gs_lerp_ch(d00 >> 24u, d10 >> 24u, d01 >> 24u, d11 >> 24u, hx, hy));
++    }
++#endif
 +    if (!linear) return gs_texel(RES ts, int(texUf), int(texVf));
 +    float su = texUf - 0.5, sv = texVf - 0.5;
 +    int u0 = int(floor(su)), v0 = int(floor(sv));
@@ -5217,7 +5934,8 @@ index 0000000..848ccdc
 +    o.pix.frmw = false; o.pix.wFb = false; o.pix.wA = false; o.pix.preserveDA = false; o.pix.date = false; o.pix.zWrite = false;
 +    return o;
 +}
-+INLINE GsShaded gs_shade(RES_DECL uint st, uint rec, int x, int y, uint flatRgba, uint flatZ, uint flatFog)
++// (x, y): the pixel; (spx, spy): where it is sampled (x + 0.5, y + 0.5 natively; a sub-pixel position in GS_HIRES).
++INLINE GsShaded gs_shade(RES_DECL uint st, uint rec, int x, int y, float spx, float spy, uint flatRgba, uint flatZ, uint flatFog)
 +{
 +    GsShaded o = gs_shaded_none();
 +    uint flags = ST_LD(RES st + GSW_FLAGS);
@@ -5264,7 +5982,7 @@ index 0000000..848ccdc
 +        float fx1 = REC_LD(RES rec + 16u), fy1 = REC_LD(RES rec + 17u);
 +        float fx2 = REC_LD(RES rec + 32u), fy2 = REC_LD(RES rec + 33u);
 +        float winding = REC_LD(RES rec + 13u), invAbsDenom = REC_LD(RES rec + 14u);
-+        float px = float(x) + 0.5, py = float(y) + 0.5;
++        float px = spx, py = spy;
 +        float w0 = (((fy1 - fy2) * (px - fx2) + (fx2 - fx1) * (py - fy2)) * winding) * invAbsDenom;
 +        float w1 = (((fy2 - fy0) * (px - fx2) + (fx0 - fx2) * (py - fy2)) * winding) * invAbsDenom;
 +        float w2 = 1.0 - w0 - w1;
@@ -5310,9 +6028,9 @@ index 0000000..848ccdc
 +    {
 +        float x0 = REC_LD(RES rec + 0u), y0 = REC_LD(RES rec + 1u), spanX = REC_LD(RES rec + 2u), spanY = REC_LD(RES rec + 3u);
 +        float u0f = REC_LD(RES rec + 4u), v0f = REC_LD(RES rec + 5u), u1f = REC_LD(RES rec + 6u), v1f = REC_LD(RES rec + 7u);
-+        float ty = (float(y) - y0 + 0.5) / spanY;
++        float ty = (spy - y0) / spanY; // = (y - y0 + 0.5) natively: every term is exact
 +        float texVf = v0f + (v1f - v0f) * ty;
-+        float tx = (float(x) - x0 + 0.5) / spanX;
++        float tx = (spx - x0) / spanX;
 +        float texUf = u0f + (u1f - u0f) * tx;
 +        if (fst)
 +        {
@@ -5349,7 +6067,7 @@ index 0000000..848ccdc
 +}
 +INLINE void gs_fragment(RES_DECL uint st, uint rec, int x, int y, uint flatRgba, uint flatZ, uint flatFog)
 +{
-+    gs_commit(RES st, x, y, gs_shade(RES st, rec, x, y, flatRgba, flatZ, flatFog));
++    gs_commit(RES st, x, y, gs_shade(RES st, rec, x, y, float(x) + 0.5, float(y) + 0.5, flatRgba, flatZ, flatFog));
 +}
 +)GSHW";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_shader_ref.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_shader_ref.h
@@ -5833,10 +6551,10 @@ index 0000000..5604b84
 +)GSHW";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_metal_device.mm b/ps2xRuntime/src/lib/gs/hw/gs_metal_device.mm
 new file mode 100644
-index 0000000..7182f0c
+index 0000000..4655d5e
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_metal_device.mm
-@@ -0,0 +1,567 @@
+@@ -0,0 +1,763 @@
 +// pes6-recomp patch: thin Metal device for the hardware GS renderer (docs/GS_METAL.md). All GS logic lives in
 +// gs_hw_renderer.cpp (C++) and gs_hw_shader_common.h (shading-language-neutral); this file only wraps memory,
 +// compiles the shader with an MSL prelude, and encodes one render pass per batch.
@@ -5877,11 +6595,14 @@ index 0000000..7182f0c
 +    const device uint *clut;
 +    const device uchar *stg;
 +    const device float *rec;
++    const device uint *texHi; // GS_HIRES: the high-resolution planes (texture reads)
 +};
 +#define RES_DECL thread const GsRes &res,
 +#define RES res,
 +inline uint VRAM_LD32(thread const GsRes &r, uint i) { return r.vram[i]; }
 +inline uint TEX_LD32(thread const GsRes &r, uint i) { return r.tex[i]; }
++// plane 0 is native local memory itself; planes 1.. live in the high-resolution buffer
++inline uint TEX_LD32P(thread const GsRes &r, uint plane, uint i) { return plane == 0u ? r.tex[i] : r.texHi[(plane - 1u) * 1048576u + i]; }
 +inline void VRAM_ST32(thread const GsRes &r, uint i, uint v) { r.vram[i] = v; }
 +inline void VRAM_ST16(thread const GsRes &r, uint a, uint v) { r.vram16[a >> 1u] = ushort(v); }
 +inline void VRAM_ST8(thread const GsRes &r, uint a, uint v) { r.vram8[a] = uchar(v); }
@@ -5946,14 +6667,92 @@ index 0000000..7182f0c
 +    // ordered read-modify-write
 +    GsRes shadeRes;
 +    shadeRes.vram = nullptr; shadeRes.vram16 = nullptr; shadeRes.vram8 = nullptr; shadeRes.vramA = nullptr; shadeRes.tex = tex;
-+    shadeRes.swz = swz; shadeRes.st = st; shadeRes.clut = clut; shadeRes.stg = stg; shadeRes.rec = rec;
-+    GsShaded o = gs_shade(shadeRes, in.st, in.rec, int(in.pos.x), int(in.pos.y), in.flatRgba, in.flatZ, in.flatFog);
++    shadeRes.swz = swz; shadeRes.st = st; shadeRes.clut = clut; shadeRes.stg = stg; shadeRes.rec = rec; shadeRes.texHi = nullptr;
++    int x = int(in.pos.x), y = int(in.pos.y);
++    GsShaded o = gs_shade(shadeRes, in.st, in.rec, x, y, float(x) + 0.5, float(y) + 0.5, in.flatRgba, in.flatZ, in.flatFog);
 +    if (o.mode == 0u)
 +        return;
 +    GsRes res;
 +    res.vram = vram; res.vram16 = vram16; res.vram8 = vram8; res.vramA = vramA; res.tex = tex;
-+    res.swz = swz; res.st = st; res.clut = clut; res.stg = stg; res.rec = rec;
-+    gs_commit(res, in.st, int(in.pos.x), int(in.pos.y), o);
++    res.swz = swz; res.st = st; res.clut = clut; res.stg = stg; res.rec = rec; res.texHi = nullptr;
++    gs_commit(res, in.st, x, y, o);
++}
++)MSL";
++
++// Session 39 (PS2X_GS_SCALE): the high-resolution pass, which replaces the native one. The raster quads are the native
++// ones scaled by GS_SCALE; fine pixel (fx, fy) is native pixel (fx / GS_SCALE, fy / GS_SCALE) sampled at sub-position
++// (i, j) = remainders, and it reads and writes that pixel in plane i + j * GS_SCALE (a whole copy of local memory in the
++// same layout; plane 0 is native local memory itself). One fine pixel = one memory location of one plane, so the
++// raster order group orders exactly what has to be ordered.
++const char *kMslEntryHi = R"MSL(
++struct GsVertex
++{
++    float x, y;
++    uint st, rec, flatRgba, flatZ, flatFog, pad;
++};
++struct GsVOut
++{
++    float4 pos [[position]];
++    uint st [[flat]];
++    uint rec [[flat]];
++    uint flatRgba [[flat]];
++    uint flatZ [[flat]];
++    uint flatFog [[flat]];
++};
++vertex GsVOut gs_vs_hi(uint vid [[vertex_id]], const device GsVertex *v [[buffer(0)]], constant float4 &scale [[buffer(1)]])
++{
++    GsVertex i = v[vid];
++    GsVOut o;
++    o.pos = float4(i.x * scale.z * scale.x - 1.0, 1.0 - i.y * scale.z * scale.y, 0.0, 1.0);
++    o.st = i.st; o.rec = i.rec; o.flatRgba = i.flatRgba; o.flatZ = i.flatZ; o.flatFog = i.flatFog;
++    return o;
++}
++fragment void gs_fs_hi(GsVOut in [[stage_in]],
++                       device uint *vram [[buffer(0), raster_order_group(0)]],
++                       device ushort *vram16 [[buffer(1), raster_order_group(0)]],
++                       device uchar *vram8 [[buffer(2), raster_order_group(0)]],
++                       device atomic_uint *vramA [[buffer(3), raster_order_group(0)]],
++                       device uint *hiv [[buffer(11), raster_order_group(0)]],
++                       device ushort *hiv16 [[buffer(12), raster_order_group(0)]],
++                       device uchar *hiv8 [[buffer(13), raster_order_group(0)]],
++                       device atomic_uint *hivA [[buffer(14), raster_order_group(0)]],
++                       const device uint *tex [[buffer(4)]],
++                       const device uint *swz [[buffer(5)]],
++                       const device uint *st [[buffer(6)]],
++                       const device uint *clut [[buffer(7)]],
++                       const device uchar *stg [[buffer(8)]],
++                       const device float *rec [[buffer(9)]],
++                       const device uint *texHi [[buffer(10)]])
++{
++    uint fx = uint(in.pos.x), fy = uint(in.pos.y);
++    uint x = fx / GS_SCALE, y = fy / GS_SCALE;
++    uint i = fx - x * GS_SCALE, j = fy - y * GS_SCALE;
++    float spx = float(x) + (float(i) + 0.5) / float(GS_SCALE);
++    float spy = float(y) + (float(j) + 0.5) / float(GS_SCALE);
++    GsRes shadeRes;
++    shadeRes.vram = nullptr; shadeRes.vram16 = nullptr; shadeRes.vram8 = nullptr; shadeRes.vramA = nullptr; shadeRes.tex = tex;
++    shadeRes.swz = swz; shadeRes.st = st; shadeRes.clut = clut; shadeRes.stg = stg; shadeRes.rec = rec; shadeRes.texHi = texHi;
++    GsShaded o = gs_shade(shadeRes, in.st, in.rec, int(x), int(y), spx, spy, in.flatRgba, in.flatZ, in.flatFog);
++    if (o.mode == 0u)
++        return;
++#ifdef GS_EXP_SAMEPLANE
++    uint plane = 0u; // measurement only (wrong output): every sample writes plane 0
++#else
++    uint plane = j * GS_SCALE + i;
++#endif
++    GsRes res;
++    if (plane == 0u)
++    {
++        res.vram = vram; res.vram16 = vram16; res.vram8 = vram8; res.vramA = vramA;
++    }
++    else
++    {
++        uint k = plane - 1u;
++        res.vram = hiv + k * 1048576u; res.vram16 = hiv16 + k * 2097152u; res.vram8 = hiv8 + k * 4194304u; res.vramA = hivA + k * 1048576u;
++    }
++    res.tex = tex;
++    res.swz = swz; res.st = st; res.clut = clut; res.stg = stg; res.rec = rec; res.texHi = texHi;
++    gs_commit(res, in.st, int(x), int(y), o);
 +}
 +)MSL";
 +
@@ -6122,6 +6921,8 @@ index 0000000..7182f0c
 +            }
 +            std::string src = m_reference ? std::string(kMslPrelude) + defines + kGSHwShaderCommonRef + kMslEntryRef
 +                                          : std::string(kMslPrelude) + exp + defines + kGSHwShaderCommon + kMslEntry;
++            m_defines = defines;
++            m_vramSize = vramSize;
 +            NSError *err = nil;
 +            MTLCompileOptions *opts = [MTLCompileOptions new];
 +            opts.mathMode = MTLMathModeSafe;
@@ -6152,6 +6953,59 @@ index 0000000..7182f0c
 +            return true;
 +        }
 +    }
++
++    bool InitializeHiRes(uint32_t scale) override
++    {
++        @autoreleasepool
++        {
++            if (m_reference || !m_dev || scale < 2u || scale > 8u)
++                return false;
++            const size_t bytes = static_cast<size_t>(scale * scale - 1u) * m_vramSize; // plane 0 = native local memory
++            m_hi = [m_dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
++            if (!m_hi)
++            {
++                std::fprintf(stderr, "[gs:metal] high-resolution planes: allocation of %zu MiB failed\n", bytes >> 20);
++                return false;
++            }
++            const uint8_t *native = static_cast<const uint8_t *>([m_vram contents]);
++            for (uint32_t k = 0; k + 1u < scale * scale; ++k)
++                std::memcpy(static_cast<uint8_t *>([m_hi contents]) + static_cast<size_t>(k) * m_vramSize, native, m_vramSize);
++            // PS2X_GS_HIRES_EXP=sameplane: measurement only (wrong output), all samples in plane 0 (memory locality)
++            const char *hexp = std::getenv("PS2X_GS_HIRES_EXP");
++            const std::string expDef = (hexp && std::strcmp(hexp, "sameplane") == 0) ? "#define GS_EXP_SAMEPLANE 1\n" : "";
++            std::string src = std::string(kMslPrelude) + expDef + "#define GS_HIRES 1\n#define GS_SCALE " + std::to_string(scale) + "u\n" +
++                              m_defines + kGSHwShaderCommon + kMslEntryHi;
++            NSError *err = nil;
++            MTLCompileOptions *opts = [MTLCompileOptions new];
++            opts.mathMode = MTLMathModeSafe;
++            id<MTLLibrary> lib = [m_dev newLibraryWithSource:[NSString stringWithUTF8String:src.c_str()] options:opts error:&err];
++            if (!lib)
++            {
++                std::fprintf(stderr, "[gs:metal] high-resolution shader compile failed: %s\n",
++                             err ? [[err localizedDescription] UTF8String] : "?");
++                m_hi = nil;
++                return false;
++            }
++            MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
++            pd.vertexFunction = [lib newFunctionWithName:@"gs_vs_hi"];
++            pd.fragmentFunction = [lib newFunctionWithName:@"gs_fs_hi"];
++            pd.rasterSampleCount = 1;
++            pd.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
++            m_pipeHi = [m_dev newRenderPipelineStateWithDescriptor:pd error:&err];
++            if (!m_pipeHi)
++            {
++                std::fprintf(stderr, "[gs:metal] high-resolution pipeline failed: %s\n", err ? [[err localizedDescription] UTF8String] : "?");
++                m_hi = nil;
++                return false;
++            }
++            m_scale = scale;
++            std::fprintf(stderr, "[gs:metal] high-resolution planes: %ux (native + %u planes, %zu MiB)\n", scale, scale * scale - 1u,
++                         bytes >> 20);
++            return true;
++        }
++    }
++
++    uint8_t *HiResPlanes() override { return m_hi ? static_cast<uint8_t *>([m_hi contents]) : nullptr; }
 +
 +    void Submit(const GSHw::Batch &b) override
 +    {
@@ -6217,6 +7071,41 @@ index 0000000..7182f0c
 +                rp.renderTargetHeight = h;
 +            };
 +            uint32_t passW = 2048, passH = 2048;
++            // high-resolution pass over the same vertices (session 39): scaled area, planes as frame/Z memory
++            auto drawHi = [&](uint32_t from, uint32_t to)
++            {
++                const uint32_t n = m_scale;
++                MTLRenderPassDescriptor *hp = [MTLRenderPassDescriptor renderPassDescriptor];
++                hp.renderTargetWidth = rp.renderTargetWidth * n;
++                hp.renderTargetHeight = rp.renderTargetHeight * n;
++                hp.defaultRasterSampleCount = 1;
++                id<MTLRenderCommandEncoder> he = [cb renderCommandEncoderWithDescriptor:hp];
++                [he setRenderPipelineState:m_pipeHi];
++                const double w = double(hp.renderTargetWidth), h = double(hp.renderTargetHeight);
++                [he setViewport:(MTLViewport){0.0, 0.0, w, h, 0.0, 1.0}];
++                const float scale[4] = {float(2.0 / w), float(2.0 / h), float(n), 0.0f};
++                [he setVertexBytes:scale length:sizeof(scale) atIndex:1];
++                [he setCullMode:MTLCullModeNone];
++                [he setVertexBuffer:s.vertices offset:0 atIndex:0];
++                [he setFragmentBuffer:m_vram offset:0 atIndex:0];
++                [he setFragmentBuffer:m_vram offset:0 atIndex:1];
++                [he setFragmentBuffer:m_vram offset:0 atIndex:2];
++                [he setFragmentBuffer:m_vram offset:0 atIndex:3];
++                [he setFragmentBuffer:m_hi offset:0 atIndex:11];
++                [he setFragmentBuffer:m_hi offset:0 atIndex:12];
++                [he setFragmentBuffer:m_hi offset:0 atIndex:13];
++                [he setFragmentBuffer:m_hi offset:0 atIndex:14];
++                [he setFragmentBuffer:m_vram offset:0 atIndex:4];
++                [he setFragmentBuffer:m_swz offset:0 atIndex:5];
++                [he setFragmentBuffer:s.states offset:0 atIndex:6];
++                [he setFragmentBuffer:s.clut offset:0 atIndex:7];
++                [he setFragmentBuffer:s.staging offset:0 atIndex:8];
++                [he setFragmentBuffer:s.records offset:0 atIndex:9];
++                [he setFragmentBuffer:m_hi offset:0 atIndex:10];
++                [he drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:from vertexCount:to - from];
++                [he endEncoding];
++            };
++            const bool hi = m_scale > 1u && m_encoderBarriers;
 +            auto begin = [&]()
 +            {
 +                passW = static_cast<uint32_t>(rp.renderTargetWidth);
@@ -6243,31 +7132,39 @@ index 0000000..7182f0c
 +                fitPass(0, b.segmentCount ? b.segmentEnds[0] : b.vertexCount);
 +            else
 +                fitPass(0, b.vertexCount);
-+            begin();
++            if (!hi)
++                begin();
 +            uint32_t start = 0;
 +            for (uint32_t i = 0; i < b.segmentCount; ++i)
 +            {
 +                const uint32_t end = b.segmentEnds[i];
 +                if (end > start)
 +                {
-+                    if (start != 0)
++                    if (start != 0 || hi)
 +                    {
 +                        if (m_encoderBarriers)
 +                        {
-+                            [enc endEncoding];
++                            if (enc)
++                                [enc endEncoding];
++                            enc = nil;
 +                            fitPass(start, end);
-+                            begin();
++                            if (!hi)
++                                begin();
 +                        }
 +                        else
 +                            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers
 +                                            afterStages:MTLRenderStageFragment
 +                                           beforeStages:MTLRenderStageFragment];
 +                    }
-+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:start vertexCount:end - start];
++                    if (hi)
++                        drawHi(start, end); // the segment at high resolution only: plane 0 is native local memory
++                    else
++                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:start vertexCount:end - start];
 +                }
 +                start = end;
 +            }
-+            [enc endEncoding];
++            if (enc)
++                [enc endEncoding];
 +            dispatch_semaphore_t sem = m_sem;
 +            std::atomic<uint64_t> *gpuNs = &m_gpuNs;
 +            Timing *timing = kMetalTiming ? &m_timing : nullptr;
@@ -6310,7 +7207,7 @@ index 0000000..7182f0c
 +        }
 +    }
 +
-+    int QueueSnapshot() override
++    int QueueSnapshot(uint32_t hiLo, uint32_t hiHi) override
 +    {
 +        @autoreleasepool
 +        {
@@ -6331,10 +7228,18 @@ index 0000000..7182f0c
 +                m_snap[slot] = [m_dev newBufferWithLength:[m_vram length] options:MTLResourceStorageModeShared];
 +            if (!m_snap[slot])
 +                return -1;
++            if (m_hi && !m_snapHi[slot])
++                m_snapHi[slot] = [m_dev newBufferWithLength:[m_hi length] options:MTLResourceStorageModeShared];
 +            m_snapBusy[slot].store(true, std::memory_order_release);
 +            id<MTLCommandBuffer> cb = [m_queue commandBuffer];
 +            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 +            [blit copyFromBuffer:m_vram sourceOffset:0 toBuffer:m_snap[slot] destinationOffset:0 size:[m_vram length]];
++            // the planes: only the bytes the display reads (same offsets in every plane)
++            hiHi = std::min<uint32_t>(hiHi, m_vramSize);
++            if (m_hi && m_snapHi[slot] && hiHi > hiLo)
++                for (uint32_t k = 0; k + 1u < m_scale * m_scale; ++k)
++                    [blit copyFromBuffer:m_hi sourceOffset:size_t(k) * m_vramSize + hiLo toBuffer:m_snapHi[slot]
++                       destinationOffset:size_t(k) * m_vramSize + hiLo size:hiHi - hiLo];
 +            [blit endEncoding];
 +            std::atomic<int> *latestPtr = &m_snapLatest;
 +            std::atomic<bool> *busy = &m_snapBusy[slot];
@@ -6352,13 +7257,15 @@ index 0000000..7182f0c
 +        }
 +    }
 +
-+    int LatestSnapshot(const uint8_t **data) override
++    int LatestSnapshot(const uint8_t **data, const uint8_t **hiData) override
 +    {
 +        const int slot = m_snapLatest.load(std::memory_order_acquire);
 +        if (slot < 0 || !m_snap[slot])
 +            return -1;
 +        if (data)
 +            *data = static_cast<const uint8_t *>([m_snap[slot] contents]);
++        if (hiData)
++            *hiData = m_snapHi[slot] ? static_cast<const uint8_t *>([m_snapHi[slot] contents]) : nullptr;
 +        return slot;
 +    }
 +
@@ -6381,6 +7288,13 @@ index 0000000..7182f0c
 +    std::atomic<uint64_t> m_gpuNs{0};
 +    static constexpr int kSnapSlots = 3;
 +    id<MTLBuffer> m_snap[kSnapSlots] = {nil, nil, nil};
++    id<MTLBuffer> m_snapHi[kSnapSlots] = {nil, nil, nil};
++    // session 39: high-resolution planes
++    id<MTLBuffer> m_hi = nil;
++    id<MTLRenderPipelineState> m_pipeHi = nil;
++    uint32_t m_scale = 1;
++    uint32_t m_vramSize = 0;
++    std::string m_defines;
 +    std::atomic<bool> m_snapBusy[kSnapSlots] = {false, false, false};
 +    std::atomic<int> m_snapLatest{-1};
 +    std::atomic<uint64_t> m_snapDoneSeq{0};
@@ -6957,43 +7871,123 @@ index 37b6a4d..41aac58 100644
          // path above; kept correct for direct callers.
          const uint32_t off = address & 7u;
 diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
-index 8590f14..1a8c52f 100644
+index 8590f14..f71d9a1 100644
 --- a/ps2xRuntime/src/lib/ps2_pad.cpp
 +++ b/ps2xRuntime/src/lib/ps2_pad.cpp
-@@ -1,6 +1,24 @@
+@@ -1,11 +1,49 @@
  #include "runtime/ps2_pad.h"
  #include "ps2_host_backend.h"
 +#include "ps2_pad_host.h"
++#include <algorithm>
 +#include <cmath>
  #include <cstring>
 +#include <cstdlib>
 +#include <cstdio>
++#include <functional>
++#include <map>
 +#include <mutex>
++#include <string>
++#include <vector>
 +
-+// pes6-recomp patch: host input for the game's pad.
-+// - Sources: the first gamepad raylib/GLFW sees (SDL_GameControllerDB mappings from PS2X_GAMEPAD_MAPPINGS=<file>), or
-+//   Apple's GameController.framework (PS2X_PAD_SOURCE=gc, macOS), plus the keyboard (always).
++// pes6-recomp patch: host input for the game's pads, up to 8 players.
++// - Sources: every gamepad GLFW sees (SDL_GameControllerDB mappings from PS2X_GAMEPAD_MAPPINGS=<file>), or Apple's
++//   GameController.framework (PS2X_PAD_SOURCE=gc, macOS), plus the keyboard.
++// - Positions (PES6's controller order): 1 = PS2 port 1 slot A, 2 = port 2 slot A, 3-5 = port 1 slots B-D,
++//   6-8 = port 2 slots B-D; slots B-D exist when the multitap is emulated on that port (PS2X_MULTITAP, default both).
++// - Assignment: a gamepad that appears takes the position it had before in this session if that is free, else the
++//   lowest free one; a gamepad that goes away frees its position (the game sees that controller unplugged).
++//   PS2X_PAD_KEYBOARD=shared (default: the keyboard drives controller 1 together with the first pad), =<1..8> (the
++//   keyboard is its own controller at that position), =off. Every change is logged ("[pad] controller N ...").
 +// - Sampling: in the window build the window thread samples right after raylib polled the events
 +//   (ps2PadHostSample) and the game thread only reads that snapshot: GLFW is not thread-safe, and a press shorter than
 +//   the time between two scePadRead calls is latched until the game has read it once.
 +// - Sticks: radial dead zone PS2X_PAD_DEADZONE (default 0.12) so that a resting stick reads exactly 0x80.
 +// - PS2X_PAD_LOG=1 (Kernel/Stubs/Pad.cpp) logs every change of what the game is given.
 +#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
-+extern "C" const char *glfwGetJoystickGUID(int jid); // GLFW is built into raylib (desktop)
++#define PS2X_PAD_GLFW 1
++// GLFW is built into raylib (desktop). Declared here so that GLFW's header is not needed.
++extern "C" const char *glfwGetJoystickGUID(int jid);
++extern "C" const char *glfwGetJoystickName(int jid);
++extern "C" int glfwJoystickPresent(int jid);
 +extern "C" int glfwJoystickIsGamepad(int jid);
++struct PadGlfwGamepadState // = GLFWgamepadstate
++{
++    unsigned char buttons[15];
++    float axes[6];
++};
++extern "C" int glfwGetGamepadState(int jid, PadGlfwGamepadState *state);
 +#endif
  
  namespace
  {
-@@ -23,6 +41,183 @@ namespace
+     constexpr uint8_t kPadAnalogMarker = 0x73;
+-    constexpr uint8_t kPadStickCenter = 0x80;
+ 
+     constexpr uint16_t PAD_LEFT = 0x0080u;
+     constexpr uint16_t PAD_DOWN = 0x0040u;
+@@ -23,103 +61,418 @@ namespace
      constexpr uint16_t PAD_L1 = 0x0400u;
      constexpr uint16_t PAD_R2 = 0x0200u;
      constexpr uint16_t PAD_L2 = 0x0100u;
 +
++    // position (0-based) -> PS2 port/slot, PES6's order (table at 0x3C73A0: 0,4,1,2,3,5,6,7 = port*4+slot)
++    constexpr int kPosPort[kPs2PadPositions] = {0, 1, 0, 0, 0, 1, 1, 1};
++    constexpr int kPosSlot[kPs2PadPositions] = {0, 0, 1, 2, 3, 1, 2, 3};
++
++    struct HostDevice
++    {
++        uint64_t key = 0;   // identifies the device while it stays connected
++        std::string ident;  // name + GUID: remembers its position across a reconnect
++        std::string label;  // for the log
++        PadHostState state;
++    };
++
++    struct Seat
++    {
++        bool used = false; // a gamepad sits here
++        uint64_t key = 0;
++        std::string ident, label;
++        PadHostState state;
++        uint16_t latched = 0; // buttons held at any sample since the game's last read
++    };
++
 +    std::mutex g_hostMutex;
-+    bool g_hostSampled = false;   // the window thread samples: the game thread reads only the snapshot
-+    PadHostState g_host;          // last sample
-+    uint16_t g_latched = 0;       // buttons held at any sample since the game's last read
++    bool g_hostSampled = false; // the window thread samples: the game thread reads only the snapshot
++    Seat g_seats[kPs2PadPositions];
++    PadHostState g_keyboard;
++    uint16_t g_keyboardLatched = 0;
++    std::map<std::string, int> g_lastPosition; // ident -> position it had (0-based)
++    bool g_noRoomReported = false;
++
++    // PS2X_PAD_KEYBOARD: -1 = shared with controller 1, -2 = off, 0..7 = its own position
++    int keyboardMode()
++    {
++        static const int mode = [] {
++            const char *e = std::getenv("PS2X_PAD_KEYBOARD");
++            if (!e || !*e || std::strcmp(e, "shared") == 0)
++                return -1;
++            if (std::strcmp(e, "off") == 0)
++                return -2;
++            const int n = std::atoi(e);
++            if (n >= 1 && n <= kPs2PadPositions)
++                return n - 1;
++            std::fprintf(stderr, "[pad] PS2X_PAD_KEYBOARD=%s not understood (shared, off or 1-8); using shared\n", e);
++            return -1;
++        }();
++        return mode;
++    }
++
++    bool positionAvailable(int pos)
++    {
++        return pos >= 0 && pos < kPs2PadPositions && (kPosSlot[pos] == 0 || ps2PadMultitapEnabled(kPosPort[pos]));
++    }
++
++    const char *positionName(int pos)
++    {
++        static const char *kNames[kPs2PadPositions] = {"port 1 slot A", "port 2 slot A", "port 1 slot B", "port 1 slot C",
++                                                        "port 1 slot D", "port 2 slot B", "port 2 slot C", "port 2 slot D"};
++        return (pos >= 0 && pos < kPs2PadPositions) ? kNames[pos] : "?";
++    }
 +
 +    void loadMappingsOnce()
 +    {
@@ -7009,72 +8003,66 @@ index 8590f14..1a8c52f 100644
 +            }
 +    }
 +
-+    void reportSource(int id, const char *name)
++#if PS2X_PAD_GLFW
++    void readGlfwGamepads(std::vector<HostDevice> &out)
 +    {
-+        static int reported = -2;
-+        if (reported == id)
++        if (!IsWindowReady()) // GLFW is only initialised with the window
 +            return;
-+        reported = id;
-+        if (id == 100)
-+            std::fprintf(stderr, "[pad] using GameController.framework: \"%s\"\n", name ? name : "?");
-+        else if (id >= 0)
-+        {
-+#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
-+            const char *guid = glfwGetJoystickGUID(id);
-+            std::fprintf(stderr, "[pad] using gamepad %d: \"%s\" guid %s, %s\n", id, name ? name : "?", guid ? guid : "?",
-+                         glfwJoystickIsGamepad(id) ? "mapped as a gamepad"
-+                                                   : "NO gamepad mapping: buttons and sticks read as nothing (add the "
-+                                                     "SDL_GameControllerDB line to recomp/gamepad_mappings.txt, or "
-+                                                     "PS2X_PAD_SOURCE=gc)");
-+#else
-+            std::fprintf(stderr, "[pad] using gamepad %d: \"%s\"\n", id, name ? name : "?");
-+#endif
-+        }
-+        else
-+            std::fprintf(stderr, "[pad] no gamepad seen; keyboard only\n");
-+    }
-+
-+    void readRaylibGamepad(PadHostState &s)
-+    {
 +        loadMappingsOnce();
-+        int pad = -1;
-+        for (int i = 0; i < 4 && pad < 0; ++i)
-+            if (IsGamepadAvailable(i))
-+                pad = i;
-+        if (pad < 0)
++        for (int jid = 0; jid < 16; ++jid)
 +        {
-+            reportSource(-1, nullptr);
-+            return;
++            if (!glfwJoystickPresent(jid))
++                continue;
++            HostDevice d;
++            const char *name = glfwGetJoystickName(jid);
++            const char *guid = glfwGetJoystickGUID(jid);
++            d.ident = std::string(name ? name : "?") + " " + (guid ? guid : "?");
++            d.key = (static_cast<uint64_t>(jid) << 56) ^ (std::hash<std::string>{}(d.ident) & 0x00FFFFFFFFFFFFFFull);
++            const bool mapped = glfwJoystickIsGamepad(jid) != 0;
++            char label[256];
++            std::snprintf(label, sizeof(label), "gamepad %d \"%s\" guid %s, %s", jid, name ? name : "?", guid ? guid : "?",
++                          mapped ? "mapped as a gamepad"
++                                 : "NO gamepad mapping: buttons and sticks read as nothing (add the SDL_GameControllerDB "
++                                   "line to recomp/gamepad_mappings.txt, or PS2X_PAD_SOURCE=gc)");
++            d.label = label;
++            PadGlfwGamepadState g{};
++            if (mapped && glfwGetGamepadState(jid, &g))
++            {
++                PadHostState &s = d.state;
++                auto btn = [&](int b, uint16_t bit) { if (g.buttons[b]) s.held |= bit; };
++                btn(0, PAD_CROSS);     // A
++                btn(1, PAD_CIRCLE);    // B
++                btn(2, PAD_SQUARE);    // X
++                btn(3, PAD_TRIANGLE);  // Y
++                btn(4, PAD_L1);        // left bumper
++                btn(5, PAD_R1);        // right bumper
++                btn(6, PAD_SELECT);    // back
++                btn(7, PAD_START);     // start
++                // the PS2 has no guide button; some mappings (GLFW's SteelSeries Nimbus, firmware 1) put the pad's
++                // only menu button there and have no start
++                btn(8, PAD_START);
++                btn(9, PAD_L3);
++                btn(10, PAD_R3);
++                btn(11, PAD_UP);
++                btn(12, PAD_RIGHT);
++                btn(13, PAD_DOWN);
++                btn(14, PAD_LEFT);
++                if (g.axes[4] > 0.1f) // triggers are axes in GLFW (same threshold as raylib)
++                    s.held |= PAD_L2;
++                if (g.axes[5] > 0.1f)
++                    s.held |= PAD_R2;
++                s.lx = g.axes[0];
++                s.ly = g.axes[1];
++                s.rx = g.axes[2];
++                s.ry = g.axes[3];
++                s.hasStick = true;
++            }
++            out.push_back(std::move(d));
 +        }
-+        reportSource(pad, GetGamepadName(pad));
-+        auto btn = [&](int b, uint16_t bit) { if (IsGamepadButtonDown(pad, b)) s.held |= bit; };
-+        btn(GAMEPAD_BUTTON_LEFT_FACE_UP, PAD_UP);
-+        btn(GAMEPAD_BUTTON_LEFT_FACE_DOWN, PAD_DOWN);
-+        btn(GAMEPAD_BUTTON_LEFT_FACE_LEFT, PAD_LEFT);
-+        btn(GAMEPAD_BUTTON_LEFT_FACE_RIGHT, PAD_RIGHT);
-+        btn(GAMEPAD_BUTTON_RIGHT_FACE_DOWN, PAD_CROSS);
-+        btn(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, PAD_CIRCLE);
-+        btn(GAMEPAD_BUTTON_RIGHT_FACE_LEFT, PAD_SQUARE);
-+        btn(GAMEPAD_BUTTON_RIGHT_FACE_UP, PAD_TRIANGLE);
-+        btn(GAMEPAD_BUTTON_LEFT_TRIGGER_1, PAD_L1);
-+        btn(GAMEPAD_BUTTON_RIGHT_TRIGGER_1, PAD_R1);
-+        btn(GAMEPAD_BUTTON_LEFT_TRIGGER_2, PAD_L2);
-+        btn(GAMEPAD_BUTTON_RIGHT_TRIGGER_2, PAD_R2);
-+        btn(GAMEPAD_BUTTON_MIDDLE_RIGHT, PAD_START);
-+        // the PS2 has no guide button; some mappings (GLFW's SteelSeries Nimbus, firmware 1) put the pad's only
-+        // menu button there and have no start
-+        btn(GAMEPAD_BUTTON_MIDDLE, PAD_START);
-+        btn(GAMEPAD_BUTTON_MIDDLE_LEFT, PAD_SELECT);
-+        btn(GAMEPAD_BUTTON_LEFT_THUMB, PAD_L3);
-+        btn(GAMEPAD_BUTTON_RIGHT_THUMB, PAD_R3);
-+        s.lx = GetGamepadAxisMovement(pad, GAMEPAD_AXIS_LEFT_X);
-+        s.ly = GetGamepadAxisMovement(pad, GAMEPAD_AXIS_LEFT_Y);
-+        s.rx = GetGamepadAxisMovement(pad, GAMEPAD_AXIS_RIGHT_X);
-+        s.ry = GetGamepadAxisMovement(pad, GAMEPAD_AXIS_RIGHT_Y);
-+        s.hasStick = true;
 +    }
++#endif
 +
-+    void readKeyboard(PadHostState &s, bool gamepadSeen)
++    void readKeyboard(PadHostState &s, bool padKeysOnly)
 +    {
 +        auto key = [&](int k, uint16_t bit) { if (IsKeyDown(k)) s.held |= bit; };
 +        static const bool pesKeys = std::getenv("PS2X_KEYMAP") && std::strcmp(std::getenv("PS2X_KEYMAP"), "pes") == 0;
@@ -7087,7 +8075,7 @@ index 8590f14..1a8c52f 100644
 +            key(KEY_Q, PAD_L1); key(KEY_W, PAD_R1); key(KEY_ONE, PAD_L2); key(KEY_THREE, PAD_R2);
 +            key(KEY_ENTER, PAD_START); key(KEY_RIGHT_SHIFT, PAD_SELECT);
 +        }
-+        else if (!gamepadSeen)
++        else if (!padKeysOnly)
 +        {
 +            if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W)) s.held |= PAD_UP;
 +            if (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S)) s.held |= PAD_DOWN;
@@ -7102,10 +8090,8 @@ index 8590f14..1a8c52f 100644
 +        }
 +    }
 +
-+    PadHostState readHost()
++    void readDevices(std::vector<HostDevice> &out)
 +    {
-+        PadHostState s;
-+        bool gamepadSeen = false;
 +#if defined(__APPLE__)
 +        static const bool useGc = [] {
 +            const char *src = std::getenv("PS2X_PAD_SOURCE");
@@ -7113,23 +8099,110 @@ index 8590f14..1a8c52f 100644
 +        }();
 +        if (useGc)
 +        {
-+            const char *name = nullptr;
-+            if (ps2PadGcSample(s, &name))
++            if (!IsWindowReady()) // the framework delivers input on the window's run loop
++                return;
++            PadGcDevice gc[16];
++            const int n = ps2PadGcSampleAll(gc, 16);
++            for (int i = 0; i < n; ++i)
 +            {
-+                reportSource(100, name);
-+                gamepadSeen = true;
++                HostDevice d;
++                d.key = gc[i].id;
++                d.ident = std::string("gc ") + (gc[i].name ? gc[i].name : "?");
++                d.label = std::string("GameController.framework \"") + (gc[i].name ? gc[i].name : "?") + "\"";
++                d.state = gc[i].state;
++                out.push_back(std::move(d));
 +            }
-+            else
-+                reportSource(-1, nullptr);
++            return;
 +        }
-+        else
 +#endif
++#if PS2X_PAD_GLFW
++        readGlfwGamepads(out);
++#endif
++    }
++
++    // Under g_hostMutex: read every source, update the seats, latch presses.
++    void sampleLocked()
++    {
++        std::vector<HostDevice> devices;
++        readDevices(devices);
++
++        // gone: free the position (remember it for a reconnect)
++        for (int pos = 0; pos < kPs2PadPositions; ++pos)
 +        {
-+            readRaylibGamepad(s);
-+            gamepadSeen = s.hasStick;
++            Seat &seat = g_seats[pos];
++            if (!seat.used)
++                continue;
++            const bool present = std::any_of(devices.begin(), devices.end(), [&](const HostDevice &d) { return d.key == seat.key; });
++            if (!present)
++            {
++                std::fprintf(stderr, "[pad] controller %d (%s): %s disconnected\n", pos + 1, positionName(pos), seat.label.c_str());
++                g_lastPosition[seat.ident] = pos;
++                seat = Seat{};
++                g_noRoomReported = false;
++            }
 +        }
-+        readKeyboard(s, gamepadSeen);
-+        return s;
++        const int kbd = keyboardMode();
++        static bool firstReported = false;
++        if (!firstReported && IsWindowReady())
++        {
++            firstReported = true;
++            if (devices.empty())
++                std::fprintf(stderr, "[pad] no gamepad seen yet (they are picked up when connected)\n");
++        }
++        for (HostDevice &d : devices)
++        {
++            int pos = -1;
++            for (int p = 0; p < kPs2PadPositions && pos < 0; ++p)
++                if (g_seats[p].used && g_seats[p].key == d.key)
++                    pos = p;
++            if (pos < 0) // new: its old position if free, else the lowest free one
++            {
++                auto freeAt = [&](int p) { return positionAvailable(p) && !g_seats[p].used && p != kbd; };
++                const auto it = g_lastPosition.find(d.ident);
++                if (it != g_lastPosition.end() && freeAt(it->second))
++                    pos = it->second;
++                for (int p = 0; p < kPs2PadPositions && pos < 0; ++p)
++                    if (freeAt(p))
++                        pos = p;
++                if (pos < 0)
++                {
++                    if (!g_noRoomReported)
++                    {
++                        g_noRoomReported = true;
++                        std::fprintf(stderr, "[pad] no free controller position for %s (all %s taken)\n", d.label.c_str(),
++                                     ps2PadMultitapEnabled(0) || ps2PadMultitapEnabled(1) ? "available ones" : "2: no multitap");
++                    }
++                    continue;
++                }
++                Seat &seat = g_seats[pos];
++                seat.used = true;
++                seat.key = d.key;
++                seat.ident = d.ident;
++                seat.label = d.label;
++                seat.latched = 0;
++                std::fprintf(stderr, "[pad] controller %d (%s) <- %s\n", pos + 1, positionName(pos), d.label.c_str());
++            }
++            g_seats[pos].state = d.state;
++            g_seats[pos].latched |= d.state.held;
++        }
++
++        // keyboard: with the PES keymap always; with the default keymap only when it is not shared with a gamepad
++        // (the default keymap's WASD and arrows would fight the pad's directions)
++        PadHostState k;
++        if (kbd != -2)
++            readKeyboard(k, kbd == -1 && g_seats[0].used);
++        g_keyboard = k;
++        g_keyboardLatched |= k.held;
++        static bool kbdReported = false;
++        if (!kbdReported)
++        {
++            kbdReported = true;
++            if (kbd >= 0)
++                std::fprintf(stderr, "[pad] controller %d (%s) <- keyboard (PS2X_PAD_KEYBOARD=%d)\n", kbd + 1, positionName(kbd), kbd + 1);
++            else if (kbd == -1)
++                std::fprintf(stderr, "[pad] keyboard drives controller 1 together with its gamepad (PS2X_PAD_KEYBOARD=<1-8> "
++                                     "makes it a controller of its own)\n");
++        }
 +    }
 +
 +    uint8_t stickByte(float v)
@@ -7157,37 +8230,71 @@ index 8590f14..1a8c52f 100644
 +        x *= scale;
 +        y *= scale;
 +    }
-+}
 +
-+void ps2PadHostSample()
-+{
-+    const PadHostState s = readHost();
-+    std::lock_guard<std::mutex> lock(g_hostMutex);
-+    g_hostSampled = true;
-+    g_host = s;
-+    g_latched |= s.held;
++    bool connectedLocked(int pos)
++    {
++        if (!positionAvailable(pos))
++            return false;
++        return pos == 0 || g_seats[pos].used || pos == keyboardMode();
++    }
  }
  
- bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t size)
-@@ -33,93 +228,34 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
-     std::memset(data, 0, 32);
-     data[0] = 0x01;
-     data[1] = kPadAnalogMarker;
+-bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t size)
++bool ps2PadPositionToPortSlot(int position, int &port, int &slot)
+ {
+-    if (!data || size < 32)
++    if (position < 1 || position > kPs2PadPositions)
+         return false;
++    port = kPosPort[position - 1];
++    slot = kPosSlot[position - 1];
++    return true;
++}
+ 
+-    std::memset(data, 0, 32);
+-    data[0] = 0x01;
+-    data[1] = kPadAnalogMarker;
 -    data[2] = 0xFF;
 -    data[3] = 0xFF;
 -    data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
++int ps2PadPortSlotToPosition(int port, int slot)
++{
++    for (int p = 0; p < kPs2PadPositions; ++p)
++        if (kPosPort[p] == port && kPosSlot[p] == slot)
++            return p + 1;
++    return 0;
++}
  
 -    uint16_t btns = 0xFFFFu;
 -    constexpr int kGamepad = 0;
 -    const bool useGamepad = IsGamepadAvailable(kGamepad);
 -    auto clearBit = [&btns](uint16_t mask)
 -    { btns &= ~mask; };
--
++bool ps2PadMultitapEnabled(int port)
++{
++    // 0 none, 1 port 1, 2 port 2, 3 both
++    static const int mask = [] {
++        const char *e = std::getenv("PS2X_MULTITAP");
++        int m = 3;
++        if (e && *e)
++        {
++            if (std::strcmp(e, "none") == 0 || std::strcmp(e, "0") == 0 || std::strcmp(e, "off") == 0)
++                m = 0;
++            else if (std::strcmp(e, "1") == 0)
++                m = 1;
++            else if (std::strcmp(e, "2") == 0)
++                m = 2;
++            else if (std::strcmp(e, "both") == 0 || std::strcmp(e, "12") == 0 || std::strcmp(e, "on") == 0)
++                m = 3;
++            else
++                std::fprintf(stderr, "[pad] PS2X_MULTITAP=%s not understood (both, 1, 2, none); using both\n", e);
++        }
++        return m;
++    }();
++    return port >= 0 && port < 2 && (mask & (1 << port)) != 0;
++}
+ 
 -    if (useGamepad)
-+    PadHostState s;
-+    uint16_t held = 0;
-+    bool sampled = false;
-     {
+-    {
 -        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_UP))
 -            clearBit(PAD_UP);
 -        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_DOWN))
@@ -7229,17 +8336,36 @@ index 8590f14..1a8c52f 100644
 -        data[7] = static_cast<uint8_t>(128 + ly * 127);
 -        data[4] = static_cast<uint8_t>(128 + rx * 127);
 -        data[5] = static_cast<uint8_t>(128 + ry * 127);
-+        std::lock_guard<std::mutex> lock(g_hostMutex);
-+        sampled = g_hostSampled;
-+        if (sampled)
-+        {
-+            s = g_host;
-+            held = static_cast<uint16_t>(g_latched | s.held);
-+            g_latched = s.held; // what is still held carries over; a press already released was reported once
-+        }
-     }
+-    }
 -    else
-+    if (!sampled) // no window thread sampling (headless): read here
++bool ps2PadHostConnected(int port, int slot)
++{
++    const int pos = ps2PadPortSlotToPosition(port, slot) - 1;
++    if (pos < 0)
++        return false;
++    std::lock_guard<std::mutex> lock(g_hostMutex);
++    if (!g_hostSampled) // headless without a window: nothing but controller 1
++        return pos == 0;
++    return connectedLocked(pos);
++}
++
++void ps2PadHostSample()
++{
++    std::lock_guard<std::mutex> lock(g_hostMutex);
++    g_hostSampled = true;
++    sampleLocked();
++}
++
++bool PSPadBackend::readState(int port, int slot, uint8_t *data, size_t size)
++{
++    if (!data || size < 32)
++        return false;
++    const int pos = ps2PadPortSlotToPosition(port, slot) - 1;
++    if (pos < 0)
++        return false;
++
++    PadHostState s;
++    uint16_t held = 0;
      {
 -        if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
 -            clearBit(PAD_UP);
@@ -7269,10 +8395,29 @@ index 8590f14..1a8c52f 100644
 -            clearBit(PAD_START);
 -        if (IsKeyDown(KEY_TAB))
 -            clearBit(PAD_SELECT);
-+        s = readHost();
-+        held = s.held;
++        std::lock_guard<std::mutex> lock(g_hostMutex);
++        if (!g_hostSampled) // no window thread sampling (headless): read here
++            sampleLocked();
++        if (!connectedLocked(pos))
++            return false;
++        Seat &seat = g_seats[pos];
++        if (seat.used)
++        {
++            s = seat.state;
++            held = static_cast<uint16_t>(seat.latched | s.held);
++            seat.latched = s.held; // what is still held carries over; a press already released was reported once
++        }
++        const int kbd = keyboardMode();
++        if (pos == kbd || (kbd == -1 && pos == 0))
++        {
++            held |= static_cast<uint16_t>(g_keyboardLatched | g_keyboard.held);
++            g_keyboardLatched = g_keyboard.held;
++        }
      }
--
+ 
++    std::memset(data, 0, 32);
++    data[0] = 0x01;
++    data[1] = kPadAnalogMarker;
 +    deadZone(s.lx, s.ly);
 +    deadZone(s.rx, s.ry);
 +    const uint16_t btns = static_cast<uint16_t>(~held);
@@ -7287,10 +8432,10 @@ index 8590f14..1a8c52f 100644
  }
 diff --git a/ps2xRuntime/src/lib/ps2_pad_gc.mm b/ps2xRuntime/src/lib/ps2_pad_gc.mm
 new file mode 100644
-index 0000000..8cf759b
+index 0000000..9297224
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/ps2_pad_gc.mm
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,78 @@
 +// pes6-recomp patch: Apple GameController.framework as the gamepad source (PS2X_PAD_SOURCE=gc). macOS maps MFi,
 +// Xbox, PlayStation and Switch controllers itself, so no SDL_GameControllerDB line is needed. Window thread only.
 +#import <GameController/GameController.h>
@@ -7308,9 +8453,9 @@ index 0000000..8cf759b
 +                   kTriangle = 1u << 12, kCircle = 1u << 13, kCross = 1u << 14, kSquare = 1u << 15;
 +}
 +
-+bool ps2PadGcSample(PadHostState &out, const char **name)
++int ps2PadGcSampleAll(PadGcDevice *out, int max)
 +{
-+    static std::string s_name;
++    static std::string s_names[16];
 +    static bool s_started = false;
 +    @autoreleasepool
 +    {
@@ -7320,63 +8465,61 @@ index 0000000..8cf759b
 +            // input also while the window is not focused would need shouldMonitorBackgroundEvents; keep the default
 +            [GCController startWirelessControllerDiscoveryWithCompletionHandler:nil];
 +        }
-+        GCExtendedGamepad *pad = nil;
-+        GCController *found = nil;
-+        for (GCController *c in [GCController controllers])
-+            if (c.extendedGamepad)
++        int n = 0;
++        for (GCController *found in [GCController controllers])
++        {
++            GCExtendedGamepad *pad = found.extendedGamepad;
++            if (!pad || n >= max || n >= 16)
++                continue;
++            PadGcDevice &d = out[n];
++            d = PadGcDevice{};
++            // the framework keeps the same GCController object while the controller stays connected
++            d.id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>((__bridge void *)found));
++            s_names[n] = found.vendorName ? [found.vendorName UTF8String] : "GameController";
++            d.name = s_names[n].c_str();
++            uint16_t h = 0;
++            auto set = [&h](bool on, uint16_t bit) { if (on) h |= bit; };
++            set(pad.buttonA.pressed, kCross);
++            set(pad.buttonB.pressed, kCircle);
++            set(pad.buttonX.pressed, kSquare);
++            set(pad.buttonY.pressed, kTriangle);
++            set(pad.leftShoulder.pressed, kL1);
++            set(pad.rightShoulder.pressed, kR1);
++            set(pad.leftTrigger.pressed, kL2);
++            set(pad.rightTrigger.pressed, kR2);
++            set(pad.dpad.up.pressed, kUp);
++            set(pad.dpad.down.pressed, kDown);
++            set(pad.dpad.left.pressed, kLeft);
++            set(pad.dpad.right.pressed, kRight);
++            set(pad.buttonMenu.pressed, kStart);
++            if (@available(macOS 10.15, *))
++                if (pad.buttonOptions)
++                    set(pad.buttonOptions.pressed, kSelect);
++            if (@available(macOS 10.14.1, *))
 +            {
-+                pad = c.extendedGamepad;
-+                found = c;
-+                break;
++                if (pad.leftThumbstickButton)
++                    set(pad.leftThumbstickButton.pressed, kL3);
++                if (pad.rightThumbstickButton)
++                    set(pad.rightThumbstickButton.pressed, kR3);
 +            }
-+        if (!pad)
-+            return false;
-+        if (name)
-+        {
-+            s_name = found.vendorName ? [found.vendorName UTF8String] : "GameController";
-+            *name = s_name.c_str();
++            d.state.held = h;
++            // GameController: +y is up; the PS2 (and GLFW) have +y down
++            d.state.lx = pad.leftThumbstick.xAxis.value;
++            d.state.ly = -pad.leftThumbstick.yAxis.value;
++            d.state.rx = pad.rightThumbstick.xAxis.value;
++            d.state.ry = -pad.rightThumbstick.yAxis.value;
++            d.state.hasStick = true;
++            ++n;
 +        }
-+        uint16_t h = 0;
-+        auto set = [&h](bool on, uint16_t bit) { if (on) h |= bit; };
-+        set(pad.buttonA.pressed, kCross);
-+        set(pad.buttonB.pressed, kCircle);
-+        set(pad.buttonX.pressed, kSquare);
-+        set(pad.buttonY.pressed, kTriangle);
-+        set(pad.leftShoulder.pressed, kL1);
-+        set(pad.rightShoulder.pressed, kR1);
-+        set(pad.leftTrigger.pressed, kL2);
-+        set(pad.rightTrigger.pressed, kR2);
-+        set(pad.dpad.up.pressed, kUp);
-+        set(pad.dpad.down.pressed, kDown);
-+        set(pad.dpad.left.pressed, kLeft);
-+        set(pad.dpad.right.pressed, kRight);
-+        set(pad.buttonMenu.pressed, kStart);
-+        if (@available(macOS 10.15, *))
-+            if (pad.buttonOptions)
-+                set(pad.buttonOptions.pressed, kSelect);
-+        if (@available(macOS 10.14.1, *))
-+        {
-+            if (pad.leftThumbstickButton)
-+                set(pad.leftThumbstickButton.pressed, kL3);
-+            if (pad.rightThumbstickButton)
-+                set(pad.rightThumbstickButton.pressed, kR3);
-+        }
-+        out.held = h;
-+        // GameController: +y is up; the PS2 (and GLFW) have +y down
-+        out.lx = pad.leftThumbstick.xAxis.value;
-+        out.ly = -pad.leftThumbstick.yAxis.value;
-+        out.rx = pad.rightThumbstick.xAxis.value;
-+        out.ry = -pad.rightThumbstick.yAxis.value;
-+        out.hasStick = true;
-+        return true;
++        return n;
 +    }
 +}
 diff --git a/ps2xRuntime/src/lib/ps2_pad_host.h b/ps2xRuntime/src/lib/ps2_pad_host.h
 new file mode 100644
-index 0000000..b0152f1
+index 0000000..ea995e8
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/ps2_pad_host.h
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,43 @@
 +// pes6-recomp patch: host input sampling for the pad backend (ps2_pad.cpp). Private to the runtime: not included by
 +// ps2_runtime.h, so the generated code does not see it.
 +#pragma once
@@ -7391,17 +8534,37 @@ index 0000000..b0152f1
 +    bool hasStick = false;
 +};
 +
-+// Called on the window thread right after raylib polled the input events (EndDrawing): reads gamepad and keyboard
-+// there (GLFW is not thread-safe) and latches presses until the game's next scePadRead.
++// Called on the window thread right after raylib polled the input events (EndDrawing): reads every gamepad and the
++// keyboard there (GLFW is not thread-safe), (re)assigns controllers to PS2 ports/slots and latches presses until the
++// game's next scePadRead.
 +void ps2PadHostSample();
 +
++// Controller positions in PES6's order (its table at 0x3C73A0): 1 = port 1 slot A, 2 = port 2 slot A,
++// 3-5 = port 1 slots B-D, 6-8 = port 2 slots B-D (slots B-D need the multitap on that port).
++constexpr int kPs2PadPositions = 8;
++bool ps2PadPositionToPortSlot(int position, int &port, int &slot); // position 1..8
++int ps2PadPortSlotToPosition(int port, int slot);                  // 1..8, or 0
++
++// Multitap (SCPH-10090) emulated on a PS2 port (0 or 1): PS2X_MULTITAP=both (default), 1, 2, none.
++bool ps2PadMultitapEnabled(int port);
++
++// Whether a host controller (or the keyboard as its own player) is plugged in at port/slot. Port 1 slot A always is.
++bool ps2PadHostConnected(int port, int slot);
++
 +#if defined(__APPLE__)
-+// GameController.framework source (PS2X_PAD_SOURCE=gc), ps2_pad_gc.mm. Window thread only. Returns false when no
-+// controller with an extended gamepad profile is connected; *name gets the controller's name (static storage).
-+bool ps2PadGcSample(PadHostState &out, const char **name);
++// GameController.framework source (PS2X_PAD_SOURCE=gc), ps2_pad_gc.mm. Window thread only. Fills up to `max`
++// controllers that have an extended gamepad profile; ids[] identify a controller while it stays connected, names[]
++// point to static storage valid until the next call. Returns the count.
++struct PadGcDevice
++{
++    PadHostState state;
++    uint64_t id = 0;
++    const char *name = nullptr;
++};
++int ps2PadGcSampleAll(PadGcDevice *out, int max);
 +#endif
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..19b5dbc 100644
+index 45cb9d2..7c468c1 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,6 @@
@@ -7425,7 +8588,17 @@ index 45cb9d2..19b5dbc 100644
  #include <stdexcept>
  #include <fstream>
  #include <algorithm>
-@@ -373,6 +378,53 @@ namespace
+@@ -27,6 +32,9 @@
+ #include <unordered_map>
+ #include <sstream>
+ 
++// pes6-recomp patch (session 38): defined in ps2_vif1_interpreter.cpp
++extern void (*g_ps2xVif0MscalHook)(void *self, uint32_t startPC, uint32_t itop, bool cont);
++extern void *g_ps2xVif0MscalHookSelf;
+ namespace ps2_stubs
+ {
+     void resetSifState();
+@@ -373,6 +381,87 @@ namespace
      }
  }
  
@@ -7476,10 +8649,44 @@ index 45cb9d2..19b5dbc 100644
 +}
 +} // namespace
 +
++// pes6-recomp (session 39): with PS2X_GS_SCALE > 1 the window draws this texture (the high-resolution picture) instead
++static Texture2D g_hiTex{};
++static bool g_hiTexShown = false;
++static uint32_t g_hiTexW = 0, g_hiTexH = 0;
++static void UploadHiResFrame()
++{
++    static std::vector<uint8_t> px;
++    static uint64_t lastSerial = ~0ull;
++    uint32_t w = 0, h = 0;
++    uint64_t serial = 0;
++    g_hiTexShown = false;
++    if (gsHwScale() <= 1u || !gsHwHiResFrame(px, w, h, &serial) || w == 0u || h == 0u)
++        return;
++    if (g_hiTex.id == 0 || static_cast<uint32_t>(g_hiTex.width) != w || static_cast<uint32_t>(g_hiTex.height) != h)
++    {
++        if (g_hiTex.id != 0)
++            UnloadTexture(g_hiTex);
++        Image img{px.data(), static_cast<int>(w), static_cast<int>(h), 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
++        g_hiTex = LoadTextureFromImage(img);
++        SetTextureFilter(g_hiTex, TEXTURE_FILTER_BILINEAR);
++        lastSerial = serial;
++    }
++    else if (serial != lastSerial)
++    {
++        for (size_t i = 3; i < px.size(); i += 4)
++            px[i] = 255u;
++        UpdateTexture(g_hiTex, px.data());
++        lastSerial = serial;
++    }
++    g_hiTexW = w;
++    g_hiTexH = h;
++    g_hiTexShown = true;
++}
++
  static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-@@ -390,7 +442,13 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -390,7 +479,13 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      const bool needsLatch = !s_hasLatchedInitialFrame || currentTick != s_lastPresentationTick;
      if (needsLatch)
      {
@@ -7493,7 +8700,7 @@ index 45cb9d2..19b5dbc 100644
          s_lastPresentationTick = currentTick;
          s_hasLatchedInitialFrame = true;
      }
-@@ -471,7 +529,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -471,7 +566,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          }
      }
  
@@ -7504,12 +8711,24 @@ index 45cb9d2..19b5dbc 100644
      outWidth = width;
      outHeight = height;
      s_hasUploadedFrame = true;
-@@ -668,42 +729,66 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -668,42 +766,78 @@ bool PS2Runtime::syncCoreSubsystems()
      m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
                                      { m_gs.processGIFPacket(data, size); });
      m_memory.setGifArbiter(&m_gifArbiter);
 +    m_memory.setGsReadbackCallback([this](uint8_t *dst, uint32_t maxBytes) -> uint32_t
 +                                   { return m_gs.consumeLocalToHostBytes(dst, maxBytes); });
++    // pes6-recomp patch (session 38): VIF0 MSCAL/MSCALF/MSCNT run a VU0 microprogram on the EE context's COP2
++    // registers (VU0 shares them with macro mode), like VCALLMS. PES6 morphs faces and hands this way.
++    g_ps2xVif0MscalHookSelf = this;
++    g_ps2xVif0MscalHook = [](void *self, uint32_t startPC, uint32_t itop, bool cont)
++    {
++        PS2Runtime *rt = static_cast<PS2Runtime *>(self);
++        R5900Context *c = rt->m_eeScheduler ? rt->m_eeScheduler->currentContext() : nullptr;
++        if (!c)
++            c = &rt->m_cpuContext;
++        c->vu0_itop = itop;
++        rt->executeVU0Microprogram(nullptr, c, cont ? c->vu0_tpc : startPC);
++    };
      m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
                                   {
 -                                     R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
@@ -7587,7 +8806,7 @@ index 45cb9d2..19b5dbc 100644
      resetIop();
      m_vu0.reset();
      m_vu1.reset();
-@@ -728,6 +813,12 @@ bool PS2Runtime::initialize(const char *title)
+@@ -728,6 +862,12 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to bind runtime core subsystems" << std::endl;
              return false;
          }
@@ -7600,7 +8819,7 @@ index 45cb9d2..19b5dbc 100644
  #if defined(PLATFORM_VITA)
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
  #else
-@@ -1975,6 +2066,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
+@@ -1975,6 +2115,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
      return m_guestHeapConfigured ? m_guestHeapLimit : m_guestHeapSuggestedBase;
  }
  
@@ -7625,7 +8844,7 @@ index 45cb9d2..19b5dbc 100644
  uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
  {
      if (size == 0u)
-@@ -2357,6 +2466,350 @@ void PS2Runtime::run()
+@@ -2357,6 +2515,434 @@ void PS2Runtime::run()
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
@@ -7742,6 +8961,21 @@ index 45cb9d2..19b5dbc 100644
 +            SetTraceLogLevel(LOG_WARNING);
 +            const bool ok = ExportImage(image, path);
 +            ++framesWritten;
++            // session 39: the high-resolution picture of the same presentation (PS2X_GS_SCALE > 1) as hframe_<tick>.png
++            if (gsHwScale() > 1u)
++            {
++                std::vector<uint8_t> hpx;
++                uint32_t hw = 0, hh = 0;
++                if (gsHwHiResFrame(hpx, hw, hh) && hw != 0u)
++                {
++                    for (size_t i = 3; i < hpx.size(); i += 4)
++                        hpx[i] = 255u;
++                    char hpath[1024];
++                    std::snprintf(hpath, sizeof(hpath), "%s/hframe_%06llu.png", frameDir, static_cast<unsigned long long>(tick));
++                    Image himg{hpx.data(), static_cast<int>(hw), static_cast<int>(hh), 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
++                    ExportImage(himg, hpath);
++                }
++            }
 +            std::cerr << "[headless] vblank " << tick << ": " << width << "x" << height << " fbp=0x" << std::hex << displayFbp
 +                      << std::dec << " non-black pixels=" << nonBlack << (ok ? " -> " : " (write FAILED) ") << path << std::endl;
 +        };
@@ -7750,11 +8984,18 @@ index 45cb9d2..19b5dbc 100644
 +        // RIGHT L1 L2 R1 R2 L3 R3); '#' starts a comment. Port 0 sees the buttons while a press is active.
 +        // Sticks: LX=<0..255>, LY=, RX=, RY= in the same list (e.g. "6500 150 LX=0" = left stick fully left for
 +        // 150 vblanks); outside a press the sticks rest at 128.
++        // Several controllers: a "P<n>:" prefix (n = 1..8, PES6's controller order: 1 = port 1 slot A, 2 = port 2
++        // slot A, 3-5 = port 1 slots B-D, 6-8 = port 2 slots B-D) or "<port><slot>:" (1A..2D), e.g.
++        // "900 8 P2:CROSS"; no prefix = controller 1. A controller is plugged in from the start when the script names it
++        // anywhere; PS2X_PAD_CONNECT=P2,P3,... plugs in idle ones as well. "UNPLUG" in the list pulls that controller
++        // out for the hold time (e.g. "5000 300 P3:UNPLUG").
 +        struct PadPress
 +        {
++            int pos = 0; // controller position, 0-based
 +            uint64_t start = 0u, end = 0u;
 +            uint16_t mask = 0u;
 +            int axis[4] = {-1, -1, -1, -1}; // LX LY RX RY
++            bool unplug = false;
 +            std::string text;
 +        };
 +        std::vector<PadPress> padScript;
@@ -7777,6 +9018,22 @@ index 45cb9d2..19b5dbc 100644
 +                    continue;
 +                press.end = press.start + std::max<uint64_t>(hold, 1u);
 +                press.text = names;
++                if (const size_t colon = names.find(':'); colon != std::string::npos)
++                {
++                    const std::string who = names.substr(0, colon);
++                    names = names.substr(colon + 1u);
++                    int position = 0;
++                    if (who.size() >= 2u && (who[0] == 'P' || who[0] == 'p'))
++                        position = std::atoi(who.c_str() + 1);
++                    else if (who.size() == 2u && (who[0] == '1' || who[0] == '2'))
++                        position = ps2PadPortSlotToPosition(who[0] - '1', std::toupper(static_cast<unsigned char>(who[1])) - 'A');
++                    if (position < 1 || position > kPs2PadPositions)
++                    {
++                        std::cerr << "[headless] pad script: bad controller \"" << who << "\" in line: " << line << std::endl;
++                        continue;
++                    }
++                    press.pos = position - 1;
++                }
 +                size_t pos = 0u;
 +                while (pos <= names.size())
 +                {
@@ -7785,6 +9042,8 @@ index 45cb9d2..19b5dbc 100644
 +                    for (const auto &[label, bit] : kButtons)
 +                        if (name == label)
 +                            press.mask |= bit;
++                    if (name == "UNPLUG")
++                        press.unplug = true;
 +                    static const char *kAxes[4] = {"LX=", "LY=", "RX=", "RY="};
 +                    for (int a = 0; a < 4; ++a)
 +                        if (name.rfind(kAxes[a], 0) == 0)
@@ -7795,10 +9054,35 @@ index 45cb9d2..19b5dbc 100644
 +                }
 +                padScript.push_back(press);
 +            }
-+            std::cerr << "[headless] pad script " << scriptPath << ": " << padScript.size() << " presses" << std::endl;
-+            ps2_stubs::setPadOverrideState(0xFFFFu, 0x80u, 0x80u, 0x80u, 0x80u);
++            bool scripted[kPs2PadPositions] = {true};
++            for (const PadPress &press : padScript)
++                scripted[press.pos] = true;
++            if (const char *connect = std::getenv("PS2X_PAD_CONNECT"))
++            {
++                std::istringstream in(connect);
++                std::string item;
++                while (std::getline(in, item, ','))
++                {
++                    const int position = (!item.empty() && (item[0] == 'P' || item[0] == 'p')) ? std::atoi(item.c_str() + 1) : std::atoi(item.c_str());
++                    if (position >= 1 && position <= kPs2PadPositions)
++                        scripted[position - 1] = true;
++                }
++            }
++            std::cerr << "[headless] pad script " << scriptPath << ": " << padScript.size() << " presses; controllers plugged in:";
++            for (int p = 0; p < kPs2PadPositions; ++p)
++                if (scripted[p])
++                {
++                    int port = 0, slot = 0;
++                    ps2PadPositionToPortSlot(p + 1, port, slot);
++                    ps2_stubs::setPadOverrideStateFor(port, slot, 0xFFFFu, 0x80u, 0x80u, 0x80u, 0x80u);
++                    ps2_stubs::setPadOverrideConnected(port, slot, true);
++                    std::cerr << " " << (p + 1) << " (" << (port + 1) << char('A' + slot) << ")";
++                }
++            std::cerr << std::endl;
 +        }
-+        uint64_t padLast = 0x80808080FFFFull;
++        uint64_t padLastAll[kPs2PadPositions];
++        for (uint64_t &v : padLastAll)
++            v = 0x80808080FFFFull;
 +        // PS2X_HEADLESS_FRAME_ON_CHANGE=1: also write a frame whenever the picture changes noticeably (checked every
 +        // 10 vblanks; more than 2% of sampled pixels differ from the last frame written).
 +        const bool frameOnChange = std::getenv("PS2X_HEADLESS_FRAME_ON_CHANGE") != nullptr;
@@ -7838,26 +9122,45 @@ index 45cb9d2..19b5dbc 100644
 +                std::this_thread::sleep_until(nextPresent);
 +            }
 +            if (!padScript.empty())
++            for (int pos = 0; pos < kPs2PadPositions; ++pos)
 +            {
 +                const uint64_t tick = m_eeScheduler->currentVSyncTick();
 +                uint16_t pressed = 0u;
 +                uint8_t axes[4] = {0x80u, 0x80u, 0x80u, 0x80u};
++                bool unplugged = false;
++                bool any = false;
 +                for (const PadPress &press : padScript)
-+                    if (tick >= press.start && tick < press.end)
++                    if (press.pos == pos)
++                        any = true;
++                if (!any)
++                    continue;
++                uint64_t &padLast = padLastAll[pos];
++                for (const PadPress &press : padScript)
++                    if (press.pos == pos && tick >= press.start && tick < press.end)
 +                    {
 +                        pressed |= press.mask;
++                        unplugged |= press.unplug;
 +                        for (int a = 0; a < 4; ++a)
 +                            if (press.axis[a] >= 0)
 +                                axes[a] = static_cast<uint8_t>(press.axis[a]);
 +                    }
 +                const uint16_t buttons = static_cast<uint16_t>(~pressed);
 +                const uint64_t padNow = buttons | (uint64_t(axes[0]) << 16) | (uint64_t(axes[1]) << 24) |
-+                                        (uint64_t(axes[2]) << 32) | (uint64_t(axes[3]) << 40);
++                                        (uint64_t(axes[2]) << 32) | (uint64_t(axes[3]) << 40) | (uint64_t(unplugged) << 48);
 +                if (padNow != padLast)
 +                {
-+                    ps2_stubs::setPadOverrideState(buttons, axes[0], axes[1], axes[2], axes[3]);
-+                    std::cerr << "[headless] vblank " << tick << ": pad buttons=0x" << std::hex << pressed << std::dec;
-+                    if (padNow >> 16 != 0x80808080ull)
++                    int port = 0, slot = 0;
++                    ps2PadPositionToPortSlot(pos + 1, port, slot);
++                    ps2_stubs::setPadOverrideStateFor(port, slot, buttons, axes[0], axes[1], axes[2], axes[3]);
++                    if ((padNow ^ padLast) >> 48)
++                        ps2_stubs::setPadOverrideConnected(port, slot, !unplugged);
++                    std::cerr << "[headless] vblank " << tick << ": pad";
++                    if (pos != 0)
++                        std::cerr << " P" << (pos + 1) << " (" << (port + 1) << char('A' + slot) << ")";
++                    std::cerr << " buttons=0x" << std::hex << pressed << std::dec;
++                    if (unplugged)
++                        std::cerr << " UNPLUGGED";
++                    if (((padNow >> 16) & 0xFFFFFFFFull) != 0x80808080ull)
 +                        std::cerr << " LX=" << int(axes[0]) << " LY=" << int(axes[1]) << " RX=" << int(axes[2]) << " RY=" << int(axes[3]);
 +                    std::cerr << std::endl;
 +                    padLast = padNow;
@@ -7976,7 +9279,7 @@ index 45cb9d2..19b5dbc 100644
      // A blank image to use as a framebuffer
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
-@@ -2386,6 +2839,9 @@ void PS2Runtime::run()
+@@ -2386,6 +2972,9 @@ void PS2Runtime::run()
          gameThreadFinished.store(true, std::memory_order_release); });
  
      uint64_t tick = 0;
@@ -7986,17 +9289,18 @@ index 45cb9d2..19b5dbc 100644
      while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
      {
          PS2_IF_AGRESSIVE_LOGS({
-@@ -2422,7 +2878,9 @@ void PS2Runtime::run()
+@@ -2422,7 +3011,10 @@ void PS2Runtime::run()
          });
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
 +        const auto tLoop = std::chrono::steady_clock::now();
          UploadFrame(frameTex, this, presentWidth, presentHeight);
++        UploadHiResFrame();
 +        const auto tDraw = std::chrono::steady_clock::now();
  
          BeginDrawing();
          ClearBackground(BLACK);
-@@ -2430,8 +2888,11 @@ void PS2Runtime::run()
+@@ -2430,8 +3022,11 @@ void PS2Runtime::run()
          const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
          const float screenWidth = static_cast<float>(GetScreenWidth());
          const float screenHeight = static_cast<float>(GetScreenHeight());
@@ -8010,7 +9314,16 @@ index 45cb9d2..19b5dbc 100644
          const float dstHeight = srcHeight * scale;
          const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
          const Rectangle dstRect{
-@@ -2444,7 +2905,18 @@ void PS2Runtime::run()
+@@ -2439,12 +3034,26 @@ void PS2Runtime::run()
+             (screenHeight - dstHeight) * 0.5f,
+             dstWidth,
+             dstHeight};
+-        DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++        if (g_hiTexShown)
++            DrawTexturePro(g_hiTex, Rectangle{0.0f, 0.0f, float(g_hiTexW), float(g_hiTexH)}, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++        else
++            DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
+         if (m_debugUiInitialized && m_debugUiDrawCallback)
          {
              m_debugUiDrawCallback(*this, m_debugUiUserData);
          }
@@ -8397,7 +9710,7 @@ index 0000000..6cf41f5
 +bool allowed();
 +} // namespace Vif1Async
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-index f872edd..015c466 100644
+index f872edd..de62732 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 @@ -1,3 +1,6 @@
@@ -8407,7 +9720,182 @@ index f872edd..015c466 100644
  // Based on Blackline Interactive implementation
  #include "runtime/ps2_memory.h"
  #include <cstring>
-@@ -304,7 +307,11 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -26,8 +29,110 @@ enum VIFCmd : uint8_t
+     VIF_DIRECTHL = 0x51,
+ };
+ 
++// pes6-recomp patch (session 38): VIF0 MSCAL/MSCALF/MSCNT start a VU0 microprogram. The runtime installs this hook
++// (it owns VU0 and the EE context whose COP2 registers VU0 shares); startPC is in bytes, cont = MSCNT.
++void (*g_ps2xVif0MscalHook)(void *self, uint32_t startPC, uint32_t itop, bool cont) = nullptr;
++void *g_ps2xVif0MscalHookSelf = nullptr;
++
+ namespace
+ {
++    // pes6-recomp patch (session 38): one VIF0 UNPACK with every format (V1/V2/V3/V4 x 32/16/8 bits, V4-5), USN,
++    // the write mask, MODE (offset/difference) with ROW, COL, and the STCYCL skipping/filling writes. The same rules
++    // as the VIF1 UNPACK in processVIF1Data (V3 leaves W unwritten there too); VU0 data memory is 4 KiB (256 qwords),
++    // and VIF0 has no double buffering, so the FLG bit (TOPS) does not apply.
++    void vif0Unpack(VIFRegisters &regs, uint8_t *vuData, uint32_t cmd, const uint8_t *src, uint32_t srcBytes)
++    {
++        const uint8_t opcode = static_cast<uint8_t>((cmd >> 24) & 0x7Fu);
++        const uint32_t imm = cmd & 0xFFFFu;
++        const uint32_t num = (cmd >> 16) & 0xFFu;
++        const uint32_t vn = (opcode >> 2) & 3u, vl = opcode & 3u;
++        const bool maskEnable = (opcode & 0x10u) != 0u;
++        const bool zeroExtend = (imm & 0x4000u) != 0u;
++        const bool v45 = (vn == 3u && vl == 3u);
++        const uint32_t components = vn + 1u;
++        const uint32_t elemBytes = vl == 0u ? 4u : (vl == 1u ? 2u : 1u);
++        const uint32_t bytesPerVector = v45 ? 2u : components * elemBytes;
++        const uint32_t writeCount = num == 0u ? 256u : num;
++        uint32_t cl = regs.cycle & 0xFFu, wl = (regs.cycle >> 8) & 0xFFu;
++        if (cl == 0u)
++            cl = 1u;
++        if (wl == 0u)
++            wl = 1u;
++        const uint32_t vuAddr = imm & 0x3FFu;
++        const uint32_t mode = regs.mode & 3u;
++        uint32_t srcIndex = 0u;
++        for (uint32_t w = 0; w < writeCount; ++w)
++        {
++            const uint32_t cyclePos = w % wl;
++            const bool sourceAvailable = (cl >= wl) || (cyclePos < cl);
++            const uint32_t destVec = (cl >= wl ? (vuAddr + (w / wl) * cl + cyclePos) : (vuAddr + w)) & 0xFFu;
++            const uint8_t *vec = nullptr;
++            if (sourceAvailable && (srcIndex + 1u) * bytesPerVector <= srcBytes)
++                vec = src + (srcIndex++) * bytesPerVector;
++            uint32_t data[4] = {0u, 0u, 0u, 0u};
++            if (vec)
++            {
++                auto elem = [&](uint32_t c) -> uint32_t
++                {
++                    if (vl == 0u)
++                    {
++                        uint32_t v;
++                        std::memcpy(&v, vec + c * 4u, 4u);
++                        return v;
++                    }
++                    if (vl == 1u)
++                    {
++                        uint16_t v;
++                        std::memcpy(&v, vec + c * 2u, 2u);
++                        return zeroExtend ? v : static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(v)));
++                    }
++                    return zeroExtend ? vec[c] : static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(vec[c])));
++                };
++                if (v45)
++                {
++                    uint16_t packed;
++                    std::memcpy(&packed, vec, 2u);
++                    data[0] = (packed & 0x1Fu) << 3;
++                    data[1] = ((packed >> 5) & 0x1Fu) << 3;
++                    data[2] = ((packed >> 10) & 0x1Fu) << 3;
++                    data[3] = ((packed >> 15) & 1u) << 7;
++                }
++                else if (components == 1u)
++                    data[0] = data[1] = data[2] = data[3] = elem(0);
++                else
++                    for (uint32_t c = 0; c < components; ++c)
++                        data[c] = elem(c);
++            }
++            uint32_t lanes[4];
++            std::memcpy(lanes, vuData + destVec * 16u, 16u);
++            const uint32_t maskCycle = cyclePos > 3u ? 3u : cyclePos;
++            for (uint32_t f = 0; f < 4u; ++f)
++            {
++                uint32_t spec = maskEnable ? (regs.mask >> ((maskCycle * 4u + f) * 2u)) & 3u : 0u;
++                if (!vec && spec == 0u)
++                    spec = 1u; // filling write (CL < WL): no source data, ROW is written
++                if (spec == 0u)
++                {
++                    if (components == 3u && f == 3u && !v45)
++                        continue; // V3: W left as it was (as in processVIF1Data)
++                    uint32_t v = data[f];
++                    if (!v45 && (mode == 1u || mode == 2u))
++                    {
++                        v += regs.row[f];
++                        if (mode == 2u)
++                            regs.row[f] = v;
++                    }
++                    lanes[f] = v;
++                }
++                else if (spec == 1u)
++                    lanes[f] = regs.row[f];
++                else if (spec == 2u)
++                    lanes[f] = regs.col[maskCycle];
++            }
++            std::memcpy(vuData + destVec * 16u, lanes, 16u);
++        }
++    }
++
+     constexpr uint8_t kGifFmtImage = 2u;
+ 
+     uint32_t pendingGifImageQwc(const uint8_t *data, uint32_t sizeBytes)
+@@ -168,6 +273,16 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
+             pos += 16u;
+             continue;
+         }
++        else if (opcode == VIF_MSCAL || opcode == VIF_MSCALF || opcode == VIF_MSCNT)
++        {
++            // pes6-recomp patch (session 38): VIF0 microprogram calls. They ended the packet before ("unknown"
++            // opcode), so VU0 never ran the game's morph program. The program runs to its end here, synchronously,
++            // like VIF1's MSCAL; ITOP comes from ITOPS.
++            vif0_regs.itop = vif0_regs.itops & 0x3FFu;
++            if (g_ps2xVif0MscalHook)
++                g_ps2xVif0MscalHook(g_ps2xVif0MscalHookSelf, static_cast<uint32_t>(imm) * 8u, vif0_regs.itop, opcode == VIF_MSCNT);
++            continue;
++        }
+         else if (opcode == VIF_MPG)
+         {
+             const uint32_t destAddr = static_cast<uint32_t>(imm & 0x1FFu) * 8u;
+@@ -235,42 +350,10 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
+             uint32_t totalBytes = sourceVectorCount * bytesPerVector;
+             totalBytes = (totalBytes + 3u) & ~3u;
+ 
+-            if (m_vu0Data && pos + totalBytes <= sizeBytes && vl == 0u)
+-            {
+-                uint32_t vuAddr = static_cast<uint32_t>(imm & 0x3FFu);
+-                if ((imm & 0x8000u) != 0u)
+-                    vuAddr = (vuAddr + (vif0_regs.tops & 0x3FFu)) & 0x3FFu;
+-                const uint8_t *srcBase = data + pos;
+-                uint32_t srcIndex = 0u;
+-                for (uint32_t writeIndex = 0; writeIndex < writeVectorCount; ++writeIndex)
+-                {
+-                    const uint32_t cyclePos = writeIndex % wl;
+-                    const bool sourceAvailable = (cl >= wl) || (cyclePos < cl);
+-                    uint32_t destVec = (cl >= wl) ? ((vuAddr + (writeIndex / wl) * cl + cyclePos) & 0x3FFu)
+-                                                  : ((vuAddr + writeIndex) & 0x3FFu);
+-                    const uint32_t destOff = destVec * 16u;
+-                    if (destOff + 16u > PS2_VU0_DATA_SIZE)
+-                    {
+-                        if (sourceAvailable && srcIndex < sourceVectorCount)
+-                            ++srcIndex;
+-                        continue;
+-                    }
+-                    if (!sourceAvailable || srcIndex >= sourceVectorCount)
+-                        continue;
+-                    const uint8_t *srcVec = srcBase + srcIndex * bytesPerVector;
+-                    ++srcIndex;
+-                    uint32_t lanes[4] = {0u, 0u, 0u, 0u};
+-                    std::memcpy(lanes, m_vu0Data + destOff, sizeof(lanes));
+-                    const uint32_t limit = (components > 4) ? 4u : static_cast<uint32_t>(components);
+-                    for (uint32_t c = 0; c < limit; ++c)
+-                    {
+-                        uint32_t scalar = 0u;
+-                        std::memcpy(&scalar, srcVec + c * 4u, sizeof(scalar));
+-                        lanes[c] = scalar;
+-                    }
+-                    _mm_storeu_si128(reinterpret_cast<__m128i *>(m_vu0Data + destOff), _mm_loadu_si128(reinterpret_cast<const __m128i *>(lanes)));
+-                }
+-            }
++            // pes6-recomp patch (session 38): all UNPACK formats, mask and mode (only V4-32/S-32 and friends were
++            // written before; PES6's face and hand morphs send V4-16 deltas here, so they never reached VU0).
++            if (m_vu0Data && pos + totalBytes <= sizeBytes)
++                vif0Unpack(vif0_regs, m_vu0Data, cmd, data + pos, totalBytes);
+             pos += totalBytes;
+             if (pos > sizeBytes)
+                 break;
+@@ -304,7 +387,11 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
  
      while (pos + 4 <= sizeBytes)
      {
@@ -8420,7 +9908,7 @@ index f872edd..015c466 100644
          {
              const uint32_t availableQw = (sizeBytes - pos) / 16u;
              if (availableQw == 0u)
-@@ -312,7 +319,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -312,7 +399,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                  break;
              }
  
@@ -8430,7 +9918,7 @@ index f872edd..015c466 100644
              std::vector<uint8_t> imagePacket(16u + static_cast<size_t>(chunkQw) * 16u, 0u);
              const uint64_t imageTag =
                  static_cast<uint64_t>(chunkQw & 0x7FFFu) |
-@@ -374,6 +382,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -374,6 +462,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
          {
              // ITOP VIFcode writes pending ITOPS; VU XITOP observes it after MSCAL/MSCNT.
              vif1_regs.itops = imm & 0x3FFu;
@@ -8443,7 +9931,7 @@ index f872edd..015c466 100644
              continue;
          }
          else if (opcode == VIF_STMOD)
-@@ -402,12 +416,34 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -402,12 +496,34 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
          }
          else if (opcode == VIF_MSCAL || opcode == VIF_MSCALF)
          {
@@ -8478,7 +9966,7 @@ index f872edd..015c466 100644
  
              const bool dbf = (vif1_regs.stat & (1u << 7)) != 0u;
              if (dbf)
-@@ -469,6 +505,19 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -469,6 +585,19 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              uint32_t destAddr = (uint32_t)imm * 8u;
              const uint32_t instructionCount = (num == 0u) ? 256u : static_cast<uint32_t>(num);
              const uint32_t mpgBytes = instructionCount * 8u;
@@ -8498,7 +9986,7 @@ index f872edd..015c466 100644
              if (m_vu1Code && destAddr < PS2_VU1_CODE_SIZE && mpgBytes > 0)
              {
                  uint32_t copyBytes = mpgBytes;
-@@ -495,8 +544,43 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -495,8 +624,43 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              if (qwCount > availableQw)
                  qwCount = availableQw;
  
@@ -8542,10 +10030,34 @@ index f872edd..015c466 100644
                  const bool directHl = (opcode == VIF_DIRECTHL);
                  submitGifPacket(GifPathId::Path2, data + pos, qwCount * 16, true, directHl);
  
-@@ -572,6 +656,69 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -572,6 +736,93 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
  
              const bool zeroExtend = (imm & 0x4000u) != 0u;
  
++            // pes6-recomp patch (session 38): PS2X_VIF_LOG=<vblank from>,<vblank to>: log every VIF1 UNPACK in that window
++            // (code, destination, STCYCL, STMOD, mask, row, EE source address, first source words). Diagnostics only.
++            if (const char *logSpec = ([]() -> const char * { static const char *v = std::getenv("PS2X_VIF_LOG"); return v; }()))
++            {
++                static unsigned long long from = 0, to = 0;
++                static bool parsed = false;
++                if (!parsed)
++                {
++                    parsed = true;
++                    std::sscanf(logSpec, "%llu,%llu", &from, &to);
++                }
++                const unsigned long long tick = gs_regs.vsyncTick.load(std::memory_order_relaxed);
++                if (tick >= from && tick < to)
++                {
++                    const uint8_t *src = data + pos;
++                    const long eeAddr = (m_rdram && src >= m_rdram && src < m_rdram + PS2_RAM_SIZE) ? static_cast<long>(src - m_rdram) : -1;
++                    uint32_t w[4] = {};
++                    std::memcpy(w, src, std::min<uint32_t>(16u, sizeBytes - pos));
++                    std::fprintf(stderr, "[vif1 log] t=%llu UNPACK cmd=%08x vn=%u vl=%u m=%u num=%u dest=%03x tops=%03x cl/wl=%u/%u mode=%u mask=%08x row=%08x %08x %08x %08x ee=%lx: %08x %08x %08x %08x\n",
++                                 tick, cmd, (cmd >> 26) & 3u, (cmd >> 24) & 3u, (cmd >> 28) & 1u, num, vuAddr, vif1_regs.tops & 0x3FFu, vif1_regs.cycle & 0xFFu,
++                                 (vif1_regs.cycle >> 8) & 0xFFu, vif1_regs.mode, vif1_regs.mask, vif1_regs.row[0], vif1_regs.row[1], vif1_regs.row[2],
++                                 vif1_regs.row[3], eeAddr, w[0], w[1], w[2], w[3]);
++                }
++            }
 +            // pes6-recomp patch: PS2X_VIF_WATCH_QW=<qword hex>[,<max>]: log UNPACKs whose destination range covers that VU1
 +            // qword, with the EE address of the source data (when it is in RDRAM) and the first source words.
 +            if (const char *watchSpec = ([]() -> const char * { static const char *v = std::getenv("PS2X_VIF_WATCH_QW"); return v; }()))
@@ -8612,7 +10124,7 @@ index f872edd..015c466 100644
              if (m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
              {
                  const uint8_t *srcBase = data + pos;
-@@ -710,6 +857,27 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -710,6 +961,27 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                          handledFormat = false;
                      }
  
@@ -8640,7 +10152,7 @@ index f872edd..015c466 100644
                      // Unknown compressed format fallback: preserve legacy raw-copy behavior.
                      if (!handledFormat && decoded && !maskEnable && (vif1_regs.mode == 0u || vif1_regs.mode == 3u))
                      {
-@@ -769,6 +937,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -769,6 +1041,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                      std::memcpy(m_vu1Data + destOff, lanes, sizeof(lanes));
                  }
              }
@@ -8664,17 +10176,19 @@ index f872edd..015c466 100644
  
              if (pos > sizeBytes)
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index f19e281..bdeddb3 100644
+index f19e281..3dd4782 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-@@ -1,3 +1,6 @@
+@@ -1,3 +1,8 @@
++#include <string>
++#include <vector>
 +#include <map>
 +#include <set>
 +#include <vector>
  #include "runtime/ps2_vu1.h"
  #include "runtime/gs/ps2_gif_arbiter.h"
  #include "runtime/gs/gs_frontend.h"
-@@ -160,9 +163,18 @@ int32_t VU1Interpreter::readBranchVi(uint8_t reg) const
+@@ -160,9 +165,18 @@ int32_t VU1Interpreter::readBranchVi(uint8_t reg) const
  {
      if (reg == 0u)
          return 0;
@@ -8694,7 +10208,7 @@ index f19e281..bdeddb3 100644
          return m_viBranchBackupValue;
      }
      return m_state.vi[reg];
-@@ -840,6 +852,26 @@ void VU1Interpreter::commitReadyPipelines()
+@@ -840,6 +854,26 @@ void VU1Interpreter::commitReadyPipelines()
      }
  }
  
@@ -8721,7 +10235,7 @@ index f19e281..bdeddb3 100644
  void VU1Interpreter::progressXgkick()
  {
      if (!m_xgkick.active || !m_activeVuData || m_activeVuDataSize == 0u)
-@@ -851,7 +883,7 @@ void VU1Interpreter::progressXgkick()
+@@ -851,7 +885,7 @@ void VU1Interpreter::progressXgkick()
          m_xgkick.cycleCredit -= 2u;
          if (m_xgkick.copiedBytes > XgkickPipeline::kBufferSize - 16u)
          {
@@ -8730,7 +10244,7 @@ index f19e281..bdeddb3 100644
              m_xgkick.active = false;
              return;
          }
-@@ -883,14 +915,32 @@ void VU1Interpreter::progressXgkick()
+@@ -883,14 +917,32 @@ void VU1Interpreter::progressXgkick()
                  tagBytes += static_cast<uint64_t>(nloop) * 16u;
              else
              {
@@ -8765,7 +10279,7 @@ index f19e281..bdeddb3 100644
                  m_xgkick.active = false;
                  return;
              }
-@@ -914,24 +964,55 @@ void VU1Interpreter::progressXgkick()
+@@ -914,24 +966,55 @@ void VU1Interpreter::progressXgkick()
      }
  }
  
@@ -8822,7 +10336,7 @@ index f19e281..bdeddb3 100644
      m_xgkick = {};
      m_xgkick.active = true;
      m_xgkick.sourceAddress = sourceAddress;
-@@ -1572,6 +1653,103 @@ VU1Interpreter::DecodedInstructionPair VU1Interpreter::getDecodedInstructionPair
+@@ -1572,6 +1655,103 @@ VU1Interpreter::DecodedInstructionPair VU1Interpreter::getDecodedInstructionPair
      return m_decodedCodeCache[pairIndex];
  }
  
@@ -8926,7 +10440,7 @@ index f19e281..bdeddb3 100644
  void VU1Interpreter::reportReservedInstruction(bool upper, uint32_t instruction)
  {
      RUNTIME_ERROR(
-@@ -1591,6 +1769,68 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
+@@ -1591,6 +1771,68 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
                               uint32_t maxCycles)
  {
      resetScheduler();
@@ -8995,7 +10509,74 @@ index f19e281..bdeddb3 100644
      m_state.pc = startPC & microAddressMask();
      m_state.ebit = false;
      m_state.haltAfterDelaySlot = false;
-@@ -1613,6 +1853,7 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
+@@ -1605,7 +1847,66 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
+     m_state.vf[0][1] = 0.0f;
+     m_state.vf[0][2] = 0.0f;
+     m_state.vf[0][3] = 1.0f;
++    // pes6-recomp patch (session 38): PS2X_VU1_PROGDUMP=<file>,<vblank from>,<vblank to>[,<pc hex>...]: for every VU1
++    // program started in that vblank window (only the listed start pcs, if any), append a record to <file>:
++    // "VUPD" magic, vblank, start pc, top, itop, the VU state and the 16 KiB data memory before the run, then the
++    // state and data memory after it. Diagnostics only (tools: work/spk/progdump.py).
++    FILE *progDump = nullptr;
++    if (m_unit == Unit::VU1)
++        if (const char *spec = ([]() -> const char * { static const char *v = std::getenv("PS2X_VU1_PROGDUMP"); return v; }()))
++        {
++            static FILE *file = nullptr;
++            static unsigned long long from = 0, to = 0;
++            static unsigned pcs[16];
++            static int npcs = 0;
++            static bool parsed = false;
++            if (!parsed)
++            {
++                parsed = true;
++                std::string all(spec);
++                std::vector<std::string> parts;
++                size_t pos = 0;
++                while (true)
++                {
++                    const size_t c = all.find(',', pos);
++                    parts.push_back(all.substr(pos, c == std::string::npos ? std::string::npos : c - pos));
++                    if (c == std::string::npos)
++                        break;
++                    pos = c + 1;
++                }
++                if (parts.size() >= 3)
++                {
++                    file = std::fopen(parts[0].c_str(), "wb");
++                    from = std::strtoull(parts[1].c_str(), nullptr, 0);
++                    to = std::strtoull(parts[2].c_str(), nullptr, 0);
++                    for (size_t k = 3; k < parts.size() && npcs < 16; ++k)
++                        pcs[npcs++] = static_cast<unsigned>(std::strtoul(parts[k].c_str(), nullptr, 16));
++                }
++            }
++            const unsigned long long tick = memory ? memory->gs().vsyncTick.load(std::memory_order_relaxed) : 0ull;
++            bool want = file && tick >= from && tick < to;
++            if (want && npcs > 0)
++            {
++                want = false;
++                for (int k = 0; k < npcs; ++k)
++                    want |= pcs[k] == (startPC & microAddressMask());
++            }
++            if (want)
++            {
++                progDump = file;
++                const uint32_t hdr[6] = {0x44505556u, static_cast<uint32_t>(tick), startPC & microAddressMask(), top, itop, dataSize};
++                std::fwrite(hdr, sizeof(hdr), 1, progDump);
++                std::fwrite(&m_state, sizeof(m_state), 1, progDump);
++                std::fwrite(vuData, 1, dataSize, progDump);
++            }
++        }
+     run(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
++    if (progDump)
++    {
++        std::fwrite(&m_state, sizeof(m_state), 1, progDump);
++        std::fwrite(vuData, 1, dataSize, progDump);
++        std::fflush(progDump);
++    }
+ }
+ 
+ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
+@@ -1613,6 +1914,7 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
                              GS &gs, PS2Memory *memory,
                              uint32_t top, uint32_t itop, uint32_t maxCycles)
  {
@@ -9003,7 +10584,7 @@ index f19e281..bdeddb3 100644
      m_state.top = top;
      m_state.itop = itop;
      m_state.stoppedByD = false;
-@@ -1620,9 +1861,10 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
+@@ -1620,9 +1922,10 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
      run(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
  }
  
@@ -9017,7 +10598,7 @@ index f19e281..bdeddb3 100644
  {
      m_activeVuData = vuData;
      m_activeVuDataSize = dataSize;
-@@ -1631,7 +1873,13 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1631,7 +1934,13 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
  
      const int previousRoundingMode = std::fegetround();
      const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
@@ -9032,7 +10613,7 @@ index f19e281..bdeddb3 100644
      bool programEnded = false;
      while (m_cycle < budgetEnd && !m_stopRequested)
      {
-@@ -1660,6 +1908,42 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1660,6 +1969,42 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
          if (m_cycle >= budgetEnd)
              break;
  
@@ -9075,7 +10656,7 @@ index f19e281..bdeddb3 100644
          uint8_t writtenVi = 0u;
          int32_t oldVi = 0;
          for (uint32_t reg = 1; reg < 16u; ++reg)
-@@ -1724,6 +2008,59 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1724,6 +2069,59 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
  
          m_viBranchBackupValid = false;
  
@@ -9135,7 +10716,7 @@ index f19e281..bdeddb3 100644
          if (hasUpperWrite)
          {
              std::memcpy(newUpperVf, m_state.vf[upperWrite.reg], sizeof(newUpperVf));
-@@ -1824,6 +2161,19 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1824,6 +2222,19 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
              break;
      }
  
