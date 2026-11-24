@@ -2,6 +2,7 @@
 // no window, no audio device. Logs overlay activations and stops at the first missing piece.
 // usage: pes6_headless <SLES_542.03> <disc.iso> [seconds] [cd_root_dir]
 // cd_root_dir = directory with the small disc files extracted (IOP/*.IRX ...); cdrom0: paths resolve there.
+#include "pes6_audio.h"
 #include "pes6_images.h"
 #include "ps2_runtime.h"
 
@@ -132,8 +133,10 @@ int main(int argc, char **argv)
         return 1;
     pes6::installOverrides(runtime);
     pes6::installProbes(runtime);
+    pes6::installAudio(); // SPU2 output: speakers in the window build, PS2X_WAV_OUT=<file>, PS2X_AUDIO=0 = off
 
     runtime.run();
+    pes6::shutdownAudio();
     pes6::dumpState(std::cerr);
     pes6::dumpSdkCalls(std::cerr);
     pes6::dumpProbes(std::cerr);

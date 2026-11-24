@@ -27,9 +27,23 @@ mkdir -p ext
 # (re)apply our patch whenever it changed since it was last applied to this checkout
 PATCH_SHA="$(shasum recomp/patches/ps2recomp-local.patch | cut -d' ' -f1)"
 if [ "$(cat ext/PS2Recomp/.pes6_patch_sha 2>/dev/null)" != "$PATCH_SHA" ]; then
-  git -C ext/PS2Recomp checkout -q -- . && git -C ext/PS2Recomp apply "$ROOT/recomp/patches/ps2recomp-local.patch"
+  # back to the pinned revision: drop the index (new files of an earlier patch are marked intent-to-add there, and
+  # `checkout -- .` keeps them), restore tracked files, delete the files this patch creates, then apply. New files are
+  # marked intent-to-add again so that `git diff HEAD` (how the patch is regenerated) includes them.
+  git -C ext/PS2Recomp reset -q && git -C ext/PS2Recomp checkout -q -- . &&
+    git -C ext/PS2Recomp apply --summary "$ROOT/recomp/patches/ps2recomp-local.patch" | sed -n 's/^ create mode [0-7]* //p' |
+      while read -r f; do rm -f "ext/PS2Recomp/$f"; done &&
+    git -C ext/PS2Recomp apply --intent-to-add "$ROOT/recomp/patches/ps2recomp-local.patch"
   echo "$PATCH_SHA" > ext/PS2Recomp/.pes6_patch_sha
   echo "   patch applied ($PATCH_SHA)"
+fi
+# audio (SPU2 emulation) patch, on top of the local one; it only touches ps2xIOP. Re-applied after the local patch
+# reset the tree (git apply -R --check tells whether it is already in). Its new files are removed first so a
+# half-applied state cannot block it.
+AUDIO_PATCH="$ROOT/recomp/patches/ps2recomp-audio.patch"
+if [ -f "$AUDIO_PATCH" ] && ! git -C ext/PS2Recomp apply -R --check "$AUDIO_PATCH" 2>/dev/null; then
+  rm -rf ext/PS2Recomp/ps2xIOP/src/emulator/spu2 ext/PS2Recomp/ps2xIOP/include/ps2x/iop/spu2_output.h
+  git -C ext/PS2Recomp apply "$AUDIO_PATCH" && echo "   audio patch applied"
 fi
 [ -d ext/pes6decomp ] || { git clone -q https://github.com/Subarasheese/pes6decomp.git ext/pes6decomp && git -C ext/pes6decomp checkout -q $PES6DECOMP_REV; }
 

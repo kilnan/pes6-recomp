@@ -1,0 +1,1230 @@
+diff --git a/ps2xIOP/CMakeLists.txt b/ps2xIOP/CMakeLists.txt
+index f8d3e44..2cbe0ef 100644
+--- a/ps2xIOP/CMakeLists.txt
++++ b/ps2xIOP/CMakeLists.txt
+@@ -28,6 +28,7 @@ add_library(ps2_iop STATIC
+     src/modules/dbcman.cpp
+     src/modules/libsd.cpp
+     src/modules/mcserv.cpp
++    src/emulator/spu2/spu2.cpp
+ )
+ 
+ target_compile_features(ps2_iop PUBLIC cxx_std_20)
+diff --git a/ps2xIOP/include/ps2x/iop/spu2_output.h b/ps2xIOP/include/ps2x/iop/spu2_output.h
+new file mode 100644
+index 0000000..93b2f21
+--- /dev/null
++++ b/ps2xIOP/include/ps2x/iop/spu2_output.h
+@@ -0,0 +1,24 @@
++#pragma once
++// pes6-recomp audio: output side of the SPU2 emulation (ps2xIOP/src/emulator/spu2/).
++// The SPU2 produces 48 kHz signed 16-bit stereo, interleaved L/R, paced by IOP (guest) time. A host program
++// registers one sink that receives every block it produces (on the thread that runs the IOP, i.e. the game thread).
++// C linkage so a host can declare these weak and still link against a runtime built without audio.
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C"
++{
++#endif
++
++    typedef void (*ps2x_spu2_sink_fn)(const int16_t *stereo, size_t frames, void *user);
++
++    // Register (or clear, with fn = NULL) the sink. Thread-safe.
++    void ps2x_spu2_set_sink(ps2x_spu2_sink_fn fn, void *user);
++
++    // 1 if the SPU2 is emulated in this process (PS2X_AUDIO unset or not "0"), else 0. Decided once at start.
++    int ps2x_spu2_enabled(void);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index 033c6bf..f6d2c3d 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -24,6 +24,8 @@ namespace ps2x::iop::detail
+     IopMemory::IopMemory()
+         : m_ram(RamSize), m_owned(RamSize), m_scratch(ScratchSize)
+     {
++        if (Spu2::enabledByEnvironment()) // pes6-recomp audio
++            m_spu2 = std::make_unique<Spu2>();
+         reset();
+     }
+ 
+@@ -39,6 +41,8 @@ namespace ps2x::iop::detail
+         m_interruptMask = 0;
+         m_interruptControl = 1;
+         m_dmaStart.reset();
++        if (m_spu2)
++            m_spu2->reset();
+     }
+ 
+     uint32_t IopMemory::physicalAddress(uint32_t address) noexcept
+@@ -53,6 +57,8 @@ namespace ps2x::iop::detail
+             return m_ram[phys];
+         if (phys >= ScratchBase && phys < ScratchBase + ScratchSize)
+             return m_scratch[phys - ScratchBase];
++        if (m_spu2 && Spu2::isRegister(phys)) // pes6-recomp audio
++            return static_cast<uint8_t>(m_spu2->read16(phys & ~1u) >> ((phys & 1u) * 8u));
+         const uint32_t value = readHardware32(phys & ~3u);
+         return static_cast<uint8_t>(value >> ((phys & 3u) * 8u));
+     }
+@@ -66,6 +72,8 @@ namespace ps2x::iop::detail
+             std::memcpy(&value, m_ram.data() + phys, sizeof(value));
+             return value;
+         }
++        if (m_spu2 && Spu2::isRegister(phys) && (phys & 1u) == 0u) // pes6-recomp audio
++            return m_spu2->read16(phys);
+         return static_cast<uint16_t>(read8(address) | (static_cast<uint16_t>(read8(address + 1u)) << 8u));
+     }
+ 
+@@ -84,6 +92,8 @@ namespace ps2x::iop::detail
+             std::memcpy(&value, m_scratch.data() + (phys - ScratchBase), sizeof(value));
+             return value;
+         }
++        if (m_spu2 && Spu2::isRegister(phys) && (phys & 3u) == 0u) // pes6-recomp audio
++            return m_spu2->read16(phys) | (static_cast<uint32_t>(m_spu2->read16(phys + 2u)) << 16u);
+         if ((phys & 3u) == 0u && isHardwareAddress(phys))
+             return readHardware32(phys);
+ 
+@@ -107,6 +117,13 @@ namespace ps2x::iop::detail
+             m_scratch[phys - ScratchBase] = value;
+             return;
+         }
++        if (m_spu2 && Spu2::isRegister(phys)) // pes6-recomp audio
++        {
++            const uint32_t shift = (phys & 1u) * 8u;
++            const uint16_t current = m_spu2->read16(phys & ~1u);
++            m_spu2->write16(phys & ~1u, static_cast<uint16_t>((current & ~(0xFFu << shift)) | (static_cast<uint32_t>(value) << shift)));
++            return;
++        }
+         const uint32_t aligned = phys & ~3u;
+         uint32_t current = readHardware32(aligned);
+         const uint32_t shift = (phys & 3u) * 8u;
+@@ -123,6 +140,11 @@ namespace ps2x::iop::detail
+             markOwned(phys, sizeof(value));
+             return;
+         }
++        if (m_spu2 && Spu2::isRegister(phys) && (phys & 1u) == 0u) // pes6-recomp audio
++        {
++            m_spu2->write16(phys, value);
++            return;
++        }
+         write8(address, static_cast<uint8_t>(value));
+         write8(address + 1u, static_cast<uint8_t>(value >> 8u));
+     }
+@@ -141,6 +163,12 @@ namespace ps2x::iop::detail
+             std::memcpy(m_scratch.data() + (phys - ScratchBase), &value, sizeof(value));
+             return;
+         }
++        if (m_spu2 && Spu2::isRegister(phys) && (phys & 3u) == 0u) // pes6-recomp audio
++        {
++            m_spu2->write16(phys, static_cast<uint16_t>(value));
++            m_spu2->write16(phys + 2u, static_cast<uint16_t>(value >> 16u));
++            return;
++        }
+         if ((phys & 3u) == 0u)
+         {
+             writeHardware32(phys, value);
+@@ -294,6 +322,16 @@ namespace ps2x::iop::detail
+         uint32_t admas = 0u;
+         if (const auto current = m_hardware.find(admasAddress & ~3u); current != m_hardware.end())
+             admas = (current->second >> ((admasAddress & 2u) * 8u)) & 0xFFFFu;
++        if (m_spu2) // pes6-recomp audio: move the data and let the SPU2 pace the completion
++        {
++            const uint32_t madr = m_hardware.count(address - 8u) ? m_hardware[address - 8u] : 0u;
++            m_dmaStart = DmaStart{
++                secondCore ? kDmaSpu1Irq : kDmaSpu0Irq,
++                m_spu2->dmaStart(secondCore ? 1 : 0, m_ram.data(), RamSize, madr,
++                                 static_cast<uint32_t>(transferWords * 2u), (value & 1u) != 0u),
++            };
++            return;
++        }
+         const uint64_t busDelay = std::max<uint64_t>(transferWords * 2u, 64u);
+         const uint64_t playbackDelay = transferWords * 4u * 192u;
+         m_dmaStart = DmaStart{
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index a932a5d..fa5f78b 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -1,7 +1,10 @@
+ #pragma once
+ 
++#include "../spu2/spu2.h" // pes6-recomp audio
++
+ #include <cstddef>
+ #include <cstdint>
++#include <memory>
+ #include <optional>
+ #include <span>
+ #include <string>
+@@ -72,6 +75,9 @@ namespace ps2x::iop::detail
+ 
+         [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
+ 
++        // pes6-recomp audio: the emulated SPU2, or null with PS2X_AUDIO=0 (then the registers are plain storage).
++        [[nodiscard]] Spu2 *spu2() noexcept { return m_spu2.get(); }
++
+     private:
+         [[nodiscard]] uint32_t readHardware32(uint32_t address) const;
+         void writeHardware32(uint32_t address, uint32_t value);
+@@ -87,5 +93,6 @@ namespace ps2x::iop::detail
+         uint32_t m_interruptMask = 0;
+         uint32_t m_interruptControl = 1;
+         std::optional<DmaStart> m_dmaStart;
++        std::unique_ptr<Spu2> m_spu2; // pes6-recomp audio
+     };
+ }
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index d37a0de..7726d90 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -597,6 +597,18 @@ namespace ps2x::iop::detail
+             servicingGuestCallbacks = false;
+         }
+ 
++        // pes6-recomp audio: run the SPU2 up to the current IOP cycle and queue its interrupt (INTC line 9).
++        static constexpr uint64_t kSpu2IdleStep = 32u * Spu2::CyclesPerSample;
++        void serviceSpu2()
++        {
++            if (Spu2 *spu = memory.spu2())
++            {
++                spu->advanceTo(totalCycles);
++                if (spu->takeIrq())
++                    pendingDmaInterrupts[9] = totalCycles;
++            }
++        }
++
+         void runCycles(uint64_t cycles) noexcept
+         {
+             try
+@@ -611,6 +623,7 @@ namespace ps2x::iop::detail
+                 }
+                 while (totalCycles < target)
+                 {
++                    serviceSpu2(); // pes6-recomp audio
+                     servicePendingDmaInterrupts();
+                     servicePendingGuestCallbacks();
+                     timrman.serviceDue(totalCycles, *this);
+@@ -623,6 +636,8 @@ namespace ps2x::iop::detail
+                         if (!pendingGuestCallbacks.empty())
+                             nextWake = std::min(nextWake, pendingGuestCallbacks.begin()->first);
+                         nextWake = timrman.nextEventCycle(nextWake);
++                        if (memory.spu2()) // pes6-recomp audio: let the SPU2 run (and raise IRQs) while the IOP idles
++                            nextWake = std::min(nextWake, totalCycles + kSpu2IdleStep);
+                         totalCycles = std::max(totalCycles + 1u, std::min(target, nextWake));
+                         continue;
+                     }
+diff --git a/ps2xIOP/src/emulator/spu2/spu2.cpp b/ps2xIOP/src/emulator/spu2/spu2.cpp
+new file mode 100644
+index 0000000..256d733
+--- /dev/null
++++ b/ps2xIOP/src/emulator/spu2/spu2.cpp
+@@ -0,0 +1,846 @@
++// pes6-recomp audio: register-level SPU2 emulation. See spu2.h.
++//
++// Sources for the behaviour: the PS1 SPU (whose voice, envelope, ADPCM and reverb design the SPU2 keeps; register
++// layout and algorithms as documented in nocash's psx-spx), and the SPU2 register map (per core at +0x000/+0x400,
++// master/effect volumes at 0x760/0x788, IRQINFO at 0x7C2), with the core mixing order (voices, AutoDMA input,
++// core 0 output into core 1, MMIX gates, reverb at half rate, master volume).
++//
++// Simplifications (on purpose, for speed and because PES6 does not depend on them): 4-point Hermite interpolation
++// instead of the hardware's Gaussian table; reverb runs at 24 kHz with a 2-tap down/up sampler instead of the
++// SPU2's long FIR; voice/core output areas in sound RAM (0x400-0xBFF) are not written; key-on has no 2-sample delay;
++// SPDIF/CDDA input modes are ignored.
++//
++// Switches: PS2X_AUDIO=0 (no SPU2 at all: registers are plain storage as before), PS2X_SPU2_NOREVERB=1,
++// PS2X_SPU2_TRACE=1 (key-ons, DMA, a status line every 10 s of sound), PS2X_SPU2_TRACE_REGS=1 (register accesses,
++// ENVX polling left out), PS2X_SPU2_ADMA_DUMP=<file> (raw AutoDMA input as the IOP sent it).
++#include "spu2.h"
++
++#include "ps2x/iop/spu2_output.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++
++namespace
++{
++    std::mutex g_sinkMutex;
++    ps2x_spu2_sink_fn g_sink = nullptr;
++    void *g_sinkUser = nullptr;
++
++    constexpr uint32_t kRamHalfwords = 0x100000u; // 2 MB
++    constexpr uint32_t kRamMask = kRamHalfwords - 1u;
++    constexpr uint32_t kAdmaBlock = 0x200u;       // halfwords per AutoDMA block: 0x100 left, then 0x100 right
++    constexpr uint32_t kAdmaLeadFrames = 512u;    // keep this much input queued (10.7 ms)
++    constexpr size_t kFlushFrames = 256u;
++
++    inline int32_t clamp16(int32_t v)
++    {
++        return v < -0x8000 ? -0x8000 : (v > 0x7FFF ? 0x7FFF : v);
++    }
++
++    inline int32_t mulVol(int32_t sample, int32_t vol)
++    {
++        return (sample * vol) >> 15;
++    }
++
++    // One step of the SPU envelope (ADSR and volume sweep), psx-spx "SPU ADSR / Sweep".
++    inline void envelopeStep(int32_t &level, uint32_t &counter, uint32_t rate, bool decrease, bool exponential)
++    {
++        const int shift = static_cast<int>(rate >> 2);
++        const int stepBits = static_cast<int>(rate & 3u);
++        int32_t step = decrease ? (-8 + stepBits) : (7 - stepBits);
++        uint32_t cycles = 1u << std::max(0, shift - 11);
++        step <<= std::max(0, 11 - shift);
++        if (exponential && !decrease && level > 0x6000)
++            cycles <<= 2;
++        if (exponential && decrease)
++            step = (step * level) >> 15;
++        if (++counter < cycles)
++            return;
++        counter = 0;
++        level += step;
++        if (level < 0)
++            level = 0;
++        if (level > 0x7FFF)
++            level = 0x7FFF;
++    }
++
++    constexpr int32_t kFilterPos[5] = {0, 60, 115, 98, 122};
++    constexpr int32_t kFilterNeg[5] = {0, 0, -52, -55, -60};
++}
++
++extern "C" void ps2x_spu2_set_sink(ps2x_spu2_sink_fn fn, void *user)
++{
++    std::lock_guard lock(g_sinkMutex);
++    g_sink = fn;
++    g_sinkUser = user;
++}
++
++extern "C" int ps2x_spu2_enabled(void)
++{
++    return ps2x::iop::detail::Spu2::enabledByEnvironment() ? 1 : 0;
++}
++
++namespace ps2x::iop::detail
++{
++    bool Spu2::enabledByEnvironment()
++    {
++        static const bool enabled = []
++        {
++            const char *env = std::getenv("PS2X_AUDIO");
++            return env == nullptr || std::strcmp(env, "0") != 0;
++        }();
++        return enabled;
++    }
++
++    Spu2::Spu2()
++        : m_ram(kRamHalfwords)
++    {
++        m_trace = std::getenv("PS2X_SPU2_TRACE") != nullptr;
++        m_traceRegs = std::getenv("PS2X_SPU2_TRACE_REGS") != nullptr;
++        m_noReverb = std::getenv("PS2X_SPU2_NOREVERB") != nullptr;
++        reset();
++    }
++
++    void Spu2::reset()
++    {
++        std::fill(m_ram.begin(), m_ram.end(), uint16_t{0});
++        m_regs.fill(0);
++        for (Core &core : m_cores)
++            core = Core{};
++        m_tsa.fill(0);
++        m_dmaSeen.fill(false);
++        m_cycle = 0;
++        m_started = false;
++        m_irqPending = false;
++        m_irqInfo = 0;
++        m_out.clear();
++        m_samples = 0;
++    }
++
++    // ---------------------------------------------------------------- registers
++
++    uint16_t Spu2::read16(uint32_t phys)
++    {
++        const uint16_t value = read16Impl(phys);
++        const uint32_t traceOff = phys - RegBase;
++        if (m_traceRegs && m_regTraceCount < 200000u && !(((traceOff & 0x3FFu) < 0x180u) && (traceOff & 0xFu) == 0xAu && traceOff < 0x760u))
++        {
++            ++m_regTraceCount;
++            std::fprintf(stderr, "[spu2] r %03x -> %04x\n", traceOff, value);
++        }
++        return value;
++    }
++
++    uint16_t Spu2::read16Impl(uint32_t phys)
++    {
++        const uint32_t off = (phys - RegBase) & 0x7FEu;
++        if (off < 0x760u)
++        {
++            const int core = static_cast<int>(off >> 10);
++            const uint32_t r = off & 0x3FFu;
++            const Core &c = m_cores[core];
++            if (r < 0x180u)
++            {
++                const Voice &v = c.voices[r >> 4];
++                switch (r & 0xFu)
++                {
++                case 0xAu:
++                    return static_cast<uint16_t>(v.env);
++                case 0xCu:
++                    return static_cast<uint16_t>(v.volXL);
++                case 0xEu:
++                    return static_cast<uint16_t>(v.volXR);
++                default:
++                    break;
++                }
++            }
++            else if (r >= 0x1C0u && r < 0x2E0u)
++            {
++                const uint32_t index = (r - 0x1C0u) / 0xCu;
++                const uint32_t field = (r - 0x1C0u) % 0xCu;
++                const Voice &v = c.voices[index];
++                const uint32_t nax = (v.nax + 1u + std::min<uint32_t>(v.blockPos, 27u) / 4u) & kRamMask;
++                if (field == 8u)
++                    return static_cast<uint16_t>(nax >> 16);
++                if (field == 0xAu)
++                    return static_cast<uint16_t>(nax);
++            }
++            else if (r == 0x340u)
++                return static_cast<uint16_t>(c.endx);
++            else if (r == 0x342u)
++                return static_cast<uint16_t>(c.endx >> 16);
++            else if (r == 0x344u)
++            {
++                // Not busy (0x400 clear). Bit 0x80 ("DMA ready") reads 0 until the core's first DMA: LIBSD's
++                // sceSdInit waits for STATX & 0x7FF to be 0 after the core reset, and gives up on its interrupt
++                // setup if it times out.
++                return static_cast<uint16_t>((reg(off) | (m_dmaSeen[core] ? 0x80u : 0u)) & ~0x400u);
++            }
++        }
++        else if (off < 0x7B0u)
++        {
++            const int core = static_cast<int>((off - 0x760u) / 0x28u);
++            const uint32_t index = ((off - 0x760u) % 0x28u) / 2u;
++            if (index == 8u)
++                return static_cast<uint16_t>(m_cores[core].mvolXL);
++            if (index == 9u)
++                return static_cast<uint16_t>(m_cores[core].mvolXR);
++        }
++        else if (off == 0x7C2u)
++            return m_irqInfo;
++        return reg(off);
++    }
++
++    void Spu2::write16(uint32_t phys, uint16_t value)
++    {
++        if (m_traceRegs && m_regTraceCount < 200000u)
++        {
++            ++m_regTraceCount;
++            std::fprintf(stderr, "[spu2] w %03x <- %04x\n", phys - RegBase, value);
++        }
++        const uint32_t off = (phys - RegBase) & 0x7FEu;
++        reg(off) = value;
++        if (off >= 0x760u)
++            return;
++        const int core = static_cast<int>(off >> 10);
++        const uint32_t r = off & 0x3FFu;
++        Core &c = m_cores[core];
++        if (r < 0x180u)
++        {
++            if ((r & 0xFu) == 0xAu)
++                c.voices[r >> 4].env = value & 0x7FFF;
++            return;
++        }
++        if (r >= 0x1C0u && r < 0x2E0u)
++        {
++            const uint32_t index = (r - 0x1C0u) / 0xCu;
++            const uint32_t field = (r - 0x1C0u) % 0xCu;
++            const uint32_t base = 0x1C0u + index * 0xCu;
++            Voice &v = c.voices[index];
++            if (field == 4u || field == 6u)
++            {
++                v.lsa = coreAddr(core, base + 4u);
++                v.customLoop = true;
++            }
++            else if (field == 8u || field == 0xAu)
++            {
++                // the next block is fetched from here, without the end-of-block loop step
++                v.nax = coreAddr(core, base + 8u) & ~7u;
++                v.blockPos = 28;
++                v.naxJump = true;
++            }
++            return;
++        }
++        switch (r)
++        {
++        case 0x19Au: // ATTR
++            if ((value & 0x40u) == 0u)
++                m_irqInfo &= static_cast<uint16_t>(~(4u << core));
++            break;
++        case 0x1A0u:
++            keyOn(core, value);
++            break;
++        case 0x1A2u:
++            keyOn(core, static_cast<uint32_t>(value & 0xFFu) << 16);
++            break;
++        case 0x1A4u:
++            keyOff(core, value);
++            break;
++        case 0x1A6u:
++            keyOff(core, static_cast<uint32_t>(value & 0xFFu) << 16);
++            break;
++        case 0x1A8u:
++        case 0x1AAu:
++            m_tsa[core] = coreAddr(core, 0x1A8u);
++            break;
++        case 0x1ACu: // manual transfer port
++            checkIrqAddress(m_tsa[core], 1u);
++            m_ram[m_tsa[core] & kRamMask] = value;
++            m_tsa[core] = (m_tsa[core] + 1u) & kRamMask;
++            break;
++        case 0x1B0u: // ADMAS
++            if (value == 0u)
++            {
++                c.adma.clear();
++                c.admaPos = 0;
++                c.admaPrimed = false;
++            }
++            break;
++        case 0x340u:
++            c.endx &= 0xFF0000u;
++            break;
++        case 0x342u:
++            c.endx &= 0x00FFFFu;
++            break;
++        default:
++            break;
++        }
++    }
++
++    // ---------------------------------------------------------------- DMA
++
++    uint64_t Spu2::dmaStart(int core, uint8_t *iopRam, uint32_t iopRamSize, uint32_t madr, uint32_t halfwords, bool toSpu)
++    {
++        Core &c = m_cores[core & 1];
++        m_dmaSeen[core & 1] = true;
++        madr &= 0x1FFFFFu;
++        const uint32_t admas = coreReg(core, 0x1B0u);
++        if (toSpu && admas != 0u)
++        {
++            for (uint32_t i = 0; i < halfwords; ++i)
++            {
++                const uint32_t at = madr + i * 2u;
++                uint16_t value = 0;
++                if (at + 1u < iopRamSize)
++                    std::memcpy(&value, iopRam + at, 2u);
++                c.adma.push_back(value);
++            }
++            m_admaWords += halfwords;
++            static FILE *dump = []() -> FILE *
++            {
++                const char *path = std::getenv("PS2X_SPU2_ADMA_DUMP"); // raw AutoDMA input, for debugging
++                return path ? std::fopen(path, "wb") : nullptr;
++            }();
++            if (dump != nullptr)
++            {
++                for (uint32_t i = 0; i < halfwords; ++i)
++                    std::fwrite(&c.adma[c.adma.size() - halfwords + i], 2, 1, dump);
++                std::fflush(dump);
++            }
++            const uint32_t frames = static_cast<uint32_t>(c.adma.size() / kAdmaBlock) * 0x100u - c.admaPos;
++            if (frames >= kAdmaLeadFrames)
++                c.admaPrimed = true;
++            if (m_trace)
++            {
++                static int shown = 0;
++                if (shown++ < 16)
++                    std::fprintf(stderr, "[spu2] ADMA core=%d madr=0x%x halfwords=0x%x queued_frames=%u\n", core, madr,
++                                 halfwords, frames);
++            }
++            return frames > kAdmaLeadFrames ? static_cast<uint64_t>(frames - kAdmaLeadFrames) * CyclesPerSample : 64u;
++        }
++
++        uint32_t &tsa = m_tsa[core & 1];
++        checkIrqAddress(tsa, halfwords);
++        for (uint32_t i = 0; i < halfwords; ++i)
++        {
++            const uint32_t at = madr + i * 2u;
++            if (at + 1u >= iopRamSize)
++                break;
++            if (toSpu)
++                std::memcpy(&m_ram[(tsa + i) & kRamMask], iopRam + at, 2u);
++            else
++                std::memcpy(iopRam + at, &m_ram[(tsa + i) & kRamMask], 2u);
++        }
++        if (m_trace)
++        {
++            static int shown = 0;
++            if (shown++ < 200)
++                std::fprintf(stderr, "[spu2] DMA core=%d %s madr=0x%x tsa=0x%x halfwords=0x%x\n", core, toSpu ? "write" : "read",
++                             madr, tsa, halfwords);
++        }
++        tsa = (tsa + halfwords) & kRamMask;
++        m_dmaWords += halfwords;
++        return std::max<uint64_t>(halfwords, 64u);
++    }
++
++    void Spu2::checkIrqAddress(uint32_t address, uint32_t length)
++    {
++        for (int core = 0; core < 2; ++core)
++        {
++            if ((coreReg(core, 0x19Au) & 0x40u) == 0u)
++                continue;
++            const uint32_t irqa = coreAddr(core, 0x19Cu);
++            if (((irqa - address) & kRamMask) < length)
++            {
++                m_irqInfo |= static_cast<uint16_t>(4u << core);
++                m_irqPending = true;
++            }
++        }
++    }
++
++    // ---------------------------------------------------------------- voices
++
++    void Spu2::keyOn(int core, uint32_t mask)
++    {
++        Core &c = m_cores[core];
++        for (int i = 0; i < 24; ++i)
++        {
++            if ((mask & (1u << i)) == 0u)
++                continue;
++            Voice &v = c.voices[i];
++            const uint32_t base = 0x1C0u + static_cast<uint32_t>(i) * 0xCu;
++            v.ssa = coreAddr(core, base);
++            v.nax = v.ssa & ~7u;
++            v.customLoop = false;
++            v.naxJump = false;
++            v.prev1 = v.prev2 = 0;
++            std::fill(std::begin(v.hist), std::end(v.hist), int16_t{0});
++            v.counter = 0;
++            v.env = 0;
++            v.envCounter = 0;
++            v.phase = Phase::Attack;
++            v.out = 0;
++            decodeBlock(core, v);
++            c.endx &= ~(1u << i);
++            c.activeMask |= 1u << i;
++            ++m_keyOns;
++            if (m_trace)
++            {
++                static int shown = 0;
++                if (shown++ < 300)
++                    std::fprintf(stderr, "[spu2] KON core=%d v=%d ssa=0x%05x pitch=0x%04x adsr=%04x/%04x vol=%04x/%04x\n", core, i,
++                                 v.ssa, coreReg(core, static_cast<uint32_t>(i) * 0x10u + 4u),
++                                 coreReg(core, static_cast<uint32_t>(i) * 0x10u + 6u), coreReg(core, static_cast<uint32_t>(i) * 0x10u + 8u),
++                                 coreReg(core, static_cast<uint32_t>(i) * 0x10u), coreReg(core, static_cast<uint32_t>(i) * 0x10u + 2u));
++            }
++        }
++    }
++
++    void Spu2::keyOff(int core, uint32_t mask)
++    {
++        Core &c = m_cores[core];
++        for (int i = 0; i < 24; ++i)
++        {
++            if ((mask & (1u << i)) == 0u)
++                continue;
++            Voice &v = c.voices[i];
++            if (v.phase != Phase::Off)
++            {
++                v.phase = Phase::Release;
++                v.envCounter = 0;
++            }
++        }
++    }
++
++    void Spu2::decodeBlock(int core, Voice &v)
++    {
++        (void)core;
++        v.nax &= kRamMask & ~7u;
++        checkIrqAddress(v.nax, 8u);
++        const uint16_t header = m_ram[v.nax];
++        int shift = header & 0xF;
++        if (shift > 12)
++            shift = 9;
++        const int filter = std::min((header >> 4) & 0xF, 4);
++        v.flags = static_cast<uint8_t>(header >> 8);
++        const int32_t f0 = kFilterPos[filter];
++        const int32_t f1 = kFilterNeg[filter];
++        for (int i = 0; i < 28; ++i)
++        {
++            const uint16_t data = m_ram[(v.nax + 1u + static_cast<uint32_t>(i >> 2)) & kRamMask];
++            const int32_t nibble = (data >> ((i & 3) * 4)) & 0xF;
++            int32_t sample = static_cast<int16_t>(static_cast<uint16_t>(nibble << 12)) >> shift;
++            sample += (v.prev1 * f0 + v.prev2 * f1 + 32) >> 6;
++            sample = clamp16(sample);
++            v.prev2 = v.prev1;
++            v.prev1 = sample;
++            v.block[i] = static_cast<int16_t>(sample);
++        }
++        v.blockPos = 0;
++        if ((v.flags & 4u) != 0u && !v.customLoop)
++            v.lsa = v.nax;
++    }
++
++    void Spu2::advanceSample(int core, int index, Voice &v)
++    {
++        if (v.blockPos >= 28)
++        {
++            Core &c = m_cores[core];
++            if (v.naxJump)
++            {
++                v.naxJump = false; // NAX was written: continue from there
++            }
++            else if ((v.flags & 1u) != 0u)
++            {
++                c.endx |= 1u << index;
++                v.nax = v.lsa;
++                if ((v.flags & 2u) == 0u)
++                {
++                    v.phase = Phase::Off;
++                    v.env = 0;
++                    c.activeMask &= ~(1u << index);
++                }
++            }
++            else
++            {
++                v.nax = (v.nax + 8u) & kRamMask;
++            }
++            decodeBlock(core, v);
++        }
++        v.hist[0] = v.hist[1];
++        v.hist[1] = v.hist[2];
++        v.hist[2] = v.hist[3];
++        v.hist[3] = v.block[v.blockPos++];
++    }
++
++    void Spu2::envelopeTick(Voice &v, uint16_t adsr1, uint16_t adsr2)
++    {
++        switch (v.phase)
++        {
++        case Phase::Attack:
++            envelopeStep(v.env, v.envCounter, (adsr1 >> 8) & 0x7Fu, false, (adsr1 & 0x8000u) != 0u);
++            if (v.env >= 0x7FFF)
++            {
++                v.phase = Phase::Decay;
++                v.envCounter = 0;
++            }
++            break;
++        case Phase::Decay:
++        {
++            envelopeStep(v.env, v.envCounter, ((adsr1 >> 4) & 0xFu) << 2, true, true);
++            const int32_t sustain = std::min<int32_t>(((adsr1 & 0xF) + 1) * 0x800, 0x7FFF);
++            if (v.env <= sustain)
++            {
++                v.phase = Phase::Sustain;
++                v.envCounter = 0;
++            }
++            break;
++        }
++        case Phase::Sustain:
++            envelopeStep(v.env, v.envCounter, (adsr2 >> 6) & 0x7Fu, (adsr2 & 0x4000u) != 0u, (adsr2 & 0x8000u) != 0u);
++            break;
++        case Phase::Release:
++            envelopeStep(v.env, v.envCounter, (adsr2 & 0x1Fu) << 2, true, (adsr2 & 0x20u) != 0u);
++            break;
++        case Phase::Off:
++            break;
++        }
++    }
++
++    int32_t Spu2::sweepVolume(uint16_t value, Sweep &sweep)
++    {
++        if ((value & 0x8000u) == 0u)
++        {
++            const int32_t vol = static_cast<int16_t>(static_cast<uint16_t>(value << 1));
++            sweep.level = vol < 0 ? -vol : vol;
++            if (sweep.level > 0x7FFF)
++                sweep.level = 0x7FFF;
++            return vol;
++        }
++        const bool exponential = (value & 0x4000u) != 0u;
++        const bool decrease = (value & 0x2000u) != 0u;
++        const bool negative = (value & 0x1000u) != 0u;
++        envelopeStep(sweep.level, sweep.counter, value & 0x7Fu, decrease, exponential);
++        return negative ? -sweep.level : sweep.level;
++    }
++
++    void Spu2::noiseTick(int core)
++    {
++        Core &c = m_cores[core];
++        const uint32_t clock = (coreReg(core, 0x19Au) >> 8) & 0x3Fu;
++        const int32_t step = 4 + static_cast<int32_t>(clock & 3u);
++        const int32_t shift = static_cast<int32_t>(clock >> 2);
++        c.noiseTimer -= step;
++        const uint32_t level = static_cast<uint16_t>(c.noiseLevel);
++        const uint32_t parity = ((level >> 15) ^ (level >> 12) ^ (level >> 11) ^ (level >> 10) ^ 1u) & 1u;
++        if (c.noiseTimer < 0)
++        {
++            c.noiseLevel = static_cast<int16_t>(static_cast<uint16_t>(level * 2u + parity));
++            c.noiseTimer += 0x20000 >> shift;
++            if (c.noiseTimer < 0)
++                c.noiseTimer += 0x20000 >> shift;
++        }
++    }
++
++    void Spu2::mixCoreVoices(int core, int32_t &dryL, int32_t &dryR, int32_t &wetL, int32_t &wetR)
++    {
++        Core &c = m_cores[core];
++        dryL = dryR = wetL = wetR = 0;
++        if (c.activeMask == 0u)
++            return;
++        const uint32_t pmon = coreBits24(core, 0x180u);
++        const uint32_t non = coreBits24(core, 0x184u);
++        const uint32_t vmixl = coreBits24(core, 0x188u);
++        const uint32_t vmixel = coreBits24(core, 0x18Cu);
++        const uint32_t vmixr = coreBits24(core, 0x190u);
++        const uint32_t vmixer = coreBits24(core, 0x194u);
++        if (non != 0u)
++            noiseTick(core);
++        int32_t previousOut = 0;
++        for (int i = 0; i < 24; ++i)
++        {
++            Voice &v = c.voices[i];
++            const uint32_t bit = 1u << i;
++            if ((c.activeMask & bit) == 0u)
++            {
++                previousOut = 0;
++                continue;
++            }
++            const uint32_t vr = static_cast<uint32_t>(i) * 0x10u;
++            const uint16_t *regs = &m_regs[((static_cast<uint32_t>(core) * 0x400u) + vr) >> 1];
++            // regs: 0 VOLL, 1 VOLR, 2 PITCH, 3 ADSR1, 4 ADSR2
++            uint32_t step = regs[2] & 0x3FFFu;
++            if ((pmon & bit) != 0u && i > 0)
++            {
++                const int32_t factor = previousOut + 0x8000;
++                step = static_cast<uint32_t>((static_cast<int64_t>(step) * factor) >> 15);
++                if (step > 0x3FFFu)
++                    step = 0x3FFFu;
++            }
++
++            // 4-point Hermite between hist[1] and hist[2]
++            const float t = static_cast<float>(v.counter) * (1.0f / 4096.0f);
++            const float y0 = v.hist[0], y1 = v.hist[1], y2 = v.hist[2], y3 = v.hist[3];
++            const float c1 = 0.5f * (y2 - y0);
++            const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
++            const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
++            int32_t sample = static_cast<int32_t>(((c3 * t + c2) * t + c1) * t + y1);
++            sample = clamp16(sample);
++            if ((non & bit) != 0u)
++                sample = static_cast<int16_t>(c.noiseLevel);
++
++            envelopeTick(v, regs[3], regs[4]);
++            if (v.phase == Phase::Release && v.env <= 0)
++            {
++                v.phase = Phase::Off;
++                v.env = 0;
++                c.activeMask &= ~bit;
++            }
++            const int32_t out = mulVol(sample, v.env);
++            v.out = out;
++            previousOut = out;
++
++            v.volXL = sweepVolume(regs[0], v.sweepL);
++            v.volXR = sweepVolume(regs[1], v.sweepR);
++            const int32_t l = mulVol(out, v.volXL);
++            const int32_t r = mulVol(out, v.volXR);
++            if (vmixl & bit)
++                dryL += l;
++            if (vmixr & bit)
++                dryR += r;
++            if (vmixel & bit)
++                wetL += l;
++            if (vmixer & bit)
++                wetR += r;
++
++            v.counter += step;
++            while (v.counter >= 0x1000u && v.phase != Phase::Off)
++            {
++                v.counter -= 0x1000u;
++                advanceSample(core, i, v);
++            }
++            if (v.phase == Phase::Off)
++                v.out = 0;
++        }
++        dryL = clamp16(dryL);
++        dryR = clamp16(dryR);
++        wetL = clamp16(wetL);
++        wetR = clamp16(wetR);
++    }
++
++    void Spu2::readInput(int core, int32_t &l, int32_t &r)
++    {
++        Core &c = m_cores[core];
++        l = r = 0;
++        if (c.adma.size() < kAdmaBlock)
++        {
++            if (c.admaPrimed)
++            {
++                ++m_admaUnderruns;
++                c.admaPrimed = false;
++            }
++            return;
++        }
++        if (!c.admaPrimed)
++            return;
++        l = static_cast<int16_t>(c.adma[c.admaPos]);
++        r = static_cast<int16_t>(c.adma[0x100u + c.admaPos]);
++        if (++c.admaPos >= 0x100u)
++        {
++            c.adma.erase(c.adma.begin(), c.adma.begin() + kAdmaBlock);
++            c.admaPos = 0;
++        }
++    }
++
++    void Spu2::reverb(int core, int32_t inL, int32_t inR, int32_t &outL, int32_t &outR)
++    {
++        Core &c = m_cores[core];
++        outL = outR = 0;
++        if ((coreReg(core, 0x19Au) & 0x80u) == 0u || m_noReverb)
++            return;
++        const uint32_t esa = coreAddr(core, 0x2E0u);
++        const uint32_t eea = ((static_cast<uint32_t>(coreReg(core, 0x33Cu)) & 0xFu) << 16) | 0xFFFFu;
++        if (eea <= esa)
++            return;
++        const uint32_t size = eea - esa + 1u;
++
++        c.revPhase = !c.revPhase;
++        if (c.revPhase)
++        {
++            c.revInL = inL;
++            c.revInR = inR;
++            outL = (c.revPrevOutL + c.revOutL) >> 1;
++            outR = (c.revPrevOutR + c.revOutR) >> 1;
++            return;
++        }
++        const int32_t mixL = (c.revInL + inL) >> 1;
++        const int32_t mixR = (c.revInR + inR) >> 1;
++
++        auto off = [&](int i) -> uint32_t
++        {
++            const uint32_t r = 0x2E4u + static_cast<uint32_t>(i) * 4u;
++            return ((static_cast<uint32_t>(coreReg(core, r)) & 0xFu) << 16) | coreReg(core, r + 2u);
++        };
++        auto at = [&](uint32_t offset) -> uint32_t
++        {
++            return esa + ((c.revCur + offset) % size);
++        };
++        auto rd = [&](uint32_t offset) -> int32_t
++        {
++            return static_cast<int16_t>(m_ram[at(offset) & kRamMask]);
++        };
++        auto wr = [&](uint32_t offset, int32_t value)
++        {
++            m_ram[at(offset) & kRamMask] = static_cast<uint16_t>(clamp16(value));
++        };
++        auto vol = [&](uint32_t index) -> int32_t
++        {
++            return static_cast<int16_t>(masterReg(core, index));
++        };
++        const uint32_t dAPF1 = off(0), dAPF2 = off(1);
++        const uint32_t mLSAME = off(2), mRSAME = off(3), mLCOMB1 = off(4), mRCOMB1 = off(5), mLCOMB2 = off(6),
++                       mRCOMB2 = off(7), dLSAME = off(8), dRSAME = off(9), mLDIFF = off(10), mRDIFF = off(11),
++                       mLCOMB3 = off(12), mRCOMB3 = off(13), mLCOMB4 = off(14), mRCOMB4 = off(15), dLDIFF = off(16),
++                       dRDIFF = off(17), mLAPF1 = off(18), mRAPF1 = off(19), mLAPF2 = off(20), mRAPF2 = off(21);
++        const int32_t vIIR = vol(10), vCOMB1 = vol(11), vCOMB2 = vol(12), vCOMB3 = vol(13), vCOMB4 = vol(14),
++                      vWALL = vol(15), vAPF1 = vol(16), vAPF2 = vol(17), vLIN = vol(18), vRIN = vol(19);
++        const uint32_t minus1 = size - 1u;
++
++        const int32_t lin = mulVol(mixL, vLIN);
++        const int32_t rin = mulVol(mixR, vRIN);
++        wr(mLSAME, mulVol(lin + mulVol(rd(dLSAME), vWALL) - rd(mLSAME + minus1), vIIR) + rd(mLSAME + minus1));
++        wr(mRSAME, mulVol(rin + mulVol(rd(dRSAME), vWALL) - rd(mRSAME + minus1), vIIR) + rd(mRSAME + minus1));
++        wr(mLDIFF, mulVol(lin + mulVol(rd(dRDIFF), vWALL) - rd(mLDIFF + minus1), vIIR) + rd(mLDIFF + minus1));
++        wr(mRDIFF, mulVol(rin + mulVol(rd(dLDIFF), vWALL) - rd(mRDIFF + minus1), vIIR) + rd(mRDIFF + minus1));
++        int32_t l = mulVol(rd(mLCOMB1), vCOMB1) + mulVol(rd(mLCOMB2), vCOMB2) + mulVol(rd(mLCOMB3), vCOMB3) + mulVol(rd(mLCOMB4), vCOMB4);
++        int32_t r = mulVol(rd(mRCOMB1), vCOMB1) + mulVol(rd(mRCOMB2), vCOMB2) + mulVol(rd(mRCOMB3), vCOMB3) + mulVol(rd(mRCOMB4), vCOMB4);
++        const uint32_t apf1Back = size - (dAPF1 % size);
++        const uint32_t apf2Back = size - (dAPF2 % size);
++        l = clamp16(l - mulVol(rd(mLAPF1 + apf1Back), vAPF1));
++        wr(mLAPF1, l);
++        l = clamp16(mulVol(l, vAPF1) + rd(mLAPF1 + apf1Back));
++        r = clamp16(r - mulVol(rd(mRAPF1 + apf1Back), vAPF1));
++        wr(mRAPF1, r);
++        r = clamp16(mulVol(r, vAPF1) + rd(mRAPF1 + apf1Back));
++        l = clamp16(l - mulVol(rd(mLAPF2 + apf2Back), vAPF2));
++        wr(mLAPF2, l);
++        l = clamp16(mulVol(l, vAPF2) + rd(mLAPF2 + apf2Back));
++        r = clamp16(r - mulVol(rd(mRAPF2 + apf2Back), vAPF2));
++        wr(mRAPF2, r);
++        r = clamp16(mulVol(r, vAPF2) + rd(mRAPF2 + apf2Back));
++        c.revCur = (c.revCur + 1u) % size;
++
++        c.revPrevOutL = c.revOutL;
++        c.revPrevOutR = c.revOutR;
++        c.revOutL = mulVol(l, static_cast<int16_t>(masterReg(core, 2)));
++        c.revOutR = mulVol(r, static_cast<int16_t>(masterReg(core, 3)));
++        outL = c.revOutL;
++        outR = c.revOutR;
++    }
++
++    void Spu2::mixSample(int16_t &outL, int16_t &outR)
++    {
++        int32_t extL = 0, extR = 0;
++        for (int core = 0; core < 2; ++core)
++        {
++            Core &c = m_cores[core];
++            int32_t dryL, dryR, wetL, wetR;
++            mixCoreVoices(core, dryL, dryR, wetL, wetR);
++            int32_t inL, inR;
++            readInput(core, inL, inR);
++            inL = mulVol(inL, static_cast<int16_t>(masterReg(core, 6)));
++            inR = mulVol(inR, static_cast<int16_t>(masterReg(core, 7)));
++            if (core == 1)
++            {
++                extL = mulVol(extL, static_cast<int16_t>(masterReg(core, 4)));
++                extR = mulVol(extR, static_cast<int16_t>(masterReg(core, 5)));
++            }
++            const uint16_t mmix = coreReg(core, 0x198u);
++            int32_t tdL = 0, tdR = 0, twL = 0, twR = 0;
++            if (mmix & 0x800u) tdL += dryL;
++            if (mmix & 0x400u) tdR += dryR;
++            if (mmix & 0x200u) twL += wetL;
++            if (mmix & 0x100u) twR += wetR;
++            if (mmix & 0x080u) tdL += inL;
++            if (mmix & 0x040u) tdR += inR;
++            if (mmix & 0x020u) twL += inL;
++            if (mmix & 0x010u) twR += inR;
++            if (mmix & 0x008u) tdL += extL;
++            if (mmix & 0x004u) tdR += extR;
++            if (mmix & 0x002u) twL += extL;
++            if (mmix & 0x001u) twR += extR;
++            int32_t rvL, rvR;
++            reverb(core, clamp16(twL), clamp16(twR), rvL, rvR);
++            const int32_t mixL = clamp16(tdL + rvL);
++            const int32_t mixR = clamp16(tdR + rvR);
++            c.mvolXL = sweepVolume(masterReg(core, 0), c.mvolSweepL);
++            c.mvolXR = sweepVolume(masterReg(core, 1), c.mvolSweepR);
++            extL = clamp16(mulVol(mixL, c.mvolXL));
++            extR = clamp16(mulVol(mixR, c.mvolXR));
++        }
++        outL = static_cast<int16_t>(extL);
++        outR = static_cast<int16_t>(extR);
++    }
++
++    // ---------------------------------------------------------------- time
++
++    void Spu2::advanceTo(uint64_t iopCycle)
++    {
++        if (!m_started)
++        {
++            m_started = true;
++            m_cycle = iopCycle;
++            return;
++        }
++        if (iopCycle < m_cycle + CyclesPerSample)
++            return;
++        // a huge jump (should not happen; the IOP runs in small batches) is capped at one second
++        if (iopCycle - m_cycle > 48000u * CyclesPerSample)
++            m_cycle = iopCycle - 48000u * CyclesPerSample;
++        while (m_cycle + CyclesPerSample <= iopCycle)
++        {
++            int16_t l, r;
++            mixSample(l, r);
++            m_out.push_back(l);
++            m_out.push_back(r);
++            const int32_t a = std::max(l < 0 ? -l : l, r < 0 ? -r : r);
++            m_peak = std::max(m_peak, a);
++            m_cycle += CyclesPerSample;
++            ++m_samples;
++            if (m_trace && m_samples % (48000u * 10u) == 0u)
++            {
++                uint32_t active = 0;
++                for (const Core &c : m_cores)
++                    active += static_cast<uint32_t>(__builtin_popcount(c.activeMask));
++                std::fprintf(stderr,
++                             "[spu2] t=%llus keyons=%llu active=%u dma_hw=%llu adma_hw=%llu adma_underruns=%llu "
++                             "adma_q=%zu/%zu peak=%d mvol=%04x/%04x\n",
++                             static_cast<unsigned long long>(m_samples / 48000u), static_cast<unsigned long long>(m_keyOns),
++                             active, static_cast<unsigned long long>(m_dmaWords), static_cast<unsigned long long>(m_admaWords),
++                             static_cast<unsigned long long>(m_admaUnderruns), m_cores[0].adma.size(),
++                             m_cores[1].adma.size(), m_peak, masterReg(1, 0), masterReg(1, 1));
++                m_peak = 0;
++            }
++            if (m_out.size() >= kFlushFrames * 2u)
++                flush();
++        }
++        flush();
++    }
++
++    void Spu2::flush()
++    {
++        if (m_out.empty())
++            return;
++        {
++            std::lock_guard lock(g_sinkMutex);
++            if (g_sink != nullptr)
++                g_sink(m_out.data(), m_out.size() / 2u, g_sinkUser);
++        }
++        m_out.clear();
++    }
++}
+diff --git a/ps2xIOP/src/emulator/spu2/spu2.h b/ps2xIOP/src/emulator/spu2/spu2.h
+new file mode 100644
+index 0000000..5fcd5be
+--- /dev/null
++++ b/ps2xIOP/src/emulator/spu2/spu2.h
+@@ -0,0 +1,153 @@
++#pragma once
++// pes6-recomp audio: register-level SPU2 emulation for the IOP emulator.
++//
++// The game's own IOP modules (LIBSD.IRX, Konami's AUDIO.IRX, CRI_ADXI.IRX, SDRDRV.IRX) run in the IOP interpreter
++// and program the SPU2 through its registers at 0x1F900000 and IOP DMA channels 4/7. This class is that hardware:
++// 2 MB sound RAM, 2 cores x 24 ADPCM voices with ADSR, noise, pitch modulation, AutoDMA PCM input (the CRI ADX
++// stream), the core mixers and the reverb. It runs on IOP cycles (768 IOP cycles per 48 kHz sample) and hands the
++// final stereo mix to the sink registered through ps2x/iop/spu2_output.h.
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <deque>
++#include <vector>
++
++namespace ps2x::iop::detail
++{
++    class Spu2
++    {
++    public:
++        static constexpr uint32_t RegBase = 0x1F900000u;
++        static constexpr uint32_t RegEnd = 0x1F900800u;
++        static constexpr uint64_t CyclesPerSample = 768u; // 36.864 MHz / 48 kHz
++
++        // True when PS2X_AUDIO is unset or not "0" (decided once).
++        static bool enabledByEnvironment();
++
++        Spu2();
++
++        void reset();
++
++        [[nodiscard]] static bool isRegister(uint32_t phys) noexcept { return phys >= RegBase && phys < RegEnd; }
++        [[nodiscard]] uint16_t read16(uint32_t phys);
++        void write16(uint32_t phys, uint16_t value);
++
++        // An IOP DMA to/from the SPU2 started on channel 4 (core 0) or 7 (core 1). The data moves at once; the
++        // return value is the delay in IOP cycles until the completion interrupt. In AutoDMA mode it is paced by
++        // playback so the input queue stays about kAdmaLeadFrames deep.
++        uint64_t dmaStart(int core, uint8_t *iopRam, uint32_t iopRamSize, uint32_t madr, uint32_t halfwords, bool toSpu);
++
++        // Run the SPU2 up to this IOP cycle.
++        void advanceTo(uint64_t iopCycle);
++
++        // True once per raised SPU2 interrupt (IOP INTC line 9).
++        bool takeIrq() noexcept
++        {
++            const bool pending = m_irqPending;
++            m_irqPending = false;
++            return pending;
++        }
++
++    private:
++        enum class Phase : uint8_t
++        {
++            Off,
++            Attack,
++            Decay,
++            Sustain,
++            Release
++        };
++
++        struct Sweep
++        {
++            int32_t level = 0; // 0..0x7FFF magnitude while sweeping
++            uint32_t counter = 0;
++        };
++
++        struct Voice
++        {
++            uint32_t ssa = 0, lsa = 0, nax = 0; // halfword addresses
++            bool customLoop = false;
++            bool naxJump = false;
++            uint8_t flags = 0;          // flags of the block being played
++            int16_t block[28]{};        // decoded samples of the current block
++            uint8_t blockPos = 0;       // next sample in block[]
++            int32_t prev1 = 0, prev2 = 0;
++            int16_t hist[4]{};          // the last four decoded samples (hist[3] newest)
++            uint32_t counter = 0;       // pitch counter, 12-bit fraction
++            Phase phase = Phase::Off;
++            int32_t env = 0;
++            uint32_t envCounter = 0;
++            int32_t out = 0;            // last output after envelope (pitch modulation source)
++            Sweep sweepL, sweepR;
++            int32_t volXL = 0, volXR = 0;
++        };
++
++        struct Core
++        {
++            std::array<Voice, 24> voices{};
++            uint32_t endx = 0;
++            uint32_t activeMask = 0;
++            // AutoDMA input: raw halfwords in 0x200-halfword blocks (0x100 left, then 0x100 right)
++            std::deque<uint16_t> adma;
++            bool admaPrimed = false;
++            uint32_t admaPos = 0; // position (0..0xFF) within the front block
++            // reverb
++            uint32_t revCur = 0;
++            int32_t revInL = 0, revInR = 0;
++            int32_t revOutL = 0, revOutR = 0, revPrevOutL = 0, revPrevOutR = 0;
++            bool revPhase = false;
++            Sweep mvolSweepL, mvolSweepR;
++            int32_t mvolXL = 0, mvolXR = 0;
++            int32_t noiseLevel = 1, noiseTimer = 0;
++        };
++
++        // register file, indexed by (phys - RegBase) / 2
++        uint16_t &reg(uint32_t offset) { return m_regs[(offset >> 1) & 0x3FFu]; }
++        uint16_t reg(uint32_t offset) const { return m_regs[(offset >> 1) & 0x3FFu]; }
++        uint16_t coreReg(int core, uint32_t r) const { return m_regs[((core * 0x400u + r) >> 1) & 0x3FFu]; }
++        uint16_t masterReg(int core, uint32_t index) const { return m_regs[((0x760u + core * 0x28u) >> 1) + index]; }
++        uint32_t coreAddr(int core, uint32_t r) const
++        {
++            return ((static_cast<uint32_t>(coreReg(core, r)) & 0xFu) << 16) | coreReg(core, r + 2u);
++        }
++        uint32_t coreBits24(int core, uint32_t r) const
++        {
++            return static_cast<uint32_t>(coreReg(core, r)) | ((static_cast<uint32_t>(coreReg(core, r + 2u)) & 0xFFu) << 16);
++        }
++
++        uint16_t read16Impl(uint32_t phys);
++        void keyOn(int core, uint32_t mask);
++        void keyOff(int core, uint32_t mask);
++        void decodeBlock(int core, Voice &v);
++        void advanceSample(int core, int index, Voice &v);
++        void envelopeTick(Voice &v, uint16_t adsr1, uint16_t adsr2);
++        static int32_t sweepVolume(uint16_t reg, Sweep &sweep);
++        void checkIrqAddress(uint32_t address, uint32_t length);
++        void mixSample(int16_t &outL, int16_t &outR);
++        void mixCoreVoices(int core, int32_t &dryL, int32_t &dryR, int32_t &wetL, int32_t &wetR);
++        void readInput(int core, int32_t &l, int32_t &r);
++        void reverb(int core, int32_t inL, int32_t inR, int32_t &outL, int32_t &outR);
++        void noiseTick(int core);
++        void flush();
++
++        std::vector<uint16_t> m_ram; // 1 M halfwords = 2 MB
++        std::array<uint16_t, 0x400> m_regs{};
++        std::array<Core, 2> m_cores{};
++        std::array<bool, 2> m_dmaSeen{};
++        std::array<uint32_t, 2> m_tsa{}; // transfer address (manual port and DMA), per core
++        uint64_t m_cycle = 0;
++        bool m_started = false;
++        bool m_irqPending = false;
++        uint16_t m_irqInfo = 0;
++        std::vector<int16_t> m_out;
++        uint64_t m_samples = 0;
++        bool m_trace = false;
++        bool m_traceRegs = false;
++        bool m_noReverb = false;
++        uint32_t m_regTraceCount = 0;
++        // statistics for the trace
++        uint64_t m_keyOns = 0, m_dmaWords = 0, m_admaWords = 0, m_admaUnderruns = 0;
++        int32_t m_peak = 0;
++    };
++}

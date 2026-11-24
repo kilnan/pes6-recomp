@@ -1,0 +1,11 @@
+# session 37: to the main menu, then the left stick (analog only) pushed down 3 times and right once: the menu cursor should move with the analog pad
+400 8 CROSS
+550 8 CROSS
+700 8 CROSS
+850 8 CROSS
+1000 8 CROSS
+2050 8 START
+2400 20 LY=255
+2500 20 LY=255
+2600 20 LY=255
+2700 20 LX=255

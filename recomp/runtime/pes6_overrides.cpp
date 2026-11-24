@@ -214,6 +214,32 @@ namespace pes6
 
     void installProbes(PS2Runtime &runtime)
     {
+        // PES6_CHECK_PART=1 (diagnostic, session 31): 0x1435B0 builds the VIF packet of one model part into the
+        // scratchpad; [part+20] is its record count. Report parts with an implausible count before they run.
+        if (std::getenv("PES6_CHECK_PART") && runtime.hasFunction(0x001435B0u))
+        {
+            static PS2Runtime::RecompiledFunction s_orig = runtime.lookupFunction(0x001435B0u);
+            runtime.replaceFunction(0x001435B0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                const uint32_t model = GPR_U32(ctx, 4) & 0x01FFFFFFu, part = GPR_U32(ctx, 5) & 0x01FFFFFFu;
+                uint32_t pw[16] = {}, mw[16] = {};
+                std::memcpy(pw, rdram + part, sizeof(pw));
+                std::memcpy(mw, rdram + model, sizeof(mw));
+                static int shown = 0;
+                if ((pw[5] > 2048u || pw[7] > 2048u) && shown++ < 8)
+                {
+                    std::fprintf(stderr, "[pes6:part] vb%llu model=0x%x part=0x%x buf=0x%x ra=0x%x (caller ra=0x%x)\n",
+                                 (unsigned long long)rt->eeScheduler().currentVSyncTick(), GPR_U32(ctx, 4), GPR_U32(ctx, 5),
+                                 GPR_U32(ctx, 6), GPR_U32(ctx, 31), 0u);
+                    std::fprintf(stderr, "[pes6:part]   part:");
+                    for (uint32_t w : pw) std::fprintf(stderr, " %08x", w);
+                    std::fprintf(stderr, "\n[pes6:part]   model:");
+                    for (uint32_t w : mw) std::fprintf(stderr, " %08x", w);
+                    std::fprintf(stderr, "\n");
+                }
+                s_orig(rdram, ctx, rt);
+            });
+            std::cerr << "[pes6] check 0x1435B0 part record counts (PES6_CHECK_PART)" << std::endl;
+        }
         const char *env = std::getenv("PES6_PROBE");
         if (!env)
             return;

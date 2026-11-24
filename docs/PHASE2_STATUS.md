@@ -1,6 +1,147 @@
 # Phase 2 status: file loading, first overlay, full link, frame capture
 
-## Summary of the night of 22–23 November (read this first)
+## 24 November: full speed in the window too, and the pad fixed (session 37)
+
+- **Why the window was slow while the headless runs reached 50 vblanks/s [F].** The window loop latched the displayed
+  frame every vblank through `GS::latchHostPresentationFrame`, which on the Metal renderer meant `Flush` (push the
+  game's half-built batch) + `Sync` (wait for the whole GPU queue) + a 4 MiB copy, all while holding the renderer
+  mutex. The game thread waited on that mutex: **37.5% of its time in `__psynch_mutexwait`**, the GPU was drained
+  ~40 times a second (`waitIdle` 31-47% of wall time), batches were cut into 57 small command buffers/s instead of
+  25 large ones. The headless runs never presented, so they never paid it. Also: `play.sh` did not use the VU1 AOT
+  module that the session-36 numbers had.
+- **Fix:** the window presents asynchronously. A GPU blit copies local memory into one of 3 snapshot buffers behind
+  the work already submitted (no wait, no flush, `try_lock` only), and the window shows the newest finished copy
+  with the display registers of its moment (≤ 1 presentation late). `play.sh`: Metal by default, AOT VU1 module
+  when present. `PS2X_PRESENT_SYNC=1` = old behaviour, `PS2X_PRESENT_STATS=1` = timing.
+- **Speed, real time, play.sh conditions, same binary [F]** (presentation emulated without a window,
+  `PS2X_HEADLESS_PRESENT=1`; game frames/s, 25 = full speed in a match): match 18.8 → **25.0**, training after the
+  match 36.9 → **49.9**, entrance 22.6 → 25.5; paced sleep (headroom) in the match 2% → 26%. Identical to a run
+  with no presentation at all.
+- **Pad:** (1) [F] the game never left digital mode: the emulated pad listed only one mode, so PES6's pad task
+  (0x155680) never called `scePadSetMainMode` and ignored the sticks; now digital + analog are listed and the game
+  switches to analog (ID 0x73) at boot; verified: the left stick alone now moves the menu cursor, before it did
+  not. (2) [I: found in GLFW's code, not tested on the pad, which was not connected] GLFW's macOS joystick code stores button values in a signed `char`:
+  pressure-sensitive buttons (the Nimbus is MFi: face buttons, D-pad, shoulders report 0-255) read as *released*
+  from half pressure up, so a firm press arrived as two presses (the double input in menus) and a held D-pad as
+  released (no direction in a match). Patched at configure time. (3) Input is read on the window thread after the
+  event poll and latched until the game reads it; stick dead zone; Nimbus menu button = START.
+- **Pad calibration tool:** `recomp/pad_calibrate.sh` (guided, writes `recomp/gamepad_mappings.txt` and
+  `work/runs/padcal.txt`). `PS2X_PAD_SOURCE=gc` = Apple GameController.framework (untested: no pad connected).
+  `PS2X_PAD_LOG=1` logs what the game reads. Details: session 37 below.
+
+## Night of 24 November: full speed in the match (session 36)
+
+- **The match runs at full PAL speed with Metal: 50 vblanks/s and 25 game frames/s (the game's own rate in a
+  match), entrance 50.3 vblanks/s too**, deterministic runs. Before: match 37.9 vblanks/s (match proper 43.4 / 22.5
+  frames/s, ~16.5 frames/s in the heaviest stretches), entrance 34.0. The runs are paced to the host clock, so 50 is
+  the ceiling; the scheduler now reports how long it sleeps ahead of the clock (`PS2X_PACING_STATS=1`): ~20% in
+  the match, i.e. there is headroom.
+- **The bottleneck was the GPU, not the game thread's VU1.** Per-command-buffer timing showed the GPU busy >100%
+  (140 ms of GPU per entrance frame) and the game thread blocked ~55% on the 3-buffer limit. Measurement variants
+  of the shader located the cost: Metal's raster order group made overlapping fragments wait *before* texture
+  sampling. The fragment shader is now split (shading with no frame/Z pointer in sight, then the ordered
+  read-modify-write): 140 → 42 ms per frame. Plus smaller exact changes (see `docs/GS_METAL.md`).
+- **Identical output [F]:** `PS2X_GS_VERIFY=gpu` (new) runs the session-35 shader as a shadow GPU renderer on the same
+  commands: **902 snapshots from boot through menus, entrance, match and training, 0 pixels and 0 bytes of local
+  memory different**. Synthetic test byte-identical. CPU-vs-GPU verify and `PS2X_VU1_VERIFY=1` (0 mismatches in
+  800,000 programs) also clean with the new VU1 thread.
+- **VU1 on its own thread (`PS2X_VU1_THREAD=1`, opt-in):** VIF1/VU1/GS work of a DMA kick runs on a worker, the EE
+  waits only where it could observe that work. Exact by construction (every observation point syncs; verified
+  as above); a little more headroom in the match proper (paced sleep 29% vs 18%), not elsewhere. Off by default.
+- New bottleneck (match, sync mode, game thread): VU1 34% (AOT code 25%), EE runtime 17% (`advanceEeTimers` 7%,
+  now cheaper), IOP 11%, idle/pacing ~19%. The entrance's GPU load is still the highest (42 ms per frame).
+- Try it: `PS2X_GS_BACKEND=metal recomp/play.sh` (rebuilds the runtime on first start). Fallbacks:
+  `PS2X_GS_METAL_REF=1` (session-35 shader), `PS2X_GS_METAL_FULLRT=1`. Details: session 36 below.
+
+## Night of 23–24 November: audio, SPU2 emulation (session 34)
+
+- **The game has sound [F]:** menu music, menu and in-game sound effects, stadium/crowd ambience and the mono ADX
+  streams the game decodes during a match (`E_SOUND.AFS`, the commentary clips [I]: 642 mono decode calls in a 420 s
+  run; they go through the same CRI path as the music, not listened to) reach the output. Window build: through the speakers (raylib audio stream). Headless: `PS2X_WAV_OUT=<file>`.
+- **How PES6 makes sound [F].** Nothing is high-level: the game's own IOP modules run in the IOP interpreter and
+  program the SPU2 hardware.
+  - `LIBSD.IRX` (Sony's driver, real code) talks to the SPU2 registers at 0x1F900000 and IOP DMA channels 4/7.
+  - `AUDIO.IRX` (Konami, RPC 0x770): sound effects and jingles as SPU2 ADPCM voices on core 0. The EE uploads the
+    banks (≈1.8 MB at boot/menu, `sceSdVoiceTrans`), the driver keys voices on/off, polls ENVX, sets reverb on both
+    cores (`sceSdSetEffectAttr`).
+  - Music, crowd and commentary are CRI ADX (`0_SOUND.AFS` stereo 24 kHz, `E_SOUND.AFS` 13,051 mono clips). They are
+    decoded **on the EE** (ADXB, 0x15B028 stereo / 0x15AA80 mono), mixed and upsampled to 48 kHz by CRI's PSM on the
+    IOP (`CRI_ADXI.IRX`) and streamed to core 1 by AutoDMA (`sceSdBlockTrans`, 0x200-halfword blocks: 0x100 left,
+    then 0x100 right).
+- **Choice: (a) register-level SPU2 emulation** rather than HLE of Konami's RPC. Everything above already runs; only
+  the hardware was missing. An HLE of RPC 0x770 would have covered the effects only, not CRI's AutoDMA stream.
+  - `ps2xIOP/src/emulator/spu2/spu2.{h,cpp}` (new): 2 MB sound RAM, 2 cores × 24 voices (PS-ADPCM, loop flags,
+    ADSR, volume sweep, noise, pitch modulation, ENDX/ENVX/NAX), manual and DMA transfers, AutoDMA input queue,
+    MMIX/VMIX mixing with core 0 into core 1, reverb (PS1 algorithm at 24 kHz on the work area), IRQA → INTC line 9.
+    Runs on IOP cycles (768 per 48 kHz sample), stepped from the IOP loop; output to a sink
+    (`ps2x/iop/spu2_output.h`, C linkage).
+  - Hooks (small): `iop_memory.{h,cpp}` routes 0x1F900000–0x1F9007FF to the SPU2 and lets it run the DMA;
+    `iop_emulator.cpp` steps it and queues its IRQ; `ps2xIOP/CMakeLists.txt`. All in
+    **`recomp/patches/ps2recomp-audio.patch`** (applied after the local patch by `setup.sh`; `git apply -R --check`
+    makes it idempotent). `PS2X_AUDIO=0` = no SPU2 at all (registers back to plain storage, as before).
+  - Host side: `recomp/runtime/pes6_audio.{h,cpp}` (new) + 3 lines in `recomp/harness/main.cpp` + the source list in
+    `recomp/CMakeLists.txt`. It compiles out (`__has_include`) when the runtime lacks the patch.
+- **Bugs met on the way [F]:**
+  - STATX must read 0 until the first DMA: `sceSdInit` waits for `STATX & 0x7FF == 0` after the core reset and, if it
+    times out, never enables its DMA interrupts. The DMA completions were then dropped (`handled=0`) and the boot
+    hung again at the sound upload (scene 0, sub-state 8).
+  - AutoDMA completion is paced by the SPU2 itself: the completion comes when the input queue is down to 512 frames,
+    so the CRI stream neither starves nor runs ahead (0 input underruns in the menu and match runs).
+- **Speakers and timing.** The SPU2 produces exactly 48,000 frames per second of *guest* time. With
+  `PS2X_REALTIME=1` (as `play.sh`) guest time follows the host clock even when frames drop, so the sound is real time
+  (`[audio] … 100% of real time` in every real-time run, menus and match). The reader keeps
+  `PS2X_AUDIO_LATENCY_MS` (default 100 ms) queued by resampling within ±2 %; if the guest is slower than real time
+  (only without real-time pacing) the buffer empties, the output fades out in ~3 ms and resumes after refilling: short
+  gaps, no continuous crackle (window run without `PS2X_REALTIME`, guest at ~60 %: ~2.5 gaps/s). Bursts over 4× the
+  target are dropped.
+- **Verification [F]** (`recomp/tools/wav_check.py`: per-second RMS/peak, spectral flatness, spectrogram PNG):
+  - Menu music = CRI stream: the AutoDMA data cross-correlates at **0.99999** with ffmpeg's decode of the ADX entry
+    the game was streaming (`0_SOUND.AFS` entry 54), lag exactly 5.000 s.
+    That track is noisy by nature (flatness 0.3–0.5 in ffmpeg's decode too).
+  - Effects: harmonic one-shots with a reverb tail (boot jingle at 8 s, `work/audio/runs/boot_se.png`).
+  - Match run (`work/audio/runs/m1.wav`, 600 s, menus → match → training): sound throughout, clipping only in a
+    few loud moments (goal/celebration: up to 143 samples in one second), never noise-like.
+  - Speed: two parallel 420 s match runs, real-time pacing, 3 bands: 3,626 game frames with audio vs 3,706 without
+    (−2 %, within run-to-run noise).
+  - Window build: `play.sh` with the audio build, stream open, 0 underruns, queue 93–114 ms.
+- **Not done / open:** Gaussian interpolation (Hermite instead) and the SPU2's FIR around the reverb; voice output
+  areas in sound RAM (0x400–0xBFF) are not written; the SPU2 IRQ (IRQA) is emulated but whether PES6 uses it
+  was not checked [?]; SPDIF/CDDA input is ignored. No time-stretching for a guest slower than real time (gaps instead).
+- **Try it:** apply the patch to `ext/PS2Recomp` (`recomp/setup.sh` does it, or
+  `git -C ext/PS2Recomp apply recomp/patches/ps2recomp-audio.patch`) and run `recomp/play.sh`; or use the test
+  build as is: `PES6_RT_BUILD=work/ps2runtime-build-audio PES6_HARNESS_BUILD=work/harness-build-audio recomp/play.sh`.
+  Switches: `PS2X_AUDIO=0`, `PS2X_AUDIO_VOLUME=0..1`, `PS2X_AUDIO_LATENCY_MS`, `PS2X_WAV_OUT`, `PS2X_SPU2_NOREVERB=1`,
+  `PS2X_SPU2_TRACE=1`, `PS2X_SPU2_TRACE_REGS=1`, `PS2X_SPU2_ADMA_DUMP=<file>`. Work files: `work/audio/`
+  (tested tree `work/audio/PS2Recomp`, runs and WAVs in `work/audio/runs/`, `run.sh`, `mkpatch.sh`).
+
+## Night of 24 November: VU1 made fast (session 35)
+
+- The VU1 interpreter was 85% of the game thread in the match. A new executor (`ps2_vu1_fast.{h,cpp}`, default)
+  runs the same machine model with pre-decoded pairs, results written at issue (the stall model keeps reads exact),
+  event-driven cycles and specialised FMAC ops. **Bit-identical**: `PS2X_VU1_VERIFY=1` runs every VU program on both
+  executors and compares state, VU memory and GIF packets; 0 mismatches over ~7 million programs.
+- Speed (deterministic, guest vblanks/s and game frames/s): match **12.4 → 35.0 vblanks/s, 10 → 28.6 frames/s**
+  with Metal (×2.8), 11.5 → 28.2 with the software renderer; entrance +65% / +108%. Menus were already at 50.
+- Optional, also exact: VU1 microcode compiled ahead of time from what the game ran (`recomp/vu1_aot.sh emit`,
+  then `build`; load with `PS2X_VU1_AOT=work/vu1aot/vu1_aot.dylib`): another +9% (Metal) / +19% (software) in the
+  match (38.2 vblanks/s, 31 frames/s with Metal).
+- Back to the old interpreter: `PS2X_VU1_FAST=0`. Try it: `recomp/play.sh` (the first start rebuilds the runtime).
+- New bottlenecks: VU1 is still ~47% of the game thread; with Metal the game thread now waits ~25% for the GPU
+  queue (3 command buffers in flight); then EE runtime, IOP. Details: session 35 below.
+
+## Night of 23–24 November: the GS on the GPU (sessions 32–33)
+
+- `PS2X_GS_BACKEND=metal` draws the GS on the Mac's GPU (design: `docs/GS_METAL.md`). The software renderer is still the
+  default and the fallback. Menus, entrance and match (players, pitch, HUD, radar) render on Metal; 2D screens are
+  bit-identical to the software renderer, 3D differs by 1–3 levels of floating-point rounding (session 32).
+- Speed: entrance +14–18%, match +6% (deterministic) to +47% (real time, different scenes). The three raster threads
+  are no longer needed, but the frame rate is now bound by the game thread, mostly the VU1 interpreter.
+- Deinterlacing in the presentation (both renderers): `PS2X_DEINTERLACE=bob` (default), `adaptive`, `blend`, `off`.
+- Try it: `PS2X_GS_BACKEND=metal recomp/play.sh` (the first start rebuilds the runtime and relinks, ~2–3 minutes).
+- Changes are in `recomp/patches/ps2recomp-local.patch` (applied to `ext/PS2Recomp`), `recomp/CMakeLists.txt` (Metal
+  frameworks; build folders overridable), `recomp/play.sh` (comments only). Work files: `work/gsmetal/`.
+
+## Summary of the night of 22–23 November
 
 **Where it stands.**
 - The game boots to the main menu with saves on a host memory card (`mc0/`), at full PAL speed in menus.
@@ -1058,6 +1199,382 @@ created fresh in `mc0/`.
 goes to MCSERV/MCMAN, and there is no SIO2); a host-folder card via `mc0/` would allow saves; (3) movies: IPU/MPEG
 decoding, or keep the skip; (4) speed (still a debug-heavy build); (5) small GS issue: thin seams between the two
 triangles of full-screen quads (KONAMI logo).
+
+### Session 31: crash in the entrance with `play.sh` (toSPR DMA from VU0 memory)
+
+- **Symptom [F].** With `recomp/play.sh` (no entrance skip) the game stopped right after the players came out of the
+  tunnel: `[guest-branch:missing-target] JALR source=0x1607cc target=0x3000ffb1`. The same crash was already in
+  `work/runs/gsB.log` (headless, no skip, CROSS every 150 vblanks). Headless it reproduces every time at vblank
+  ~5,100, right after a CROSS press during the entrance (s31a–d, `work/snap31a/pad.txt` = the `to5700` pad script).
+- **The jump [F].** 0x1606D0 is a CRI server routine (run from the vblank callback list, record 0x50D448 →
+  0x155D00). At 0x1607C0 it calls an optional user callback stored at 0x37BA50. Nothing in the resident ELF or in
+  game/enter.ovl ever writes that word (it is 0 in the ELF's BSS), so the value was a stray write.
+- **The stray write [F]** (`PES6_RANGE_TRACE=100000-d40000 PES6_WATCH_MEM=37ba50`, RAM dump at the stop).
+  - It happened inside 0x1440E0, a helper that appends one 16-byte VIF packet `{a1|0x30000000, a2, a3, t0}`;
+    0x3000FFB1 is one of those packets.
+  - 0x1440E0 was called in the loop at 0x143900 (0x1435B0, packet build for one model part into the scratchpad at
+    0x70000000). Its count `[part+20]` was 0x439F6A6A, a float, so the loop ran ~284,000 times: the pointer left the
+    16 KB scratchpad, the runtime folded 0x70004000+ onto RAM 0x4000, and packets covered 0x4000–0x458C80, the whole
+    resident data/BSS. The CRI callback word was one victim.
+  - The bad part: model 0x1B06100, part 43 at 0x1B17F20 had 16 bytes (+0x10..+0x1F) replaced with four floats
+    (220.6, 318.8, 2468.3, 2468.3). Watch on 0x1B17F34: written by 0x103DA8 called from **0x141810**.
+- **Cause [F].** At 0x141788 the game sends VU0 data memory to the scratchpad with **toSPR (channel 9, MADR =
+  0x11004000, SADR 0x2000)**. Then 0x1417E4 reads each copied record's index (`[+12]`) and stores a vector to
+  `0x70000000 + i*16` (i < 512) or to `s2 + i*16` in main RAM. `PS2Memory::tryProcessScratchpadDma` only accepted a
+  main-RAM MADR; for 0x11004000 it returned false and the copy never happened. The indices were stale scratchpad
+  bytes, so the stores went to random RAM (here into a loaded player model), and drawing that model overran the
+  scratchpad. With `PES6_SKIP_ENTRANCE=1` this code path (a VU0 effect during the shot that CROSS skips) was not
+  reached, which is why the headless runs passed.
+- **Fix (patch, `ps2_memory.cpp`) [F].** SPR DMA (both directions) now also accepts a MADR in VU memory
+  (`mapVuMemory`: VU0/VU1 code and data); writes to VU code memory bump the code generation as `write128` does.
+- **Verified [F].**
+  - s31e (same pad timing as the crash, plus `mc_cross_all.txt`, 3 GS bands, no skip): no stray write at the
+    watched part, no missing target. Frames in `work/snap31e/`: tunnel (`snap_04001`), walk-out and line-up on the
+    pitch (`snap_04501`), team sheet (`snap_05281`), **kick-off and play in the match camera, 1st 00:44, 0-0**
+    (`snap_06001`), then a goal and the scorer close-up (`snap_06601`, `snap_07101`).
+  - s31f (final build, no tracing, `mc_cross_all.txt`, 3 bands, 450 s): no missing target up to vblank 22,358;
+    the match is running in the match camera (`work/snap31f/snap_05801` 1st 00:11, `snap_06081` 1st 01:01, 0-0).
+  - The known face/arm spikes are still there.
+- **Diagnostics added:** `PS2X_WATCH_DMA=lo-hi` (patch): logs VIF1 read-back and SPR-from DMA writes overlapping a
+  RAM range. `PES6_CHECK_PART=1` (`pes6_overrides.cpp`): reports 0x1435B0 calls whose part has an implausible record
+  count, with the part and model headers.
+
+### Session 32: the GS on the GPU (Metal), `PS2X_GS_BACKEND=metal`
+
+Design: `docs/GS_METAL.md`. Software stays the default; the switch falls back to it if Metal cannot start.
+
+- **Architecture [F].** GS local memory (the runtime's 4 MiB array, now 64 KiB aligned) is wrapped as a Metal buffer
+  without a copy (unified memory). A fragment shader runs the GS pixel pipeline directly on it, in the real swizzled
+  layout: no texture cache, no render-target cache, no format conversion, read-back for free. Same-pixel order comes
+  from raster order groups; operations that alias memory in another layout (render-to-texture, uploads, CLUT sources)
+  are separated by page hazard tracking. Split into an API-independent core (`gs_hw_renderer.cpp`,
+  `gs_hw_pages.h`, `gs_hw_shader_common.h`, the latter in the common subset of MSL and GLSL) and a ~280-line Metal
+  device (`gs_metal_device.mm`); `docs/GS_METAL.md` lists what a GL 4.6/Vulkan device needs.
+- **Exactness [F].** Coverage and attributes are evaluated per pixel with the CPU backend's own arithmetic (same
+  barycentric formula and epsilon, Z interpolated in double precision emulated with float pairs, sprite stepping,
+  swizzle tables probed from the CPU read functions). A synthetic test (`work/gsmetal/test/gstest`: uploads, CT32/T8/T4
+  textures, CLUT32/16, bilinear, blending into CT16S, 300 random triangles with Z/alpha test, CLUT kept after its source
+  is overwritten, render-to-texture) matches the CPU backend byte for byte in all of local memory, except one
+  feedback case inside a single sprite (see the design doc).
+- **In the game, same command stream [F]** (`PS2X_GS_VERIFY=1`: the CPU backend runs on a shadow copy with the same
+  commands, and every snapshot compares the two):
+  - Run `work/gsmetal/runs/ver2` (deterministic, every 10th frame): **all 2D screens are bit-identical, frame and the
+    whole 4 MiB of local memory**: 370 snapshots from boot through the PAL/memory-card dialogs, logos, title, menus,
+    team select, strip/formation screens and the loading screen.
+  - In 3D (entrance, `ver2` from snapshot 3711; match, `work/gsmetal/runs/ver3`, real-time with entrance skip, 713
+    snapshots of which 366 identical) the frames differ by **1–3 levels per channel on most pixels and by more than 8
+    on at most a few pixels per frame** (max one pixel at 122). That is floating-point rounding: the CPU compiler and
+    the Metal compiler fuse multiply-adds in different places (bilinear weights, S/Q, barycentrics), which moves a
+    texel or a rounding step now and then. A test with fused multiply-add disabled in Metal made things worse (the
+    CPU side uses them too). No structural difference: geometry, textures, CLUTs, blending, Z, fog, HUD, render-to-
+    texture and the VIF1 read-back freeze frame all match.
+  - Side by side (CPU | Metal | difference ×8): `work/gsmetal/compare/ver_*.png` (menus `ver_00901`…`ver_03401`,
+    entrance `ver_03711`, `ver_03801`, `ver_04191`, match `ver_match_03436`).
+- **Bugs found on the way (mine):** state words of uploads overlapped the scissor words; a CLUT bake submitted the
+  staging bytes of a pending upload; in-pass memory barriers do not order fragment work on Apple GPUs (pass split
+  instead); CLUT hazards had to go down to 256-byte blocks (CLUTs are packed several per page: page granularity
+  made 2,600 GPU waits per 200k primitives, blocks ~0).
+- **Speed [F]** (realtime pacing as `play.sh`, headless, `mc_cross_all.txt`, one run at a time, 600 s each,
+  `PS2X_GS_OPSTATS=fps` counts game frames = display copies):
+
+  | Phase | Software, 3 bands | Metal | Gain |
+  |---|---|---|---|
+  | **Real-time pacing** (as `play.sh`; game frames per second = display copies, `PS2X_GS_OPSTATS=fps`) | | | |
+  | menus (title → team select) | 47.0 | 49.2 | +5% (both near the 50 cap) |
+  | entrance (enter.ovl → match camera) | 10.5 | 12.4 | +18% |
+  | match | 7.5 | 11.0 | +47% (the two runs did not show the same scenes: 9,900 vs 8,000 primitives per frame) |
+  | **Deterministic** (`PS2X_REALTIME=`: the same guest work in both; guest vblanks per host second) | | | |
+  | menus, vblanks 1,000–3,400 | 49.1 | 50.2 | +2% |
+  | entrance, vblanks 4,008–5,408 | 18.6 | 21.2 | +14% |
+  | match, vblanks 6,408–10,808 | 12.1 | 12.8 | +6% |
+  | vblanks reached in 600 s | 10,808 | 11,558 | +7% |
+
+  Runs: `work/gsmetal/runs/spdSW`, `spdHW` (real-time) and `detSW`, `detHW` (deterministic); same binary
+  (`work/gsmetal/bin/pes6_v6`/`_v5`), `mc_cross_all.txt`, no entrance skip, one run at a time.
+  **The gain is small because the GS was no longer the critical path with 3 bands: the game thread is.** With Metal the
+  three raster threads disappear (the GPU is busy ~10-30% of the time, `PS2X_GS_HWSTATS`), so the cores are free, but each frame still
+  waits for the game thread, which is now dominated by the VU1 interpreter (below).
+
+- **New profile (Metal, in the match, `sample` 6-8 s) [F]:** the GS is gone from the game thread (renderer core
+  <1%); the game thread is now the VU1 interpreter (~65-70%: `commitReadyPipelines` alone ~30%, then
+  `calculatePairReadyCycle`, `run`, `execUpper`, `markPairWrites`, FMAC exactness), then IOP and EE. ~7% was `getenv`
+  called per VU1 instruction, VIF command, vertex kick and transfer by debug hooks: those lookups are now cached
+  (runtime-wide; the software renderer gets it too). An early-out in `commitReadyPipelines` (skip until the earliest
+  pending entry is due) did not help, because some entry becomes due almost every cycle; reverted.
+  **Next for speed: the VU1 interpreter's per-cycle pipeline bookkeeping** (`advanceOneCycle` scans ~50 pipeline
+  slots every cycle, including stall cycles).
+
+### Session 33: deinterlacing
+
+- PES6 PAL sets `SMODE2 = 0x1` (interlaced, FFMD=0: field mode), both read circuits on the same buffer (FBP 0x80,
+  CT16S) with DISPLAY DY 73/72 and PMODE ALP 0x7f (the console's 50% two-line flicker filter). The game draws whole
+  frames into a 512×448 buffer, so the buffer has no combing.
+- The presentation used to show only the current field's lines, doubled, alternating every vblank: the "even/odd
+  lines" the user saw in the window.
+- `PS2X_DEINTERLACE` (CPU presentation, so both renderers): `bob` (default: current field's lines, the others
+  interpolated, 50 images/s with the half-line offset), `adaptive` (other field's line where the picture did not move,
+  interpolation where it did), `blend` (pairs of lines averaged), `off`/`weave` (the whole buffer: sharpest for PES6),
+  `double` (old behaviour).
+
+### Session 35: the VU1 interpreter, made fast (bit-identical)
+
+Code: `ext/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_fast.{h,cpp}` (new), small hooks in `ps2_vu1_core.cpp` and
+`include/runtime/ps2_vu1.h` (two friend declarations and one member declaration: no layout change), one line in
+`ps2xRuntime/CMakeLists.txt`; all in `recomp/patches/ps2recomp-local.patch`. Script `recomp/vu1_aot.sh`. Work files:
+`work/vu/` (private copy of PS2Recomp, builds `work/ps2runtime-build-vu`, binaries `work/vu/bin/`, runs `work/vu/runs/`).
+
+- **What PES6 runs on VU1 [F]** (`PS2X_VU1_FASTSTATS`): one microcode image, uploaded at the start of the entrance
+  and never changed, with 5-8 entry points (0x140, 0x10, 0xe0, 0xd0, 0x90; 0x140 alone is ~40% of the work);
+  ~1,100 distinct instruction pairs are executed. In the match VU1 executes **~1 million pairs per guest frame**
+  (~14-26 M pairs per host second) at 1.01-1.03 cycles per pair, i.e. almost no stalls. No VU0 microprograms.
+- **Where the old interpreter spent its time [F]** (Metal, match, `sample`): VU1 was **85%** of the game thread;
+  `commitReadyPipelines` alone 35% (it scans the 51 delayed-write slots every cycle, and with one VF write per pair
+  of latency 4 something is due on almost every cycle), `calculatePairReadyCycle` 13%, the run loop 8%, `execUpper`
+  + the long-double flag recomputation ~13%, `markPairWrites` 4%, and a 64 KiB `memset` per XGKICK (`m_xgkick = {}`).
+- **The fast executor** (default; `PS2X_VU1_FAST=0` = the old interpreter, unchanged):
+  1. *Pre-decoded pairs*: one record per pc (handlers for the upper and lower op, operand fields, the flat list of
+     register lanes whose readiness gates issue, the readiness marks the pair leaves, pipeline waits), validated
+     against the two instruction words on every fetch, so uploads need no invalidation.
+  2. *Results at issue*: VF/VI/ACC results and LSU stores are written when the pair executes instead of going through
+     the delayed-write queues. Exact because the stall model is untouched: every instruction that reads a lane waits
+     until the lane's last write is due, so it reads the same value either way; memory is only read later (LQ/ILW)
+     or by PATH1 after the cycle's commit. The one exception in the instruction set (OPMULA/OPMSUB reading crossed
+     lanes outside DEST) is detected per code upload: such an image runs on the old interpreter (PES6 has none).
+     MAC/status/clip (FIFO, 4 cycles), Q and P keep their delayed timing (they are read without stalls). The
+     end-of-program drain still lasts until the last delayed write would have landed (cycle counts identical).
+  3. *Event-driven cycles*: cycles on which nothing is due and no PATH1 transfer is running are skipped.
+  4. *Specialised FMAC ops*: per opcode and operand source, DEST lanes only; flags straight from the float result
+     when it is a normal number below FLT_MAX (then the exact result has the same sign and no Z/U/O), else the old
+     exact computation. XGKICK no longer clears the 64 KiB packet buffer.
+- **Ahead-of-time compiled microprograms (evaluated, kept as an option)**: `PS2X_VU1_AOT_EMIT=<file.cpp>` makes the
+  runtime write C++ for every pair it executed (same handlers, constant operands, static fall-through, branch
+  targets as gotos, each pair checks its instruction words and hands over to the interpreter on any difference);
+  `recomp/vu1_aot.sh emit|build` produces `work/vu1aot/vu1_aot.dylib` (only the game's own microcode is in it: it
+  stays in `work/`), `PS2X_VU1_AOT=<dylib>` loads it (refused if built against other runtime headers:
+  `VU1Fast::abiSignature`). It is exact too, but **not faster** than the pre-decoded interpreter (within ±10%,
+  see the table): ~1 MB of straight-line code for 1,100 pairs against a compact handler loop. Static timing
+  (dropping the readiness checks inside basic blocks) would be the next step for it; not worth it now (below).
+- **Identity [F]** (`PS2X_VU1_VERIFY=1`: every VU program runs on the old interpreter, on a copy of the VU and of its
+  data memory, and on the fast executor; registers, flags, Q/P/I/R, pipelines, cycle count, the whole VU data
+  memory and every GIF packet are compared, then the packets go to the GS): deterministic runs with
+  `mc_cross_all.txt` through entrance and match, **0 mismatches** in each:
+  - pre-decoded + bitmask pipelines (first version): 2,100,000 programs (`work/vu/runs/ver1`);
+  - results at issue (final interpreter): 1,600,000 (`ver3`) and 1,200,000 (`ver2`);
+  - final interpreter + AOT module: 2,400,000 programs, ~3.25 GB of GIF packets (`ver5`).
+  The delayed-write sequence numbers (`m_nextWriteSequence`, `m_*LatestWrite`) are not compared: they are
+  bookkeeping with no effect once a program has drained.
+  Whole-run frame comparisons between executors are not meaningful: whole runs are not reproducible even with
+  `PS2X_REALTIME=` (runs whose VU executors were proven identical program by program still diverge early: the
+  first 1,024 VU1 programs produced 1,665,064 GIF bytes in `ver3` and 1,667,664 in `ver5`), so identity is checked
+  per program, in-process, which covers VU memory, VU state and every GIF packet, i.e. everything VU1 contributes
+  to a frame.
+- **Speed [F]**: deterministic runs (`PS2X_REALTIME=`, same guest work), `mc_cross_all.txt`, one run at a time, 600 s,
+  same binary `work/vu/bin/pes6_final` (`work/vu/speed.sh`, runs `work/vu/runs/d{HW,SW}_{old,fast,aot}`,
+  `work/vu/phasefps.py`); guest vblanks per host second / game frames per second (`PS2X_GS_OPSTATS=fps`):
+
+  | Phase | Metal: old | Metal: fast | Metal: fast + AOT | Software 3 bands: old | SW: fast | SW: fast + AOT |
+  |---|---|---|---|---|---|---|
+  | menus (vblank 1000-3400) | 50.2 / 49.3 | 50.2 / 49.4 | 50.2 / 49.3 | 49.1 / 48.6 | 49.1 / 48.4 | 48.1 / 47.8 |
+  | entrance (4008-5408) | 20.6 / 11.0 | **34.0 / 18.0** (+65%) | 34.0 / 18.1 | 17.2 / 9.6 | **35.7 / 18.0** (+108%) | 39.9 / 21.7 |
+  | match (6408-11108 Metal, 6408-10508 SW) | 12.4 / 10.0 | **35.0 / 28.6** (×2.8) | **38.2 / 31.1** (×3.1) | 11.5 / 9.0 | **28.2 / 22.1** (×2.5) | **33.5 / 26.2** (×2.9) |
+  | vblanks reached in 600 s | 11,108 | 24,008 | 24,008 | 10,508 | 17,858 | 21,158 |
+
+  Menus were already at the 50 Hz cap. In the match the game draws one frame every ~1.2 vblanks; at 38 vblanks/s
+  the deterministic guest runs at ~76% of real time with Metal (it was 25%). Real-time pacing (as `play.sh`,
+  Metal, 420 s, `work/vu/runs/rHW_*`): match 10.8 frames/s (old) → 38.4 (fast) / 31.4 (fast +
+  AOT), entrance 13.6 → 22.6 / 19.5; these runs do not show the same scenes (8,500 / 4,200 / 6,700 primitives per
+  frame in the match), so only the deterministic table compares like with like.
+- **New profile (Metal, match, fast executor) [F]**: `sample`, 10 s in the deterministic match (`work/vu/selfprof.py`, self time
+  per area of the game thread). Old interpreter: VU1 85%. Fast executor: **VU1 47%** (the run loop itself 23%:
+  issue checks, readiness marks, pc/branch/E-bit handling and the cycle step; FMAC handlers ~10%; flag FIFO commit
+  3%; PATH1 copy 1%), **waiting for the GPU 25%** (`MetalDevice::Submit` blocks in `dispatch_semaphore_wait`: three
+  command buffers are already in flight, called from `GSHwRenderer::Flush` on register writes), EE runtime 9%
+  (`advanceEeTimers` 3%, VIF1, scheduler, dispatch), GS front end 5%, translated EE code 5%, IOP 5%. With the
+  software renderer: VU1 45%, waiting for / pushing to the raster threads 26% (`GSThreadedBackend::push` 8.5%,
+  mutex/condvar waits 17%), EE runtime 11%.
+  **New bottlenecks, in order:** (1) still VU1 (~1.1 M pairs per game frame at ~16 ns per pair, against ~80 ns before; next: static timing
+  in the AOT code, or fusing issue/retire per basic block); (2) the GPU queue depth / submission granularity with
+  Metal (the game thread stalls on the 3-buffer limit: more in-flight buffers or fewer, larger submits); (3) the
+  EE-side runtime (timers, VIF1 unpack, scheduler checkpoints) and the IOP, each ~5-10%.
+- **Housekeeping.** `recomp/setup.sh`: re-applying the local patch on a tree where it was applied before failed
+  ("already exists") because the patch's new files are intent-to-add in the index and `checkout -- .` keeps them;
+  it now resets the index, restores tracked files, deletes the files the patch creates and applies with
+  `--intent-to-add` (checked on a clean clone: the regenerated diff is identical to the patch, and the audio patch
+  applies on top). `recomp/patches/ps2recomp-local.patch` was regenerated from ext's full diff and excludes the audio
+  files (`ps2recomp-audio.patch` is separate). `ps2_vu1.h` only gained friend declarations, so its mtime was set back
+  to keep `play.sh` from recompiling the 660 generated-code objects (the object layout is unchanged).
+
+### Session 36: full speed in the match (GPU raster order, VU1 thread)
+
+Code: in `recomp/patches/ps2recomp-local.patch` — `ps2xRuntime/src/lib/gs/hw/` (`gs_hw_shader_common.h`,
+`gs_metal_device.mm`, `gs_hw_renderer.cpp`, `gs_hw_device.h`, `gs_hw_nodevice.cpp`, new `gs_hw_shader_ref.h`),
+`include/runtime/gs/gs_hw_renderer.h`, new `src/lib/ps2_vif1_async.{h,cpp}`, hooks in `ps2_memory.cpp`,
+`ps2_runtime.cpp`, `gs/gs_frontend.cpp`, `gs/ps2_gif_arbiter.cpp`, `Kernel/Stubs/Helpers/Support.h`,
+`Kernel/EeScheduler.cpp`, `CMakeLists.txt`. No header that the generated code includes changed (no relink of the
+660 objects beyond the usual). Work files: `work/perf/` (private PS2Recomp copy, runtime build
+`work/ps2runtime-build-perf`, binaries `work/perf/bin/`, runs `work/perf/runs/`, `phases.py`, `gpuexp.sh`,
+`merge.sh`, synthetic test `work/perf/gstest/`).
+
+- **Where the time went [F].** `PS2X_GS_METAL_TIMING=1` (new): per command buffer queue/GPU/completion time from
+  `GPUStartTime/GPUEndTime`, vertices, passes, time blocked on the in-flight semaphore. Entrance: ~8 buffers/s,
+  140k raster vertices and ~130 passes each, **140 ms of GPU each, GPU busy 110-130% (buffers overlap), game thread
+  blocked 55-60%**. The session-35 profile had read this wait as "GPU 10-30% busy"; that number came from lighter
+  scenes. `PS2X_GS_HWSTATS` now also counts pixel areas: ~8 Mpx of fragments per frame in the entrance, ~90%
+  bilinear T8 with a 32-bit CLUT, 80% of the raster quads covered.
+- **Measurement variants** (`PS2X_GS_METAL_EXP`, wrong output, `work/perf/runs/x_*`), ms of GPU per entrance frame:
+  empty fragment shader 6, coverage only 7.5, no texture sampling 41, no frame/Z access 120, no raster order group
+  40, all 140. Pass count and quad waste were cheap; texture sampling was expensive only together with the raster
+  order group: Metal makes a fragment wait for the earlier fragments of its pixel at a point before the sampling, so
+  with ~28 layers of overdraw the dependent texture/CLUT load chains ran one after the other.
+- **Fix: the fragment shader in two halves.** `gs_shade` (scissor, coverage, Z/colour/fog/UV, texture,
+  fog blend, alpha test, frame/Z bit addresses) runs on a resource set whose frame/Z pointers are null; then
+  `gs_commit`/`gs_pixel_commit` does the frame and Z loads (independent of each other), DATE/Z tests, blend and
+  stores. 140 → 42 ms per frame. The arithmetic is unchanged; the only reordering is that reads with no effect
+  (frame read before a Z-test-never return, Z read before the DATE test) happen earlier or not at all.
+  Smaller exact changes: page sizes as shifts; the in-page swizzle offset per PSM as generated code (`GS_SWZ_OFF`);
+  texture state loaded once per fragment; one load for both halves of a 32-bit CLUT entry when they come from the
+  same word; passes sized to their quads (+11% in the entrance on its own, before the split). Tried and dropped: a
+  second `MTLBuffer` over local memory for texture reads (Apple GPU caches are not coherent between two mappings
+  of the same pages: textures read stale data even with fences); moving address computation out of the ordered
+  part alone (no gain while the wait was early).
+- **Identity [F].** Synthetic test (`work/perf/gstest`) byte-identical in all of local memory, including the
+  feedback case. `PS2X_GS_VERIFY=gpu` (new): the session-35 shader (`gs_hw_shader_ref.h`) runs as a shadow Metal
+  renderer on its own copy of local memory with the same commands; run `work/perf/runs/v_gpu` (deterministic,
+  every 10th frame, 330 s through menus, entrance, match and training): **902 snapshots, 0 frame pixels and 0 bytes
+  of the 4 MiB different**. CPU shadow (`PS2X_GS_VERIFY=1`) with the VU1 thread on (`v_cpu_async`): 471 snapshots,
+  2D identical, 7 3D snapshots with 1 differing pixel (the known float rounding of session 32).
+- **VU1 on a worker thread (`PS2X_VU1_THREAD=1`, opt-in; `ps2_vif1_async.{h,cpp}`).** In this runtime a VIF1 or
+  GIF DMA completes in zero guest time: the kick walks the chain, copies the payload, marks the channel done and
+  queues its interrupt, then runs VIFcodes, VU1 microprograms and GIF packets before the store returns. With the
+  switch, the EE side of the kick is unchanged and the payload processing (PATH3 packets, VIF1 data, arbiter drain,
+  same chunking and order) goes to a worker. The EE waits for the worker ("sync") before anything that could
+  observe its work: VU1 micro/data memory (also toSPR/fromSPR there), writes to VIF1/GIF registers, VIF1/GIF
+  FIFOs, GS privileged registers, VIF1 read-back DMA, the GIF fast paths, `applyGsDispEnv`; `GIF_STAT` only while
+  a queued job may contain MSKPATH3 (any word with that opcode byte); VIF1 register reads return the EE-written
+  register map, so they need none. Kicks while VU1's D/T bits are enabled run synchronously (MSCAL writes
+  VPU-STAT into the EE context). Safety nets: every public GS front-end and GIF-arbiter entry called from another
+  thread syncs too, and counts it (`PS2X_VU1_THREAD_STATS=1`: jobs, worker busy %, waits per reason): **0 net
+  syncs** in all runs, i.e. no path was missed. `PS2X_VU1_VERIFY=1` with the thread on: 800,000 programs, 0
+  mismatches. Gain: modest (match proper: paced sleep 29% vs 18%); the main wait left is `GIF_STAT` polling,
+  because the game's packets often contain an MSKPATH3-looking word. Off by default.
+- **Small:** `advanceEeTimers` (every scheduler checkpoint, 7% of the game thread) caches GIF_STAT's slot in the
+  register map instead of a hash lookup per call. `PS2X_PACING_STATS=1`: share of host time the scheduler sleeps
+  because guest time is ahead of the clock (the headroom at 50 vblanks/s).
+- **Speed [F]** (deterministic, `PS2X_REALTIME=`, `mc_cross_all.txt`, Metal, VU1 fast + AOT, 600 s, one run at a
+  time; `work/perf/phases.py`; windows as session 35; "match proper" = until training starts at vblank ~8108;
+  vblanks/s, game frames/s, paced sleep):
+
+  | Phase | session 35 (`b_aot`) | session 36 (`f_sync`) | session 36 + VU1 thread (`f_async`) |
+  |---|---|---|---|
+  | menus | 49.1 / 49.1 | 50.2 / 49.3 (65%) | 50.2 / 49.3 (65%) |
+  | entrance (4008-5408) | 34.0 / 18.0 | **50.3 / 25.9** (35%) | 50.3 / 26.8 (41%) |
+  | match (6408-11108) | 37.9 / 30.8 | **50.1 / 40.5** (29%) | 50.1 / 40.6 (25%) |
+  | match proper (6408-8108) | 43.4 / 22.5 | **50.0 / 25.3** (18%) | 50.0 / 25.3 (29%) |
+  | training (11108-24008) | 60.0 / 60.3 (catching up) | 50.0 / 50.2 (28%) | 50.0 / 50.3 (35%) |
+
+  Runs are paced to the host clock: 50 vblanks/s is the ceiling (session 35's 60/s in training was catch-up after
+  falling behind). In a match the game draws one frame per two vblanks, so 25 frames/s is full speed.
+- **New profile** (match, sync mode, `sample` 10 s, `work/perf/runs/prof_sync`): game thread VU1 34% (AOT code
+  25%, flag/commit 6%), idle (pacing) 19%, EE runtime 17% (`advanceEeTimers` 7% before the fix, checkpoint,
+  dispatch), IOP 11%, translated EE 7%, GS front end 5%. The GPU is no longer waited on in the match; in the
+  entrance it still is the largest single cost (42 ms per frame).
+- **Next:** VU1 static timing in the AOT code; making `GIF_STAT` waits rarer with the VU1 thread (parse VIFcodes
+  instead of scanning words); the entrance's GPU load (triangle-shaped raster instead of bounding quads, ~20%
+  fewer fragments).
+
+### Session 37: speed in the window, the pad
+
+Code: in `recomp/patches/ps2recomp-local.patch` — `ps2xRuntime/src/lib/ps2_runtime.cpp` (window loop, headless
+presentation emulation, presentation statistics, analog values in pad scripts), new `gs/hw/gs_hw_present.h`,
+`gs/hw/gs_hw_renderer.cpp`, `gs/hw/gs_hw_device.h`, `gs/hw/gs_metal_device.mm`, `ps2_pad.cpp`, new `ps2_pad_host.h`,
+new `ps2_pad_gc.mm`, `Kernel/Stubs/Pad.cpp`, `ps2xRuntime/CMakeLists.txt`. No header the generated code includes
+changed (relink only). Also `recomp/play.sh`, `recomp/CMakeLists.txt` (GameController framework), new
+`recomp/pad_calibrate.sh` + `recomp/tools/pad_calibrate.c`, new pad script `recomp/harness/pad/mc_stick_match.txt`.
+Work files: `work/win/` (private PS2Recomp copy, runtime build `work/ps2runtime-build-win`, `link.sh`, `run.sh`,
+`ab.sh`, `winrun.sh`, binaries `pes6_m*`, runs in `work/win/runs/`).
+
+- **Reproducing the window without a window.** `PS2X_HEADLESS_PRESENT=1` (new) makes the headless loop do what the
+  window loop does for the picture: at most 60 times a second, when the vblank changed, `latchHostPresentationFrame`
+  + copy. `PS2X_PRESENT_STATS=1` (new) reports loops/s, latches/s and the time in latch/copy/upload/draw/swap, in the
+  window and headless. Runs: `work/win/run.sh` = play.sh's conditions (real time, PAL, Metal, `PS2X_GS_THREAD=1`,
+  3 bands, PES keymap) with `mc_cross_all.txt`, 300 s, one at a time.
+- **Cause [F].** Window presentation on the Metal renderer = `Flush()` + `Sync(Presentation)` (= `WaitIdle` on the
+  GPU queue) + 4 MiB copy, under the renderer's mutex, ~40 times a second. Measured (`ab_sync`):
+  latch 9.5-12 ms each, 42-46% of the window thread; `waitIdle` 31-47% of wall time; 57 command buffers/s of ~5k
+  vertices (the presentation flushed the game's half-built batch) instead of 25/s of ~50k; game thread
+  (`sample`, match): **37.5% `__psynch_mutexwait`**, VU1 36%, i.e. it waited for the presenter, which waited for
+  the GPU. Headless runs never latch (only for frame captures), hence 50 vblanks/s there. Not the cause: raylib's
+  60 fps limiter and GL draw (window thread only), deinterlacing (CPU, window thread, ~2 ms), SPU2 (100% real time
+  in both), `PS2X_GS_THREAD`/bands (unused with Metal), build type (both Release runtime, -O1 generated code).
+  Secondary: play.sh did not load the VU1 AOT module (the session-36 numbers had it); the module in
+  `work/vu1aot/` is valid for the current headers ("loaded, 1096 compiled pair addresses").
+- **Fix: asynchronous presentation** (window thread only; on by default, `PS2X_PRESENT_SYNC=1` = old way).
+  `gsHwSetAsyncPresentation()` marks the presenting thread; on it the hardware renderer's `Flush` and
+  `Sync(Presentation)` do nothing, and `Present` (a) if the renderer mutex is free (`try_lock`: the game thread may
+  hold it while blocked on the GPU queue) queues a GPU blit of all local memory into one of 3 shared snapshot
+  buffers (`Device::QueueSnapshot`), ordered after everything submitted; (b) presents the newest *completed*
+  snapshot (`LatestSnapshot`) with the display registers recorded when it was queued, through the CPU presenter
+  (deinterlacing unchanged), reading the buffer in place. The picture is at most one presentation (~20 ms) late;
+  the first frame falls back to the synchronous path. Frame captures to files (`PS2X_HEADLESS_FRAME_DIR`,
+  `PS2X_GS_SNAP`) stay synchronous. Present cost now ~2 ms per vblank on the window thread, 0 on the game thread.
+- **Speed [F]** (real time, play.sh conditions, same binary `work/win/pes6_m2`, `PS2X_HEADLESS_PRESENT=1`,
+  `work/perf/phases.py`; vblanks/s are always 50 in real time, so game frames/s and paced sleep are what move;
+  a match draws one frame per 2 vblanks, 25 frames/s = full speed):
+
+  | Phase | sync present (= old window) | async present | async + AOT VU1 (= new play.sh) | no present + AOT |
+  |---|---|---|---|---|
+  | menus | 48.8 (57%) | 49.1 (61%) | 49.2 (68%) | 49.2 (57%) |
+  | entrance | 22.6 (33%) | 24.8 (33%) | 25.5 (36%) | 26.5 (41%) |
+  | match proper | **18.8 (2%)** | 24.6 (27%) | **25.0 (26%)** | 25.1 (26%) |
+  | match + training (6450-11108) | 26.4 (2%) | 35.4 (12%) | 39.7 (22%) | 40.2 (23%) |
+  | training after it (11108-15000) | 36.9 (3%) | 40.4 (9%) | **49.9 (19%)** | 49.6 (20%) |
+
+  Runs `work/win/runs/ab_*` (`ab.sh`; `sample` profiles in `ab_sync/`, `ab_async/`). Game thread with async
+  presentation: waiting 1.6% (was 38%), VU1 60%, IOP 10%, EE 10%.
+- **Real window [F]** (`work/win/winrun.sh` = play.sh's environment, the rebuilt `work/harness-build` binary, 75 s
+  each in the menus, `PS2X_PRESENT_STATS=1`; runs `work/win/runs/win_async`, `win_sync`): latch **8.6 ms per vblank
+  synchronous (43-45% of the window thread) vs 2.4 ms asynchronous (12%)**, the rest is raylib's 60 fps wait;
+  50 presentations/s, 50 game frames/s in the menus either way (menus are light). The match itself was measured
+  with the headless emulation above, which reproduces the same latch cost (9.5-12 ms sync, 1.9-2.0 ms async).
+- **Pad, what was wrong [F]:**
+  1. *Digital mode.* PES6's pad task (0x155680, the libpad sample state machine) reads `scePadInfoMode(CURID)`;
+     if it is not 7 it walks the mode table (`PAD_MODETABLE`) looking for 7 and calls `scePadSetMainMode(.., i, 1)`.
+     The stub listed one mode (the current one, digital 4), so the game never asked for analog: ID 0x41, sticks
+     ignored. The table now lists digital (4) and DualShock (7) like a real DualShock 2; the game switches to analog
+     at boot (`[pad] scePadSetMainMode port 0: analog (0x73) (lock 1)`), every read since has ID 0x73.
+  2. *GLFW on macOS, pressure-sensitive buttons.* `cocoa_joystick.m` (GLFW 3.4 inside raylib 5.5) does
+     `const char value = getElementValue(js, button) - button->minimum; state = value > 0`. `char` is signed on
+     arm64 macOS; MFi pads (the Nimbus) report face buttons, D-pad and shoulders as pressure 0-255, so from half
+     pressure up the button reads as released. A firm press = press, release, press, release: **the double input
+     in menus**; a D-pad held firmly = released: **no direction in a match** (together with point 1).
+     `ps2xRuntime/CMakeLists.txt` now edits the fetched source at configure time (`long` instead of `char`,
+     idempotent, `pes6-recomp: patched GLFW cocoa_joystick.m` in the configure log).
+  3. GLFW's built-in mappings for 0x0111/0x1420 (two firmware versions): version 1 has `guide:b12` and no `start`
+     (the Nimbus's only middle button is "menu"), version 0 has `start:b12` and non-inverted Y axes. The pad
+     backend now also maps raylib's MIDDLE (guide) to START. Which version the user's pad reports is logged now:
+     `[pad] using gamepad 0: "Nimbus" guid 0300000011010000201400000X000000, mapped as a gamepad`.
+  4. *Sampling.* The pad was read by the game thread straight from raylib (not thread-safe; raylib's state only
+     changes when the window thread polls events in `EndDrawing`). Now the window thread samples right after the
+     poll (`ps2PadHostSample`), and the game thread reads that snapshot; buttons held at any sample since the last
+     `scePadRead` are reported at least once (a tap between two reads is no longer lost). Stick dead zone
+     `PS2X_PAD_DEADZONE` (default 0.12, radial, rescaled); stick bytes span 0x00-0xFF.
+  5. Byte layout checked: data[4..7] = RX, RY, LX, LY (DualShock 2 order), Y down = 0xFF.
+- **Pad, tools:** `PS2X_PAD_LOG=1` logs every change of what the game reads (ID, pressed mask, sticks) with the
+  read number; headless pad scripts take `LX=`, `LY=`, `RX=`, `RY=` (0-255) next to button names.
+  `recomp/pad_calibrate.sh` (needs the pad connected; opens a small window): guided sequence of 21 controls
+  (Space skips, Backspace redoes), records the raw GLFW element of each (button/hat/axis, inverted axes,
+  half-axis triggers) and anything else that moved at the same time, writes the SDL_GameControllerDB line to
+  `recomp/gamepad_mappings.txt` (old one kept as `.bak`; play.sh loads it) and a report to `work/runs/padcal.txt`,
+  then 20 s of checking with the new mapping (presses counted per PS2 button: a double input shows as 2).
+  `PS2X_PAD_SOURCE=gc`: Apple GameController.framework as the source (`ps2_pad_gc.mm`, extended gamepad profile,
+  Y inverted to PS2 convention) — **untested, the Nimbus was not connected** during the session.
+- **Analog verified headless [F].** `recomp/harness/pad/menu_stick.txt` (to the main menu, then the *left stick only*
+  pushed down 3× and right once): with the new runtime the menu cursor moves (EXHIBITION → LEAGUE → TRAINING →
+  INTERNATIONAL CHALLENGE), with the old one it does not move at all (`work/win/runs/menu_crop.png`, runs
+  `menu_new`/`menu_old`). In a match (`mc_stick_match.txt`, runs `stick5_*`) the game reads ID 0x73 and the stick
+  bytes, but the camera follows the ball, so frame captures alone do not prove the run direction [?]. Scripted
+  8-vblank CROSS taps arrive as exactly one press each (`PS2X_PAD_LOG`). The double input and the GLFW fix could not
+  be tested on the real pad (not connected); the cause is in GLFW's code as quoted.
 
 Earlier analysis, kept for the record: `PS2X_GS_TEXDUMP=<dir>` (new) dumps every indexed
 texture through its CLUT plus prims/transfer logs. The glyph cache (PSMT4 128×128 at TBP 0x2040, re-uploaded whole

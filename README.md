@@ -13,7 +13,7 @@ under ignored folders and is regenerated from your own disc image.
 
 | Path | Committed | Content |
 |---|---|---|
-| `docs/` | yes | `PHASE0_REPORT.md` (feasibility), `DESIGN_OVERLAYS.md`, `PHASE1_REPORT.md`, `PHASE2_STATUS.md` |
+| `docs/` | yes | `PHASE0_REPORT.md` (feasibility), `DESIGN_OVERLAYS.md`, `PHASE1_REPORT.md`, `PHASE2_STATUS.md`, `GS_METAL.md` (GS on the GPU) |
 | `tools/` | yes | analysis scripts: AFS, overlays, code census, function maps |
 | `recomp/tools/` | yes | per-image recompilation and post-processing |
 | `recomp/runtime/` | yes | multi-image dispatch, loader hook, ISO file lookup, game overrides |
