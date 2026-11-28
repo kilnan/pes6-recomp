@@ -5,6 +5,9 @@
 #include "pes6_audio.h"
 #include "pes6_images.h"
 #include "pes6_state.h"
+#ifdef PES6_NATIVE_LAYER
+#include "pes6_native.h"
+#endif
 #include "ps2_runtime.h"
 
 #include <cstdlib>
@@ -128,18 +131,29 @@ int main(int argc, char **argv)
     paths.cdImage = std::filesystem::absolute(argv[2]);
     if (argc > 4)
         paths.cdRoot = std::filesystem::absolute(argv[4]);
+    // PS2X_MC_ROOT=<dir>: memory card 1 folder (card 2 = sibling "mc1"). loadELF() has already set mcRoot to
+    // <ELF dir>/mc0, so the runtime's own PS2X_MC_ROOT fallback in getMcRootPath() never ran: set it here.
+    if (const char *mc = std::getenv("PS2X_MC_ROOT"); mc != nullptr && *mc != '\0')
+        paths.mcRoot = std::filesystem::absolute(mc);
     PS2Runtime::setIoPaths(paths);
+    std::cerr << "[pes6] memory card: " << PS2Runtime::getIoPaths().mcRoot.string() << std::endl;
 
     if (!pes6::install(runtime))
         return 1;
     pes6::installOverrides(runtime);
     pes6::installProbes(runtime);
+#ifdef PES6_NATIVE_LAYER
+    pes6::native::installNative(runtime); // docs/NATIVE_PORT.md: PES6_ATTRIB, PES6_NATIVE
+#endif
     pes6::installAudio(); // SPU2 output: speakers in the window build, PS2X_WAV_OUT=<file>, PS2X_AUDIO=0 = off
     pes6::installState(runtime); // match state reader: PES6_STATE_DUMP=<file>, PES6_STATE_RAMDUMP=... (docs/MEMORY_MAP.md)
 
     runtime.run();
     pes6::shutdownAudio();
     pes6::shutdownState();
+#ifdef PES6_NATIVE_LAYER
+    pes6::native::finishNative();
+#endif
     pes6::dumpState(std::cerr);
     pes6::dumpSdkCalls(std::cerr);
     pes6::dumpProbes(std::cerr);

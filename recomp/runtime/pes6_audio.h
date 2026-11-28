@@ -11,4 +11,6 @@ namespace pes6
     // PS2X_AUDIO=0 turns the SPU2 off entirely (silent, as before). Call after PS2Runtime::initialize().
     void installAudio();
     void shutdownAudio(); // stops the stream and finalises the WAV file
+    // PES6_LOAD_TURBO: while on, the SPU2 output does not reach the speakers (guest time runs fast); the WAV keeps it
+    void setAudioMuted(bool muted);
 }

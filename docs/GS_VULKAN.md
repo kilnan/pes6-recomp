@@ -1,12 +1,18 @@
 # GS on the GPU with Vulkan: feasibility, prototype, plan
 
-Status (24/11/2026, session 39). Companion to `docs/GS_METAL.md` (the design; this file only adds what Vulkan changes).
+Status (24/11/2026, session 43: the device is in the runtime, §7; session 39: prototype, §1–6). Companion to `docs/GS_METAL.md` (the design; this file only adds what Vulkan changes).
 
 **Result in one line:** MoltenVK on the M3 exposes `VK_EXT_fragment_shader_interlock` with
 `fragmentShaderPixelInterlock` (ordered), it really orders same-pixel fragments (tested), and a Vulkan device written
 against the unchanged core (`gs_hw_renderer.cpp`) and unchanged shader (`gs_hw_shader_common.h`) renders PES6 —
 menus and the 3D entrance — **byte-identical to the Metal device** at every one of 1529 sync points of a 120 s run,
 and on a recorded 1.9 GB trace (307 checkpoints) in both memory modes (zero copy and the discrete-GPU "mirror" mode).
+
+**Session 43 in one line:** the device now lives in the runtime (`PS2X_GS_BACKEND=vulkan`, CMake `PS2X_VULKAN`,
+`recomp/patches/ps2recomp-vulkan.patch`), supports `PS2X_GS_SCALE=N`, builds on Linux, and is byte-identical to Metal on
+the Mac at ×1 and ×4 (tee and traces); on an RTX 4090 it is exact in ordering (`coherent` + interlock) but ~3% of the
+bytes differ from Metal by mostly one level (not FMA contraction, §7.4). It generated the first x1/x4 training pairs on
+a Vast instance (§7.5).
 
 Everything lives in `work/vk/` (nothing in `ext/PS2Recomp`, the patch, `recomp/` or `work/harness-build` was changed).
 
@@ -293,3 +299,110 @@ Performance outlook on Windows: on the Mac the same shader through MoltenVK is a
 interlock is cheap on NVIDIA (ordered by the hardware since Maxwell), and the serialisation measured in session 36
 was due to long dependent texture chains inside the ordered part, which the split shader already avoids. The
 mirror-mode download (4 MiB per wait, ~0.3–0.5 ms over PCIe 4) adds a few ms per frame at most.
+
+## 7. In the runtime (session 43)
+
+### 7.1 Where it is
+
+`recomp/patches/ps2recomp-vulkan.patch`, applied on top of `ps2recomp-local.patch` + `ps2recomp-audio.patch`
+(`git -C ext/PS2Recomp apply ../../recomp/patches/ps2recomp-vulkan.patch`; `recomp/setup.sh` does not apply it yet).
+Working copy: `work/vkint/PS2Recomp` (= ext/PS2Recomp of 24/11 17:50 + this patch + the neural agent's lockstep patch
+`work/neural/lockstep.patch`, which is NOT in the Vulkan patch); `work/vkint/mkpatch.sh` regenerates the patch against
+`work/vkint/base`. Files:
+
+| File | Content |
+|---|---|
+| `src/lib/gs/hw/gs_vk_device.cpp` | the device (prototype of §4 + high-resolution planes + optional NoContraction) |
+| `src/lib/gs/hw/gs_vk_util.h` | instance, buffers, shaderc, `spvNoContraction` |
+| `src/lib/gs/hw/gs_hw_vulkan.h` | factories: `CreateVulkanDevice`, `CreateTeeDevice`, `CreateRecordingDevice` |
+| `src/lib/gs/hw/gs_hw_vk_debug.cpp` | tee (compare two devices) and rec (trace) wrappers |
+| `src/lib/gs/hw/gs_hw_trace.h` | trace format v2 (`GSTRACE2`: scale, plane pages, hashes over all planes) |
+| `src/lib/compat/dispatch/dispatch.h` | `dispatch_apply_f` with std::thread for non-Apple builds (the ×N presentation uses libdispatch) |
+| `src/lib/gs/gs_frontend.cpp` | `PS2X_GS_BACKEND=vulkan` (+ test modes), under `#ifdef PS2X_HAVE_VULKAN` |
+| `ps2xRuntime/CMakeLists.txt` | `option(PS2X_VULKAN)`: Vulkan + shaderc, `PS2X_HAVE_VULKAN`; compat include path when not APPLE |
+
+Nothing in `gs_hw_renderer.cpp`, `gs_hw_shader_common.h`, `gs_hw_device.h`, the Metal device or the presentation
+changed: the core and the shader are shared unchanged. Merge points with the graphics work of session 42
+(`work/aa/PS2Recomp`: fill rule, filters, FXAA): (1) `ps2xRuntime/CMakeLists.txt`, the `if(APPLE) … else() … endif()`
+block of the Metal device (this patch adds two lines in `else()` and the `PS2X_VULKAN` block after it);
+(2) `gs_frontend.cpp` `makeDefaultBackend()` (a block before the Metal branch); (3) the fill rule needs nothing here: it
+reaches the shader through the renderer's `defines` string and `gs_hw_shader_common.h`, which the Vulkan device
+compiles as they are (to be re-verified with tee after the merge); (4) `gs_cpu_backend.cpp` in session 42 also calls
+`dispatch_apply_f`: the compat header covers it on Linux; (5) `ps2_runtime.cpp`/`EeScheduler.cpp` are touched only by
+the lockstep patch, not by this one.
+
+Mac game binary without a full harness rebuild: `work/vkint/link.sh` links the `work/harness-build` objects with
+`work/vkint/rt-build` (runtime built with `-DPS2X_VULKAN=ON`) into `work/vkint/bin/pes6_vkint`; `work/vkint/run.sh` runs it
+headless (default `PS2X_GS_BACKEND=vulkan PS2X_GS_VK=tee`).
+
+### 7.2 Switches (in addition to §4)
+
+| Switch | Effect |
+|---|---|
+| `PS2X_GS_BACKEND=vulkan` | the Vulkan device (falls back to software if it cannot start) |
+| `PS2X_GS_VK=tee` | Apple: Metal renders and presents, Vulkan renders the same batches into a private copy; compared byte for byte (local memory and planes) at every renderer wait and every `PS2X_GS_TEE_EVERY` submits (default 8; the renderer itself waits rarely since the asynchronous presentation), `[gs:tee]` every 5 s; `PS2X_GS_TEE_DUMP=<dir>` dumps the first differences |
+| `PS2X_GS_VK=metal` | the Metal device from the same binary (A/B) |
+| `PS2X_GS_VK=rec` (combinable: `metal,rec`) | trace of the chosen device, `PS2X_GS_TRACE=<file>[,<first submit>\|t<seconds>[,<max MB>]]`, own sync point every `PS2X_GS_TRACE_EVERY` submits (16) |
+| `PS2X_GS_SCALE=N` | N^2 planes in one device-local buffer (plane 0 at offset 0), always mirrored (plane 0 into the runtime's array, planes 1.. into `HiResPlanes()`); the high-resolution pipeline (same GLSL prelude, `GS_HIRES`, frame/Z views offset by `g_vb` = plane × words, `TEX_LD32P` = plane × words + i) replaces the native one |
+| `PS2X_GS_VK_PRECISE=1` | every float add/sub/mul of the fragment shader decorated NoContraction (default off, §7.4) |
+
+Replayer: `work/vkint/tools/gs_vkreplay.cpp` (`gs_vkreplay <trace> vk|metal [repeats] [chunk]`, scale from the trace,
+`PS2X_REPLAY_DUMP=<dir>:<wait>,...` writes memory + planes); `work/vkint/tools/cut_trace.py` (v1 and v2).
+
+### 7.3 Verification on the Mac (MoltenVK = Metal)
+
+| Test | Result |
+|---|---|
+| tee ×1, 150 s, `mc_cross_all` (boot → memory card → menus → match load, imported memory) | **578/578 checks identical**, 4 608 submits |
+| tee ×4, 180 s (menus; Vulkan planes mirrored) | **266/266 identical**, planes included |
+| trace ×4 recorded with Metal in the match (lockstep, pad `work/neural/pad/g1.txt`, vblank ~4400–4790, 528 submits, 16.7 M vertices, 1.5 GB) | Vulkan **33/33** identical, Metal 33/33 |
+| trace ×1 in the match (160 submits) | Vulkan imported **10/10**, mirrored **10/10** |
+
+Traces: `work/vkint/traces/match_x1.trace`, `match_x4.trace`, `match_x4_cut.trace` (game data: stay in `work/`).
+Speed of the ×4 replay on the M3: Vulkan 57 s wall / 54 s GPU vs Metal 51 s wall (same order as §3.5).
+
+### 7.4 Linux + NVIDIA (RTX 4090, driver 595.112, Vast)
+
+- Build: `work/vkint/linux/box.sh` (`deps icd runtime tools harness`), clang 18 `-march=native`, Ubuntu's
+  `libshaderc-dev` (library name `shaderc`, not `shaderc_shared`: CMake tries both), the EGL ICD manifest of
+  `LINUX_VULKAN_TRIAL.md`. Runtime 20 s, harness (23 images) ~2 min on a 7950X.
+- `vkorder` on the 4090: interlock + `coherent` exact at 32/16/8 bits; plain buffers with interlock wrong (614k
+  values), as on the 5070.
+- Replay of the Metal traces: **×1 0/10, ×4 4/33 hashes identical.** Memory dumps (`PS2X_REPLAY_DUMP`) against Metal:
+  ~3% of the bytes differ (×1 wait 5: 126 861 of 4 MiB, 99 363 of them by 1; all in the frame/Z pages), ×4 2–3% in
+  every plane alike. Ordering is right (the differences are small values spread over the picture, not torn
+  primitives). **Not FMA contraction:** with every add/sub/mul NoContraction (`PS2X_GS_VK_PRECISE=1`) only 13 bytes
+  change; on the Mac the same decoration makes MoltenVK *differ* from Metal (so Metal's safe mode does contract, and
+  MoltenVK matches it because it is the same compiler). Most likely cause: division and conversions (`a / b` in GLSL is
+  only accurate to 2.5 ULP on NVIDIA; Metal safe mode divides correctly rounded). To do if bit-identity across vendors
+  matters: a correctly rounded division in the shader (the common header writes `/` directly, so it would need a
+  `GS_DIV(a, b)` macro there), then compare with the CPU backend rather than with Metal.
+- Determinism (lockstep, Vulkan, two ×1 runs with the same pad script, 240 s): 258 common frames, 248 identical, 10
+  differ (from vblank 9600, 69 pixels each, 48 dB: a small HUD element); ×1 vs ×4 runs agree (box-filtered ×4 vs ×1
+  30–42 dB) up to ~vblank 7200 and drift apart in the match later (16 dB at 8000: other game state), so the data
+  uses vblanks 2800–7600 only. Cross-platform (Linux Vulkan vs the Mac Metal run `g1_s4` of the neural agent, same pad
+  script): some frames identical, many not (x86 SSE vs NEON game code, VU1 AOT on the Mac): pairs must come from one
+  machine.
+- Speed: 12 game instances at once (lockstep, non-realtime): ×4 ~33 vblanks/s each with the GPU at 100%, ×1 ~43/s
+  each; CPU load ~11 of 30 — at ×4 the GPU is the limit.
+
+### 7.5 Data for the neural upscaler
+
+See `/Volumes/tiny-ssd/Projects/pes6-neural/README.md` for the format. `box.sh gen <P> <secs1> <secs4> seed:ent[:scales]…`
+runs, for every seed, a ×1 and a ×4 lockstep run with `gen_pad.py <seed>` (`EVERY=40`, `PS2X_AUDIO=0`,
+`PS2X_REALTIME=`, private `mc0`, no VU1 AOT: slower on x86), `ent` = 1 with the entrance, 0 `PES6_SKIP_ENTRANCE=1`.
+`work/vkint/linux/select_pairs.py LO HI MIN` (run on the instance) keeps the ticks LO..HI present in both runs whose
+box-filtered ×4 picture matches the ×1 picture by at least MIN dB (the `make_crops.py` guard) and writes the pull list;
+`vast.sh pull` is the simpler variant without the PSNR filter.
+
+Run of 24/11 (Vast offer 61065853, Netherlands: RTX 4090, Ryzen 9 7950X, 30-CPU quota, 31 GB, $0.46/h + $0.03/GB
+traffic; instance 62387727, created 18:48, destroyed 19:54 = 66 min; credit 5.24 → 3.88, **$1.36** with traffic):
+upload 78 MB code + 1.36 GB disc (10 min at ~18 Mbit/s, overlapped with the build) + 0.28 GB traces; seeds 101–136
+(odd = with entrance), ×4 260 s / ×1 200 s per run, 12 runs at a time (~25 min for 72 runs; the ×4 runs reached
+vblank 9500–13000, the ×1 runs 8200–9200). Ticks 2800–7600: 4 356 candidate pairs, **3 359 ≥ 22 dB** (34–121 per seed),
+downloaded (8.4 GB, 15 min) to `/Volumes/tiny-ssd/Projects/pes6-neural/runs_vk/runs/g<seed>_s{1,4}/f/` (`frame_<t>.png`
+512×512 ×1, `hframe_<t>.png` 2048×2048 ×4, same names as the neural agent's runs, so `make_crops.py OUT PER
+runs_vk/runs/g101_s1:runs_vk/runs/g101_s4 …` works directly), with `pairs_psnr.txt` (box-PSNR of every candidate),
+`jobs.txt`, `times.txt` and each run's `env.txt`/`log.txt`. Game data on the instance deleted before
+`vastai destroy`; 0 instances afterwards. Rendered by the Vulkan device on NVIDIA: within this set ×1 and ×4 come from
+the same renderer; against Metal-rendered pairs expect the ~1-level differences of §7.4.

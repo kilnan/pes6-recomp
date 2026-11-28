@@ -1,0 +1,2054 @@
+diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
+index 748775d..024fe42 100644
+--- a/ps2xRuntime/CMakeLists.txt
++++ b/ps2xRuntime/CMakeLists.txt
+@@ -540,6 +540,25 @@ if(APPLE)
+     target_link_libraries(ps2_runtime PUBLIC "-framework GameController")
+ else()
+     target_sources(ps2_runtime PRIVATE src/lib/gs/hw/gs_hw_nodevice.cpp)
++    # pes6-recomp patch (Vulkan/Linux): libdispatch subset (dispatch_apply_f) used by the GS presentation
++    target_include_directories(ps2_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/lib/compat)
++endif()
++# pes6-recomp patch (Vulkan, docs/GS_VULKAN.md): Vulkan device for the hardware GS renderer (PS2X_GS_BACKEND=vulkan).
++# Needs the Vulkan loader + headers and shaderc (GLSL -> SPIR-V at start-up). macOS: Homebrew molten-vk, vulkan-loader,
++# vulkan-headers, shaderc. Linux: libvulkan-dev, libshaderc-dev (or glslc's shaderc), a driver with
++# VK_EXT_fragment_shader_interlock.
++option(PS2X_VULKAN "Build the Vulkan GS device (PS2X_GS_BACKEND=vulkan)" OFF)
++if(PS2X_VULKAN)
++    find_package(Vulkan REQUIRED)
++    find_path(PS2X_SHADERC_INCLUDE shaderc/shaderc.h HINTS ${Vulkan_INCLUDE_DIRS} /opt/homebrew/include /usr/local/include)
++    find_library(PS2X_SHADERC_LIB NAMES shaderc_shared shaderc shaderc_combined HINTS /opt/homebrew/lib /usr/local/lib)
++    if(NOT PS2X_SHADERC_INCLUDE OR NOT PS2X_SHADERC_LIB)
++        message(FATAL_ERROR "PS2X_VULKAN: shaderc not found (Homebrew: shaderc; Ubuntu: libshaderc-dev)")
++    endif()
++    target_sources(ps2_runtime PRIVATE src/lib/gs/hw/gs_vk_device.cpp src/lib/gs/hw/gs_hw_vk_debug.cpp)
++    target_include_directories(ps2_runtime PRIVATE ${PS2X_SHADERC_INCLUDE})
++    target_compile_definitions(ps2_runtime PRIVATE PS2X_HAVE_VULKAN=1)
++    target_link_libraries(ps2_runtime PUBLIC Vulkan::Vulkan ${PS2X_SHADERC_LIB})
+ endif()
+ target_link_libraries(ps2EntryRunner
+     PRIVATE
+diff --git a/ps2xRuntime/src/lib/compat/dispatch/dispatch.h b/ps2xRuntime/src/lib/compat/dispatch/dispatch.h
+new file mode 100644
+index 0000000..6d53d9a
+--- /dev/null
++++ b/ps2xRuntime/src/lib/compat/dispatch/dispatch.h
+@@ -0,0 +1,42 @@
++#pragma once
++// pes6-recomp patch (Vulkan/Linux): the tiny part of libdispatch the GS presentation uses (dispatch_apply_f on a
++// global queue), for platforms without it. Only on the include path when not APPLE (ps2xRuntime/CMakeLists.txt).
++#include <algorithm>
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <thread>
++#include <vector>
++
++typedef void *dispatch_queue_t;
++#ifndef QOS_CLASS_USER_INTERACTIVE
++#define QOS_CLASS_USER_INTERACTIVE 0x21
++#define QOS_CLASS_USER_INITIATED 0x19
++#define QOS_CLASS_DEFAULT 0x15
++#endif
++#define DISPATCH_QUEUE_PRIORITY_DEFAULT 0
++
++inline dispatch_queue_t dispatch_get_global_queue(intptr_t, uintptr_t) { return nullptr; }
++
++// runs work(context, i) for i in [0, iterations) on up to hardware_concurrency threads (the caller included) and
++// returns when all are done, like the libdispatch call
++inline void dispatch_apply_f(size_t iterations, dispatch_queue_t, void *context, void (*work)(void *, size_t))
++{
++    if (iterations == 0)
++        return;
++    const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
++    const size_t threads = std::min<size_t>(iterations, hw);
++    std::atomic<size_t> next{0};
++    auto run = [&]()
++    {
++        for (size_t i; (i = next.fetch_add(1, std::memory_order_relaxed)) < iterations;)
++            work(context, i);
++    };
++    std::vector<std::thread> pool;
++    pool.reserve(threads - 1);
++    for (size_t t = 1; t < threads; ++t)
++        pool.emplace_back(run);
++    run();
++    for (std::thread &t : pool)
++        t.join();
++}
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+index 9fad2af..18ac88e 100644
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -4,6 +4,9 @@
+ #include "runtime/gs/gs_threaded_backend.h"
+ #include "runtime/gs/gs_hw_renderer.h"
+ #include "hw/gs_hw_device.h"
++#ifdef PS2X_HAVE_VULKAN
++#include "hw/gs_hw_vulkan.h" // pes6-recomp patch (Vulkan)
++#endif
+ #include "ps2_log.h"
+ #include "runtime/ps2_memory.h"
+ #include <atomic>
+@@ -14,6 +17,7 @@
+ #include <cstdlib>
+ #include <iostream>
+ #include <sstream>
++#include <string>
+ 
+ namespace
+ {
+@@ -128,6 +132,29 @@ static std::unique_ptr<GSRasterBackend> makeDefaultBackend()
+ {
+     std::unique_ptr<GSRasterBackend> backend;
+     const char *which = std::getenv("PS2X_GS_BACKEND");
++#ifdef PS2X_HAVE_VULKAN
++    // pes6-recomp patch (Vulkan, docs/GS_VULKAN.md): PS2X_GS_BACKEND=vulkan. Test modes, PS2X_GS_VK containing:
++    // "tee" (Metal renders, Vulkan compared byte for byte; Apple only), "metal" (the Metal device alone, same binary),
++    // "rec" (record a device trace of the chosen device, PS2X_GS_TRACE=<file>[,first submit[,max MB]])
++    if (which && std::strcmp(which, "vulkan") == 0)
++    {
++        const char *m = std::getenv("PS2X_GS_VK");
++        const std::string mode = m ? m : "";
++        GSHw::Device *device = nullptr;
++        if (mode.find("tee") != std::string::npos || mode.find("metal") != std::string::npos)
++        {
++            if (GSHw::Device *metal = GSHw::CreateMetalDevice())
++                device = mode.find("tee") != std::string::npos ? GSHw::CreateTeeDevice(metal, GSHw::CreateVulkanDevice()) : metal;
++            else
++                std::fprintf(stderr, "[gs] PS2X_GS_VK=%s needs Metal: Vulkan alone\n", m);
++        }
++        if (!device)
++            device = GSHw::CreateVulkanDevice();
++        if (mode.find("rec") != std::string::npos)
++            device = GSHw::CreateRecordingDevice(device);
++        backend = std::make_unique<GSHwRenderer>(device);
++    }
++#endif
+     if (which && (std::strcmp(which, "metal") == 0 || std::strcmp(which, "hw") == 0))
+     {
+         if (GSHw::Device *device = GSHw::CreateMetalDevice())
+diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_trace.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_trace.h
+new file mode 100644
+index 0000000..504bd3d
+--- /dev/null
++++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_trace.h
+@@ -0,0 +1,191 @@
++#pragma once
++// pes6-recomp patch (Vulkan): a trace of what a GSHw::Device receives (PS2X_GS_VK=rec), so that devices can be
++// compared and timed on identical work without the game (and on another machine: the replayer, work/vkint/tools/
++// gs_vkreplay.cpp, needs no game). docs/GS_VULKAN.md.
++//
++// File: "GSTRACE1" | "GSTRACE2", u32 vramSize, (GSTRACE2 only: u32 scale), u32 swizzleWords, u32 definesBytes,
++// swizzle words, defines text; then events:
++//   EV_PAGES  u32 count, count x (u32 byte offset, 8192 bytes)   local memory written by the CPU (or the start state);
++//             with scale > 1 offsets >= vramSize are in the high-resolution planes (plane k at k * vramSize)
++//   EV_SUBMIT u32 vertexCount, stateWords, recordFloats, clutWords, stagingBytes, segmentCount, then the arrays
++//   EV_WAIT   u64 hash of local memory (and of the planes, scale > 1) after WaitIdle on the recording device
++//   EV_END
++// PAGES only appear where the recording device was idle (start, or after a WAIT), so a replayer applies them
++// directly to its memory.
++#include "gs_hw_device.h"
++
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <vector>
++
++namespace gstrace
++{
++enum : uint32_t
++{
++    EV_PAGES = 1,
++    EV_SUBMIT = 2,
++    EV_WAIT = 3,
++    EV_END = 4,
++    PAGE = 8192,
++};
++
++inline uint64_t hashVram(const uint8_t *p, size_t n, uint64_t h = 1469598103934665603ull)
++{
++    const uint64_t *w = reinterpret_cast<const uint64_t *>(p);
++    for (size_t i = 0; i < n / 8; ++i)
++        h = (h ^ w[i]) * 1099511628211ull;
++    return h;
++}
++
++struct Writer
++{
++    FILE *f = nullptr;
++    uint64_t bytes = 0;
++    void raw(const void *p, size_t n)
++    {
++        if (n)
++            std::fwrite(p, 1, n, f);
++        bytes += n;
++    }
++    void u32(uint32_t v) { raw(&v, 4); }
++    bool open(const char *path, uint32_t vramSize, uint32_t scale, const uint32_t *swz, uint32_t swzWords, const std::string &defines)
++    {
++        f = std::fopen(path, "wb");
++        if (!f)
++            return false;
++        raw("GSTRACE2", 8);
++        u32(vramSize);
++        u32(scale);
++        u32(swzWords);
++        u32(uint32_t(defines.size()));
++        raw(swz, swzWords * 4u);
++        raw(defines.data(), defines.size());
++        return true;
++    }
++    // at(offset) = host address of that byte of local memory / the planes
++    template <class At> void pages(At at, const std::vector<uint32_t> &offsets)
++    {
++        u32(EV_PAGES);
++        u32(uint32_t(offsets.size()));
++        for (uint32_t o : offsets)
++        {
++            u32(o);
++            raw(at(o), PAGE);
++        }
++    }
++    void submit(const GSHw::Batch &b)
++    {
++        u32(EV_SUBMIT);
++        u32(b.vertexCount); u32(b.stateWords); u32(b.recordFloats); u32(b.clutWords); u32(b.stagingBytes); u32(b.segmentCount);
++        raw(b.vertices, b.vertexCount * sizeof(GSHw::Vertex));
++        raw(b.states, b.stateWords * 4u);
++        raw(b.records, b.recordFloats * 4u);
++        raw(b.clut, b.clutWords * 4u);
++        raw(b.staging, b.stagingBytes);
++        raw(b.segmentEnds, b.segmentCount * 4u);
++    }
++    void wait(uint64_t hash)
++    {
++        u32(EV_WAIT);
++        raw(&hash, 8);
++    }
++    void close()
++    {
++        if (!f)
++            return;
++        u32(EV_END);
++        std::fclose(f);
++        f = nullptr;
++    }
++};
++
++struct Event
++{
++    uint32_t type = 0;
++    uint64_t hash = 0;
++    std::vector<uint32_t> pageOffsets;
++    std::vector<uint8_t> pageData;
++    std::vector<GSHw::Vertex> vertices;
++    std::vector<uint32_t> states, clut, segmentEnds;
++    std::vector<float> records;
++    std::vector<uint8_t> staging;
++    GSHw::Batch batch() const
++    {
++        GSHw::Batch b;
++        b.vertices = vertices.data(); b.vertexCount = uint32_t(vertices.size());
++        b.states = states.data(); b.stateWords = uint32_t(states.size());
++        b.records = records.data(); b.recordFloats = uint32_t(records.size());
++        b.clut = clut.data(); b.clutWords = uint32_t(clut.size());
++        b.staging = staging.data(); b.stagingBytes = uint32_t(staging.size());
++        b.segmentEnds = segmentEnds.data(); b.segmentCount = uint32_t(segmentEnds.size());
++        return b;
++    }
++};
++
++struct Trace
++{
++    uint32_t vramSize = 0, scale = 1;
++    std::vector<uint32_t> swizzle;
++    std::string defines;
++    std::vector<Event> events;
++
++    bool load(const char *path)
++    {
++        FILE *f = std::fopen(path, "rb");
++        if (!f)
++            return false;
++        auto rd = [&](void *p, size_t n) { return n == 0 || std::fread(p, 1, n, f) == n; };
++        auto u32 = [&]() { uint32_t v = 0; rd(&v, 4); return v; };
++        char magic[8];
++        if (!rd(magic, 8) || (std::memcmp(magic, "GSTRACE1", 8) != 0 && std::memcmp(magic, "GSTRACE2", 8) != 0))
++        {
++            std::fclose(f);
++            return false;
++        }
++        vramSize = u32();
++        scale = magic[7] == '2' ? u32() : 1u;
++        swizzle.resize(u32());
++        defines.resize(u32());
++        rd(swizzle.data(), swizzle.size() * 4);
++        rd(defines.data(), defines.size());
++        for (;;)
++        {
++            Event e;
++            e.type = u32();
++            if (e.type == EV_END || e.type == 0 || std::feof(f))
++                break;
++            if (e.type == EV_PAGES)
++            {
++                const uint32_t n = u32();
++                e.pageOffsets.resize(n);
++                e.pageData.resize(size_t(n) * PAGE);
++                for (uint32_t i = 0; i < n; ++i)
++                {
++                    e.pageOffsets[i] = u32();
++                    rd(e.pageData.data() + size_t(i) * PAGE, PAGE);
++                }
++            }
++            else if (e.type == EV_SUBMIT)
++            {
++                e.vertices.resize(u32()); e.states.resize(u32()); e.records.resize(u32()); e.clut.resize(u32());
++                e.staging.resize(u32()); e.segmentEnds.resize(u32());
++                rd(e.vertices.data(), e.vertices.size() * sizeof(GSHw::Vertex));
++                rd(e.states.data(), e.states.size() * 4);
++                rd(e.records.data(), e.records.size() * 4);
++                rd(e.clut.data(), e.clut.size() * 4);
++                rd(e.staging.data(), e.staging.size());
++                rd(e.segmentEnds.data(), e.segmentEnds.size() * 4);
++            }
++            else if (e.type == EV_WAIT)
++                rd(&e.hash, 8);
++            else
++                break;
++            events.push_back(std::move(e));
++        }
++        std::fclose(f);
++        return true;
++    }
++};
++} // namespace gstrace
+diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_vk_debug.cpp b/ps2xRuntime/src/lib/gs/hw/gs_hw_vk_debug.cpp
+new file mode 100644
+index 0000000..2981644
+--- /dev/null
++++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_vk_debug.cpp
+@@ -0,0 +1,342 @@
++// pes6-recomp patch (Vulkan): test wrappers around GS devices (docs/GS_VULKAN.md), selected with PS2X_GS_VK:
++//   tee  both devices on the same batches; the reference renders into the runtime's memory (and presents), the test
++//        device into a private copy; at every WaitIdle local memory and the high-resolution planes are compared byte
++//        for byte, then the copy is re-synchronised (CPU-side writes included). [gs:tee] lines every 5 s.
++//   rec  records everything a device receives (gs_hw_trace.h) for the replayer (work/vkint/tools/gs_vkreplay.cpp).
++#include "gs_hw_vulkan.h"
++#include "gs_hw_trace.h"
++
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <memory>
++#include <string>
++#include <vector>
++
++namespace
++{
++class TeeDevice final : public GSHw::Device
++{
++public:
++    TeeDevice(GSHw::Device *ref, GSHw::Device *test) : m_ref(ref), m_test(test) {}
++    ~TeeDevice() override
++    {
++        m_test.reset();
++        std::free(m_copy);
++    }
++    bool Initialize(uint8_t *vram, uint32_t size, const uint32_t *swz, uint32_t swzWords, const std::string &defines) override
++    {
++        m_vram = vram;
++        m_size = size;
++        m_copy = static_cast<uint8_t *>(std::aligned_alloc(65536, size));
++        std::memcpy(m_copy, vram, size);
++        if (!m_ref->Initialize(vram, size, swz, swzWords, defines))
++            return false;
++        if (!m_test || !m_test->Initialize(m_copy, size, swz, swzWords, defines))
++        {
++            std::fprintf(stderr, "[gs:tee] test device failed; reference alone\n");
++            m_test.reset();
++        }
++        updateName();
++        m_every = std::getenv("PS2X_GS_TEE_EVERY") ? std::strtoull(std::getenv("PS2X_GS_TEE_EVERY"), nullptr, 10) : 8u;
++        m_dumpDir = std::getenv("PS2X_GS_TEE_DUMP") ? std::getenv("PS2X_GS_TEE_DUMP") : "";
++        m_last = std::chrono::steady_clock::now();
++        return true;
++    }
++    bool InitializeHiRes(uint32_t scale) override
++    {
++        if (!m_ref->InitializeHiRes(scale))
++            return false;
++        if (m_test && !m_test->InitializeHiRes(scale))
++        {
++            std::fprintf(stderr, "[gs:tee] test device has no %ux planes; reference alone\n", scale);
++            m_test.reset();
++        }
++        m_planesBytes = (size_t(scale) * scale - 1u) * m_size;
++        updateName();
++        return true;
++    }
++    uint8_t *HiResPlanes() override { return m_ref->HiResPlanes(); }
++    void Submit(const GSHw::Batch &b) override
++    {
++        if (m_test && m_dirty)
++        {
++            // both GPUs idle here (dirty is only set by WaitIdle): the copy takes the CPU-side writes too
++            std::memcpy(m_copy, m_vram, m_size);
++            if (m_planesBytes)
++                std::memcpy(m_test->HiResPlanes(), m_ref->HiResPlanes(), m_planesBytes);
++            m_dirty = false;
++        }
++        else if (m_test && m_every && m_submits && m_submits % m_every == 0)
++        {
++            // PS2X_GS_TEE_EVERY=n (default 8): the renderer waits rarely (asynchronous presentation), so the tee also
++            // compares every n submits; no CPU write can be pending here (they only follow a WaitIdle, see above)
++            m_ref->WaitIdle();
++            m_test->WaitIdle();
++            m_dirty = compare(); // re-synchronise after a difference
++            if (m_dirty)
++            {
++                std::memcpy(m_copy, m_vram, m_size);
++                if (m_planesBytes)
++                    std::memcpy(m_test->HiResPlanes(), m_ref->HiResPlanes(), m_planesBytes);
++                m_dirty = false;
++            }
++        }
++        m_ref->Submit(b);
++        if (m_test)
++            m_test->Submit(b);
++        ++m_submits;
++    }
++    void WaitIdle() override
++    {
++        m_ref->WaitIdle();
++        if (!m_test)
++            return;
++        m_test->WaitIdle();
++        compare();
++        m_dirty = true;
++    }
++    const char *Name() const override { return m_name; }
++    uint64_t GpuNanoseconds() const override { return m_ref->GpuNanoseconds(); }
++    int QueueSnapshot(uint32_t lo, uint32_t hi) override { return m_ref->QueueSnapshot(lo, hi); }
++    int LatestSnapshot(const uint8_t **data, const uint8_t **hiData) override { return m_ref->LatestSnapshot(data, hiData); }
++
++private:
++    // both devices idle: local memory and planes of the two byte for byte; true if they differ
++    bool compare()
++    {
++        size_t bytes = 0, first = SIZE_MAX;
++        uint32_t pages = 0;
++        auto cmp = [&](const uint8_t *a, const uint8_t *b, size_t n, size_t base)
++        {
++            for (size_t p = 0; p < n; p += 8192)
++            {
++                if (std::memcmp(a + p, b + p, 8192) == 0)
++                    continue;
++                ++pages;
++                for (size_t i = p; i < p + 8192; ++i)
++                    if (a[i] != b[i])
++                    {
++                        ++bytes;
++                        if (first == SIZE_MAX)
++                            first = base + i;
++                    }
++            }
++        };
++        cmp(m_vram, m_copy, m_size, 0);
++        if (m_planesBytes)
++            cmp(m_ref->HiResPlanes(), m_test->HiResPlanes(), m_planesBytes, m_size);
++        ++m_waits;
++        if (bytes)
++        {
++            ++m_differ;
++            m_bytes += bytes;
++            if (bytes > m_maxBytes)
++                m_maxBytes = bytes;
++            if (m_logged < 20)
++            {
++                ++m_logged;
++                std::fprintf(stderr, "[gs:tee] check %llu (after %llu submits): %zu bytes in %u pages differ, first at 0x%zx (plane %zu)\n",
++                             (unsigned long long)m_waits, (unsigned long long)m_submits, bytes, pages, first, first / m_size);
++                if (!m_dumpDir.empty() && m_dumps < 3)
++                {
++                    dump("ref", m_vram, m_ref->HiResPlanes());
++                    dump("test", m_copy, m_test->HiResPlanes());
++                    ++m_dumps;
++                }
++            }
++        }
++        const auto now = std::chrono::steady_clock::now();
++        if (std::chrono::duration<double>(now - m_last).count() >= 5.0)
++        {
++            m_last = now;
++            summary();
++        }
++        return bytes != 0;
++    }
++    void summary()
++    {
++        std::fprintf(stderr, "[gs:tee] total: %llu submits, %llu checks (waits + every-n), %llu identical, %llu differ (%llu bytes, max %zu)%s\n",
++                     (unsigned long long)m_submits, (unsigned long long)m_waits, (unsigned long long)(m_waits - m_differ),
++                     (unsigned long long)m_differ, (unsigned long long)m_bytes, m_maxBytes, m_planesBytes ? " [planes included]" : "");
++    }
++    void dump(const char *which, const uint8_t *vram, const uint8_t *planes)
++    {
++        char name[700];
++        std::snprintf(name, sizeof(name), "%s/tee_%llu_%s.bin", m_dumpDir.c_str(), (unsigned long long)m_waits, which);
++        if (FILE *f = std::fopen(name, "wb"))
++        {
++            std::fwrite(vram, 1, m_size, f);
++            if (planes && m_planesBytes)
++                std::fwrite(planes, 1, m_planesBytes, f);
++            std::fclose(f);
++        }
++    }
++    void updateName()
++    {
++        std::snprintf(m_name, sizeof(m_name), "tee: %s | %s", m_ref->Name(), m_test ? m_test->Name() : "-");
++    }
++    std::unique_ptr<GSHw::Device> m_ref, m_test;
++    uint8_t *m_vram = nullptr, *m_copy = nullptr;
++    uint32_t m_size = 0;
++    size_t m_planesBytes = 0;
++    bool m_dirty = true;
++    uint64_t m_every = 8, m_submits = 0, m_waits = 0, m_differ = 0, m_bytes = 0;
++    size_t m_maxBytes = 0;
++    int m_logged = 0, m_dumps = 0;
++    std::string m_dumpDir;
++    std::chrono::steady_clock::time_point m_last;
++    char m_name[600] = "tee";
++};
++
++// PS2X_GS_VK=rec: records the batches, the CPU-side writes between them (planes included) and a hash after every
++// WaitIdle
++class RecDevice final : public GSHw::Device
++{
++public:
++    explicit RecDevice(GSHw::Device *dev) : m_dev(dev)
++    {
++        const char *spec = std::getenv("PS2X_GS_TRACE");
++        std::string s = spec ? spec : "gs.trace";
++        const size_t c1 = s.find(',');
++        m_path = s.substr(0, c1);
++        if (c1 != std::string::npos)
++        {
++            // first: a submit number, or t<seconds> = the first idle point after that many seconds of wall time
++            if (s[c1 + 1] == 't')
++                m_startAfterS = std::strtod(s.c_str() + c1 + 2, nullptr);
++            else
++                m_first = std::strtoull(s.c_str() + c1 + 1, nullptr, 10);
++            const size_t c2 = s.find(',', c1 + 1);
++            if (c2 != std::string::npos)
++                m_maxBytes = std::strtoull(s.c_str() + c2 + 1, nullptr, 10) << 20;
++        }
++    }
++    ~RecDevice() override { m_w.close(); }
++    bool Initialize(uint8_t *vram, uint32_t size, const uint32_t *swz, uint32_t swzWords, const std::string &defines) override
++    {
++        m_vram = vram;
++        m_size = size;
++        m_total = size;
++        m_swz.assign(swz, swz + swzWords);
++        m_defines = defines;
++        m_ref.assign(size, 0);
++        if (!m_dev->Initialize(vram, size, swz, swzWords, defines))
++            return false;
++        std::snprintf(m_name, sizeof(m_name), "%s (recording %s)", m_dev->Name(), m_path.c_str());
++        return true;
++    }
++    bool InitializeHiRes(uint32_t scale) override
++    {
++        if (m_state != 0 || !m_dev->InitializeHiRes(scale))
++            return false;
++        m_scale = scale;
++        m_total = size_t(scale) * scale * m_size;
++        m_ref.assign(m_total, 0);
++        return true;
++    }
++    uint8_t *HiResPlanes() override { return m_dev->HiResPlanes(); }
++    void Submit(const GSHw::Batch &b) override
++    {
++        // start at an idle point (nothing submitted since the last wait) at or after the requested submit
++        const bool timeOk = m_startAfterS <= 0.0 ||
++                            std::chrono::duration<double>(std::chrono::steady_clock::now() - m_t0).count() >= m_startAfterS;
++        if (m_state == 1 && m_every && m_submitsRec && m_submitsRec % m_every == 0 && !m_idle)
++            checkpoint(); // PS2X_GS_TRACE_EVERY=n (default 16): a sync point of our own every n submits
++        if (m_state == 0 && m_submits >= m_first && timeOk && !m_idle)
++        {
++            m_dev->WaitIdle(); // an idle point of our own (the renderer itself waits rarely)
++            m_idle = true;
++        }
++        if (m_state == 0 && m_submits >= m_first && m_idle && timeOk)
++        {
++            if (m_w.open(m_path.c_str(), m_size, m_scale, m_swz.data(), uint32_t(m_swz.size()), m_defines))
++            {
++                std::vector<uint32_t> all;
++                for (size_t o = 0; o < m_total; o += gstrace::PAGE)
++                    all.push_back(uint32_t(o));
++                m_w.pages([&](uint32_t o) { return at(o); }, all);
++                m_state = 1;
++                m_dirty = false;
++                std::fprintf(stderr, "[gs:rec] recording from submit %llu into %s (scale %u)\n", (unsigned long long)m_submits,
++                             m_path.c_str(), m_scale);
++            }
++            else
++                m_state = 2;
++        }
++        if (m_state == 1 && m_dirty)
++        {
++            std::vector<uint32_t> changed;
++            for (size_t o = 0; o < m_total; o += gstrace::PAGE)
++                if (std::memcmp(at(o), m_ref.data() + o, gstrace::PAGE) != 0)
++                    changed.push_back(uint32_t(o));
++            if (!changed.empty())
++                m_w.pages([&](uint32_t o) { return at(o); }, changed);
++            m_dirty = false;
++        }
++        if (m_state == 1)
++        {
++            m_w.submit(b);
++            ++m_submitsRec;
++        }
++        m_dev->Submit(b);
++        ++m_submits;
++        m_idle = false;
++    }
++    void WaitIdle() override
++    {
++        m_dev->WaitIdle();
++        m_idle = true;
++        if (m_state == 1)
++            checkpoint(true);
++    }
++    const char *Name() const override { return m_name; }
++    uint64_t GpuNanoseconds() const override { return m_dev->GpuNanoseconds(); }
++    int QueueSnapshot(uint32_t lo, uint32_t hi) override { return m_dev->QueueSnapshot(lo, hi); }
++    int LatestSnapshot(const uint8_t **data, const uint8_t **hiData) override { return m_dev->LatestSnapshot(data, hiData); }
++
++private:
++    // device idle: hash into the trace (the replayer waits there too); fromRenderer: the CPU may write next
++    void checkpoint(bool fromRenderer = false)
++    {
++        if (!fromRenderer)
++            m_dev->WaitIdle();
++        uint64_t h = gstrace::hashVram(m_vram, m_size);
++        if (m_total > m_size)
++            h = gstrace::hashVram(m_dev->HiResPlanes(), m_total - m_size, h);
++        m_w.wait(h);
++        std::memcpy(m_ref.data(), m_vram, m_size);
++        if (m_total > m_size)
++            std::memcpy(m_ref.data() + m_size, m_dev->HiResPlanes(), m_total - m_size);
++        m_dirty = m_dirty || fromRenderer;
++        ++m_waits;
++        if (m_w.bytes >= m_maxBytes)
++        {
++            m_w.close();
++            m_state = 2;
++            std::fprintf(stderr, "[gs:rec] trace closed: %llu waits, %llu submits, %.1f MB\n", (unsigned long long)m_waits,
++                         (unsigned long long)m_submitsRec, m_w.bytes / 1e6);
++        }
++    }
++    const uint8_t *at(size_t o) { return o < m_size ? m_vram + o : m_dev->HiResPlanes() + (o - m_size); }
++    std::unique_ptr<GSHw::Device> m_dev;
++    gstrace::Writer m_w;
++    std::string m_path, m_defines;
++    std::vector<uint32_t> m_swz;
++    std::vector<uint8_t> m_ref;
++    uint8_t *m_vram = nullptr;
++    uint32_t m_size = 0, m_scale = 1;
++    size_t m_total = 0;
++    uint64_t m_first = 0, m_maxBytes = 512ull << 20, m_submits = 0, m_waits = 0, m_submitsRec = 0,
++             m_every = std::getenv("PS2X_GS_TRACE_EVERY") ? std::strtoull(std::getenv("PS2X_GS_TRACE_EVERY"), nullptr, 10) : 16u;
++    double m_startAfterS = 0.0;
++    std::chrono::steady_clock::time_point m_t0 = std::chrono::steady_clock::now();
++    int m_state = 0; // 0 waiting to start, 1 recording, 2 done
++    bool m_idle = true, m_dirty = false;
++    char m_name[600] = "rec";
++};
++} // namespace
++
++GSHw::Device *GSHw::CreateTeeDevice(Device *ref, Device *test) { return new TeeDevice(ref, test); }
++GSHw::Device *GSHw::CreateRecordingDevice(Device *dev) { return new RecDevice(dev); }
+diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_vulkan.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_vulkan.h
+new file mode 100644
+index 0000000..99bd322
+--- /dev/null
++++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_vulkan.h
+@@ -0,0 +1,18 @@
++#pragma once
++// pes6-recomp patch (Vulkan, recomp/patches/ps2recomp-vulkan.patch): factories of the Vulkan GS device and of the
++// test wrappers (docs/GS_VULKAN.md). Only built with the CMake option PS2X_VULKAN (PS2X_HAVE_VULKAN defined).
++#include "gs_hw_device.h"
++
++namespace GSHw
++{
++// PS2X_GS_BACKEND=vulkan. Initialize() fails (with a log line) when Vulkan or a needed feature is missing.
++Device *CreateVulkanDevice();
++// Test wrappers (PS2X_GS_VK=tee|rec, gs_hw_vk_debug.cpp):
++// tee: both devices get every batch; ref renders into the runtime's memory (and presents), test into a private
++// copy; at every WaitIdle local memory and the high-resolution planes are compared byte for byte, then the copy is
++// re-synchronised. Takes ownership of both.
++Device *CreateTeeDevice(Device *ref, Device *test);
++// rec: records what the device receives into a trace (gs_hw_trace.h) for gs_vkreplay; PS2X_GS_TRACE=<file>[,first
++// submit[,max MB]]. Takes ownership.
++Device *CreateRecordingDevice(Device *dev);
++} // namespace GSHw
+diff --git a/ps2xRuntime/src/lib/gs/hw/gs_vk_device.cpp b/ps2xRuntime/src/lib/gs/hw/gs_vk_device.cpp
+new file mode 100644
+index 0000000..caeb1cf
+--- /dev/null
++++ b/ps2xRuntime/src/lib/gs/hw/gs_vk_device.cpp
+@@ -0,0 +1,1139 @@
++// pes6-recomp patch (Vulkan): the hardware GS renderer's device on Vulkan (docs/GS_VULKAN.md). Same role as
++// gs_metal_device.mm: the API-independent core (gs_hw_renderer.cpp) and the shading-language-neutral pixel pipeline
++// (gs_hw_shader_common.h) are used unchanged; this file wraps memory, compiles the shader with a GLSL prelude
++// (GLSL -> SPIR-V with shaderc at start-up) and encodes the batches.
++//
++// Same-pixel ordering: VK_EXT_fragment_shader_interlock (pixel_interlock_ordered) around the commit, the equivalent
++// of Metal raster order groups. The frame/Z views are declared `coherent`: on NVIDIA the interlock orders execution,
++// not caches, and without it loads in the critical section see stale L1 data (docs/LINUX_VULKAN_TRIAL.md).
++// Segment boundaries: end rendering + pipeline barrier + begin rendering.
++//
++// GS local memory, two modes:
++//  - import (default on an integrated GPU with VK_EXT_external_memory_host, e.g. Apple via MoltenVK): the runtime's
++//    4 MiB array is the GPU buffer, zero copy, as in the Metal device;
++//  - mirror (PS2X_GS_VK_MIRROR=1, and always on a discrete GPU or with PS2X_GS_SCALE > 1): a device-local buffer;
++//    WaitIdle copies it back into the runtime's array, the next Submit uploads the 8 KiB pages the CPU changed.
++// PS2X_GS_SCALE=N (session 39 design, GS_METAL.md): the buffer holds N^2 planes (plane 0 = native local memory at
++// offset 0, mirrored into the runtime's array; planes 1.. mirrored into HiResPlanes()); every segment is drawn once
++// at N times the size by the high-resolution pipeline instead of the native one.
++#include "gs_hw_vulkan.h"
++#include "gs_hw_device.h"
++#include "gs_hw_shader_common.h"
++#include "gs_vk_util.h"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <mutex>
++#include <string>
++#include <vector>
++
++using namespace vku;
++
++namespace
++{
++// one vertex shader for both pipelines: pc = (2 / pass width, 2 / pass height, scale, 0); scale 1 natively
++// (x * 1.0 is exact, so the native positions are those of the Metal device)
++const char *kVsGlsl = R"(#version 450
++struct GsVertex { float x, y; uint st, rec, flatRgba, flatZ, flatFog, pad; };
++layout(std430, set = 0, binding = 9) readonly buffer GsVerts { GsVertex verts[]; };
++layout(push_constant) uniform GsPc { vec4 scale; } pc;
++layout(location = 0) flat out uint vSt;
++layout(location = 1) flat out uint vRec;
++layout(location = 2) flat out uint vRgba;
++layout(location = 3) flat out uint vZ;
++layout(location = 4) flat out uint vFog;
++void main()
++{
++    GsVertex v = verts[gl_VertexIndex];
++    // Vulkan: y = -1 is the top of the render area; corners are whole (fine) pixels
++    gl_Position = vec4(v.x * pc.scale.z * pc.scale.x - 1.0, v.y * pc.scale.z * pc.scale.y - 1.0, 0.0, 1.0);
++    vSt = v.st; vRec = v.rec; vRgba = v.flatRgba; vZ = v.flatZ; vFog = v.flatFog;
++}
++)";
++
++// hiScale 0: native pipeline. Otherwise the high-resolution one: frame/Z accesses go to the plane selected by g_vb
++// (word offset of the plane in the one buffer that holds all planes), texture reads of drawn pages to TEX_LD32P.
++std::string fsPrelude(bool interlock, bool smallStores, uint32_t hiScale, uint32_t planeWords)
++{
++    std::string s = "#version 450\n";
++    if (interlock)
++        s += "#extension GL_ARB_fragment_shader_interlock : require\nlayout(pixel_interlock_ordered) in;\n#define GS_VK_INTERLOCK 1\n";
++    if (smallStores)
++        s += "#extension GL_EXT_shader_16bit_storage : require\n#extension GL_EXT_shader_8bit_storage : require\n";
++    if (hiScale > 1u)
++        s += "#define GS_HIRES 1\n#define GS_SCALE " + std::to_string(hiScale) + "u\nuint g_vb = 0u;\n#define GS_VB g_vb\n";
++    else
++        s += "#define GS_VB 0u\n";
++    s += "#define GS_PLANE_WORDS " + std::to_string(planeWords) + "u\n";
++    s += R"(
++#define float2 vec2
++#define float3 vec3
++#define float4 vec4
++#define uint2 uvec2
++#define uint4 uvec4
++#define INLINE
++#define RES_DECL
++#define RES
++// GS local memory: frame/Z accesses through the coherent views (ordered by the interlock; coherent is required on
++// NVIDIA), texture and CLUT reads through a separate read-only view (never inside the critical section)
++layout(std430, set = 0, binding = 0) coherent buffer GsVram { uint vram[]; };
++layout(std430, set = 0, binding = 3) readonly buffer GsTex { uint texv[]; };
++layout(std430, set = 0, binding = 4) readonly buffer GsSwz { uint swz[]; };
++layout(std430, set = 0, binding = 5) readonly buffer GsSt { uint stw[]; };
++layout(std430, set = 0, binding = 6) readonly buffer GsClut { uint clutw[]; };
++layout(std430, set = 0, binding = 7) readonly buffer GsStg { uint stgw[]; };
++layout(std430, set = 0, binding = 8) readonly buffer GsRec { float recf[]; };
++uint VRAM_LD32(uint i) { return vram[GS_VB + i]; }
++uint TEX_LD32(uint i) { return texv[i]; }
++uint TEX_LD32P(uint plane, uint i) { return texv[plane * GS_PLANE_WORDS + i]; }
++void VRAM_ST32(uint i, uint v) { vram[GS_VB + i] = v; }
++void VRAM_NIB(uint i, uint sh, uint v)
++{
++    atomicAnd(vram[GS_VB + i], ~(15u << sh));
++    atomicOr(vram[GS_VB + i], v << sh);
++}
++uint SWZ_LD(uint i) { return swz[i]; }
++uint ST_LD(uint i) { return stw[i]; }
++uint CLUT_LD(uint i) { return clutw[i]; }
++uint STG_LD8(uint i) { return (stgw[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu; }
++float REC_LD(uint i) { return recf[i]; }
++)";
++    if (smallStores)
++        s += R"(
++layout(std430, set = 0, binding = 1) coherent buffer GsVram16 { uint16_t vram16[]; };
++layout(std430, set = 0, binding = 2) coherent buffer GsVram8 { uint8_t vram8[]; };
++void VRAM_ST16(uint a, uint v) { vram16[GS_VB * 2u + (a >> 1u)] = uint16_t(v); }
++void VRAM_ST8(uint a, uint v) { vram8[GS_VB * 4u + a] = uint8_t(v); }
++)";
++    else // two pixels of a 16-bit frame (four of an 8-bit one) share a word and are not ordered: atomics
++        s += R"(
++void VRAM_ST16(uint a, uint v)
++{
++    uint sh = (a & 2u) * 8u;
++    atomicAnd(vram[GS_VB + (a >> 2u)], ~(0xFFFFu << sh));
++    atomicOr(vram[GS_VB + (a >> 2u)], (v & 0xFFFFu) << sh);
++}
++void VRAM_ST8(uint a, uint v)
++{
++    uint sh = (a & 3u) * 8u;
++    atomicAnd(vram[GS_VB + (a >> 2u)], ~(0xFFu << sh));
++    atomicOr(vram[GS_VB + (a >> 2u)], (v & 0xFFu) << sh);
++}
++)";
++    return s;
++}
++
++// The commit is done here rather than with gs_commit: the upload address is computed before the critical section
++// (SPIRV-Cross on MoltenVK gives raster_order_group to every resource read inside it, and a swizzle-table read there
++// would order the texture lookups of the shading half too). Same arithmetic as gs_write.
++const char *kFsEntry = R"(
++layout(location = 0) flat in uint vSt;
++layout(location = 1) flat in uint vRec;
++layout(location = 2) flat in uint vRgba;
++layout(location = 3) flat in uint vZ;
++layout(location = 4) flat in uint vFog;
++void main()
++{
++#ifdef GS_HIRES
++    // fine pixel (fx, fy) = native pixel (fx / GS_SCALE, fy / GS_SCALE) sampled at sub-position (i, j), stored in
++    // plane i + j * GS_SCALE (as gs_fs_hi of the Metal device)
++    uint fx = uint(gl_FragCoord.x), fy = uint(gl_FragCoord.y);
++    uint ux = fx / GS_SCALE, uy = fy / GS_SCALE;
++    uint si = fx - ux * GS_SCALE, sj = fy - uy * GS_SCALE;
++    float spx = float(ux) + (float(si) + 0.5) / float(GS_SCALE);
++    float spy = float(uy) + (float(sj) + 0.5) / float(GS_SCALE);
++    int x = int(ux), y = int(uy);
++#else
++    int x = int(gl_FragCoord.x), y = int(gl_FragCoord.y);
++    float spx = float(x) + 0.5, spy = float(y) + 0.5;
++#endif
++    GsShaded o = gs_shade(vSt, vRec, x, y, spx, spy, vRgba, vZ, vFog);
++    if (o.mode == 0u)
++        discard;
++    uint upBits = 0u;
++    if (o.mode == 2u)
++        upBits = gs_bit_addr(o.psm, o.base, o.bw, uint(x), uint(y));
++#ifdef GS_HIRES
++#ifndef GS_EXP_SAMEPLANE
++    g_vb = (sj * GS_SCALE + si) * GS_PLANE_WORDS;
++#endif
++#endif
++#ifdef GS_VK_INTERLOCK
++    beginInvocationInterlockARB();
++#endif
++    if (o.mode == 1u)
++        gs_pixel_commit(o.pix);
++    else
++        gs_write_at(o.psm, upBits, o.value);
++#ifdef GS_VK_INTERLOCK
++    endInvocationInterlockARB();
++#endif
++}
++)";
++
++int envInt(const char *name, int def)
++{
++    const char *v = std::getenv(name);
++    return v && *v ? std::atoi(v) : def;
++}
++bool envOn(const char *name)
++{
++    const char *v = std::getenv(name);
++    return v && *v && *v != '0';
++}
++
++using clk = std::chrono::steady_clock;
++double secs(clk::time_point a, clk::time_point b) { return std::chrono::duration<double>(b - a).count(); }
++
++constexpr uint32_t kPage = 8192;
++
++class VulkanDevice final : public GSHw::Device
++{
++public:
++    explicit VulkanDevice(int mirrorMode) : m_forceMirror(mirrorMode) {}
++    ~VulkanDevice() override
++    {
++        if (m_dev)
++        {
++            vkDeviceWaitIdle(m_dev);
++            for (Slot &s : m_slots)
++            {
++                for (Buffer *b : {&s.vertices, &s.states, &s.clut, &s.staging, &s.records})
++                    freeBuffer(m_dev, *b);
++                vkDestroyFence(m_dev, s.fence, nullptr);
++            }
++            for (Snap &s : m_snaps)
++            {
++                freeBuffer(m_dev, s.buf);
++                freeBuffer(m_dev, s.hiBuf);
++                if (s.fence)
++                    vkDestroyFence(m_dev, s.fence, nullptr);
++            }
++            freeBuffer(m_dev, m_vramBuf);
++            freeBuffer(m_dev, m_swz);
++            freeBuffer(m_dev, m_up);
++            freeBuffer(m_dev, m_down);
++            if (m_syncFence)
++                vkDestroyFence(m_dev, m_syncFence, nullptr);
++            if (m_queries)
++                vkDestroyQueryPool(m_dev, m_queries, nullptr);
++            vkDestroyPipeline(m_dev, m_pipe, nullptr);
++            vkDestroyPipeline(m_dev, m_pipeHi, nullptr);
++            vkDestroyPipelineLayout(m_dev, m_layout, nullptr);
++            vkDestroyDescriptorPool(m_dev, m_dpool, nullptr);
++            vkDestroyDescriptorSetLayout(m_dev, m_dsl, nullptr);
++            vkDestroyCommandPool(m_dev, m_pool, nullptr);
++            vkDestroyDevice(m_dev, nullptr);
++        }
++        if (m_inst)
++            vkDestroyInstance(m_inst, nullptr);
++        std::free(m_cpuHi);
++    }
++
++    bool Initialize(uint8_t *vram, uint32_t vramSize, const uint32_t *swizzle, uint32_t swizzleWords,
++                    const std::string &defines) override
++    {
++        m_cpuVram = vram;
++        m_vramSize = vramSize;
++        m_total = vramSize;
++        m_defines = defines;
++        if (!createInstance(m_inst))
++            return false;
++        if (!pickDevice() || !createDevice() || !createVram() || !createLayout())
++            return false;
++        m_optimize = !envOn("PS2X_GS_VK_O0");
++        // PS2X_GS_VK_PRECISE=1: no FMA contraction of float arithmetic (SPIR-V NoContraction). Default off: Metal itself
++        // contracts (MoltenVK with it no longer matches Metal), see docs/GS_VULKAN.md
++        m_precise = envOn("PS2X_GS_VK_PRECISE");
++        m_fullRt = envOn("PS2X_GS_VK_FULLRT");
++        if (!createPipeline(0u, m_pipe))
++            return false;
++        if (!makeBuffer(m_dev, m_pd, swizzleWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
++                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, m_swz))
++            return false;
++        std::memcpy(m_swz.map, swizzle, swizzleWords * 4u);
++        m_inFlight = std::clamp(envInt("PS2X_GS_VK_INFLIGHT", 3), 1, 16);
++        m_slots.resize(size_t(m_inFlight));
++        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++        fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
++        VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
++        ai.commandPool = m_pool;
++        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
++        ai.commandBufferCount = 1;
++        for (Slot &s : m_slots)
++        {
++            VKU_CHECK(vkCreateFence(m_dev, &fi, nullptr, &s.fence));
++            VKU_CHECK(vkAllocateCommandBuffers(m_dev, &ai, &s.cb));
++            VkDescriptorSetAllocateInfo di{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
++            di.descriptorPool = m_dpool;
++            di.descriptorSetCount = 1;
++            di.pSetLayouts = &m_dsl;
++            VKU_CHECK(vkAllocateDescriptorSets(m_dev, &di, &s.set));
++        }
++        VKU_CHECK(vkAllocateCommandBuffers(m_dev, &ai, &m_syncCb));
++        fi.flags = 0;
++        VKU_CHECK(vkCreateFence(m_dev, &fi, nullptr, &m_syncFence));
++        if (m_timestamps)
++        {
++            VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
++            qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
++            qi.queryCount = uint32_t(2 * m_inFlight);
++            if (vkCreateQueryPool(m_dev, &qi, nullptr, &m_queries) != VK_SUCCESS)
++                m_timestamps = false;
++        }
++        m_timing = envOn("PS2X_GS_VK_TIMING");
++        m_cpuDirty = true; // the first Submit uploads everything (mirror mode)
++        updateName();
++        m_t0 = m_lastReport = clk::now();
++        return true;
++    }
++
++    // PS2X_GS_SCALE=N: N^2 planes in one device-local buffer (plane 0 = local memory), always mirrored
++    bool InitializeHiRes(uint32_t scale) override
++    {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        if (!m_dev || scale < 2u || scale > 8u)
++            return false;
++        vkDeviceWaitIdle(m_dev);
++        const size_t planes = size_t(scale) * scale;
++        const size_t total = planes * m_vramSize;
++        if (total > m_props.limits.maxStorageBufferRange)
++        {
++            std::fprintf(stderr, "[gs:vk] high-resolution planes: %zu MiB exceed maxStorageBufferRange\n", total >> 20);
++            return false;
++        }
++        const size_t hiBytes = total - m_vramSize;
++        uint8_t *hi = static_cast<uint8_t *>(std::aligned_alloc(65536, hiBytes));
++        if (!hi)
++            return false;
++        for (size_t k = 0; k + 1u < planes; ++k)
++            std::memcpy(hi + k * m_vramSize, m_cpuVram, m_vramSize);
++        Buffer vb, up, down;
++        const VkBufferUsageFlags usage =
++            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++        if (!makeBuffer(m_dev, m_pd, total, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, vb) ||
++            !makeBuffer(m_dev, m_pd, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
++                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, up) ||
++            !makeBuffer(m_dev, m_pd, total, VK_BUFFER_USAGE_TRANSFER_DST_BIT, hostReadFlags(), down))
++        {
++            std::fprintf(stderr, "[gs:vk] high-resolution planes: allocation of %zu MiB failed\n", total >> 20);
++            freeBuffer(m_dev, vb);
++            freeBuffer(m_dev, up);
++            freeBuffer(m_dev, down);
++            std::free(hi);
++            return false;
++        }
++        const std::string saved = m_expDefines;
++        if (const char *hexp = std::getenv("PS2X_GS_HIRES_EXP"); hexp && std::strcmp(hexp, "sameplane") == 0)
++            m_expDefines += "#define GS_EXP_SAMEPLANE 1\n";
++        VkPipeline pipe = VK_NULL_HANDLE;
++        if (!createPipeline(scale, pipe))
++        {
++            m_expDefines = saved;
++            freeBuffer(m_dev, vb);
++            freeBuffer(m_dev, up);
++            freeBuffer(m_dev, down);
++            std::free(hi);
++            return false;
++        }
++        freeBuffer(m_dev, m_vramBuf);
++        freeBuffer(m_dev, m_up);
++        freeBuffer(m_dev, m_down);
++        for (Snap &s : m_snaps)
++        {
++            if (s.busy)
++                vkWaitForFences(m_dev, 1, &s.fence, VK_TRUE, UINT64_MAX);
++            freeBuffer(m_dev, s.buf);
++            freeBuffer(m_dev, s.hiBuf);
++            s.busy = false;
++        }
++        m_snapLatest.store(-1);
++        m_vramBuf = vb;
++        m_up = up;
++        m_down = down;
++        m_pipeHi = pipe;
++        m_cpuHi = hi;
++        m_scale = scale;
++        m_total = total;
++        m_mirror = true;
++        m_haveRef = false;
++        m_cpuDirty = true;
++        for (Slot &s : m_slots)
++            s.bound = false;
++        updateName();
++        std::fprintf(stderr, "[gs:vk] high-resolution planes: %ux (native + %zu planes, %zu MiB, mirrored)\n", scale, planes - 1u,
++                     (total - m_vramSize) >> 20);
++        return true;
++    }
++
++    uint8_t *HiResPlanes() override { return m_cpuHi; }
++
++    void Submit(const GSHw::Batch &b) override
++    {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        Slot &s = m_slots[size_t(m_next)];
++        m_next = (m_next + 1) % m_inFlight;
++        {
++            const auto t0 = clk::now();
++            if (vkGetFenceStatus(m_dev, s.fence) != VK_SUCCESS)
++            {
++                vkWaitForFences(m_dev, 1, &s.fence, VK_TRUE, UINT64_MAX);
++                m_stat.blockedS += secs(t0, clk::now());
++                ++m_stat.blocked;
++            }
++        }
++        harvest(s);
++        vkResetFences(m_dev, 1, &s.fence);
++
++        bool rebind = !s.bound;
++        rebind |= ensure(s.vertices, b.vertexCount * sizeof(GSHw::Vertex));
++        rebind |= ensure(s.states, b.stateWords * 4u);
++        rebind |= ensure(s.clut, b.clutWords * 4u);
++        rebind |= ensure(s.staging, (b.stagingBytes + 3u) & ~3u);
++        rebind |= ensure(s.records, b.recordFloats * 4u);
++        std::memcpy(s.vertices.map, b.vertices, b.vertexCount * sizeof(GSHw::Vertex));
++        if (b.stateWords)
++            std::memcpy(s.states.map, b.states, b.stateWords * 4u);
++        if (b.clutWords)
++            std::memcpy(s.clut.map, b.clut, b.clutWords * 4u);
++        if (b.stagingBytes)
++            std::memcpy(s.staging.map, b.staging, b.stagingBytes);
++        if (b.recordFloats)
++            std::memcpy(s.records.map, b.records, b.recordFloats * 4u);
++        if (rebind)
++            bindSet(s);
++
++        VkCommandBuffer cb = s.cb;
++        vkResetCommandBuffer(cb, 0);
++        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
++        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++        vkBeginCommandBuffer(cb, &bi);
++        const uint32_t q0 = uint32_t(&s - m_slots.data()) * 2u;
++        if (m_timestamps)
++        {
++            vkCmdResetQueryPool(cb, m_queries, q0, 2);
++            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_queries, q0);
++        }
++        if (m_mirror && m_cpuDirty)
++            recordUpload(cb);
++
++        // one rendering (render pass without attachments) per segment, sized to the area its quads reach (times the
++        // scale for the high-resolution pipeline, which then replaces the native one)
++        const uint32_t n = m_scale;
++        auto fit = [&](uint32_t from, uint32_t to, uint32_t &w, uint32_t &h)
++        {
++            w = h = 32;
++            for (uint32_t i = from; i < to; ++i)
++            {
++                const GSHw::Vertex &v = b.vertices[i];
++                const uint32_t x = v.x <= 0.0f ? 0u : (v.x >= 2048.0f ? 2048u : uint32_t(std::ceil(v.x)));
++                const uint32_t y = v.y <= 0.0f ? 0u : (v.y >= 2048.0f ? 2048u : uint32_t(std::ceil(v.y)));
++                w = std::max(w, x);
++                h = std::max(h, y);
++            }
++            w = std::min<uint32_t>((w + 31u) & ~31u, 2048u);
++            h = std::min<uint32_t>((h + 31u) & ~31u, 2048u);
++            if (m_fullRt)
++                w = h = 2048;
++            w *= n;
++            h *= n;
++        };
++        const VkPipeline pipe = n > 1u ? m_pipeHi : m_pipe;
++        uint32_t start = 0, passes = 0;
++        for (uint32_t i = 0; i < b.segmentCount; ++i)
++        {
++            const uint32_t end = b.segmentEnds[i];
++            if (end > start)
++            {
++                if (passes)
++                    shaderBarrier(cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
++                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
++                uint32_t w, h;
++                fit(start, end, w, h);
++                VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
++                ri.renderArea = {{0, 0}, {w, h}};
++                ri.layerCount = 1;
++                vkCmdBeginRendering(cb, &ri);
++                VkViewport vp{0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f};
++                VkRect2D sc{{0, 0}, {w, h}};
++                vkCmdSetViewport(cb, 0, 1, &vp);
++                vkCmdSetScissor(cb, 0, 1, &sc);
++                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
++                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &s.set, 0, nullptr);
++                // as the Metal device: 2 / size computed in double for the scaled pass, in float natively
++                const float pc[4] = {n > 1u ? float(2.0 / double(w)) : 2.0f / float(w), n > 1u ? float(2.0 / double(h)) : 2.0f / float(h),
++                                     float(n), 0.0f};
++                vkCmdPushConstants(cb, m_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), pc);
++                vkCmdDraw(cb, end - start, 1, start, 0);
++                vkCmdEndRendering(cb);
++                ++passes;
++            }
++            start = end;
++        }
++        // results visible to later copies (snapshots, download) and to the host (imported memory)
++        shaderBarrier(cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
++                      VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
++                      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_HOST_READ_BIT);
++        if (m_timestamps)
++            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_queries, q0 + 1);
++        vkEndCommandBuffer(cb);
++        submit(cb, s.fence);
++        s.pending = true;
++        m_gpuDirty = true;
++        ++m_stat.submits;
++        m_stat.vertices += b.vertexCount;
++        m_stat.passes += passes;
++        report();
++    }
++
++    void WaitIdle() override
++    {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        const auto t0 = clk::now();
++        for (Slot &s : m_slots)
++            if (s.pending)
++            {
++                vkWaitForFences(m_dev, 1, &s.fence, VK_TRUE, UINT64_MAX);
++                harvest(s);
++            }
++        if (m_mirror && m_gpuDirty)
++        {
++            // local memory (and the planes) back to the host; remember it to find what the CPU changes before the
++            // next Submit
++            vkResetCommandBuffer(m_syncCb, 0);
++            VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
++            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++            vkBeginCommandBuffer(m_syncCb, &bi);
++            VkBufferCopy c{0, 0, m_total};
++            vkCmdCopyBuffer(m_syncCb, m_vramBuf.buf, m_down.buf, 1, &c);
++            shaderBarrier(m_syncCb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
++                          VK_ACCESS_HOST_READ_BIT);
++            vkEndCommandBuffer(m_syncCb);
++            vkResetFences(m_dev, 1, &m_syncFence);
++            submit(m_syncCb, m_syncFence);
++            vkWaitForFences(m_dev, 1, &m_syncFence, VK_TRUE, UINT64_MAX);
++            const uint8_t *down = static_cast<const uint8_t *>(m_down.map);
++            std::memcpy(m_cpuVram, down, m_vramSize);
++            if (m_cpuHi)
++                std::memcpy(m_cpuHi, down + m_vramSize, m_total - m_vramSize);
++            m_haveRef = true;
++            m_stat.downBytes += double(m_total);
++        }
++        m_gpuDirty = false;
++        m_cpuDirty = true; // the CPU may now write local memory
++        ++m_stat.waitIdle;
++        m_stat.waitIdleS += secs(t0, clk::now());
++    }
++
++    // session-37 asynchronous presentation: a GPU copy of local memory per presentation, read when complete; with
++    // planes, bytes [hiLo, hiHi) of every plane 1.. as well
++    int QueueSnapshot(uint32_t hiLo, uint32_t hiHi) override
++    {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        if (!m_dev)
++            return -1;
++        pollSnapshots();
++        const int latest = m_snapLatest.load(std::memory_order_acquire);
++        int slot = -1;
++        for (int i = 0; i < kSnapSlots && slot < 0; ++i)
++        {
++            const int k = (m_snapNext + i) % kSnapSlots;
++            if (k != latest && !m_snaps[k].busy)
++                slot = k;
++        }
++        if (slot < 0)
++            return -1;
++        Snap &sn = m_snaps[slot];
++        if (!sn.fence)
++        {
++            VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++            vkCreateFence(m_dev, &fi, nullptr, &sn.fence);
++            VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
++            ai.commandPool = m_pool;
++            ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
++            ai.commandBufferCount = 1;
++            vkAllocateCommandBuffers(m_dev, &ai, &sn.cb);
++        }
++        if (!sn.buf.buf && !makeBuffer(m_dev, m_pd, m_vramSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, hostReadFlags(), sn.buf))
++            return -1;
++        if (m_cpuHi && !sn.hiBuf.buf &&
++            !makeBuffer(m_dev, m_pd, m_total - m_vramSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, hostReadFlags(), sn.hiBuf))
++            return -1;
++        m_snapNext = (slot + 1) % kSnapSlots;
++        vkResetCommandBuffer(sn.cb, 0);
++        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
++        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++        vkBeginCommandBuffer(sn.cb, &bi);
++        if (m_mirror && m_cpuDirty)
++            recordUpload(sn.cb, false); // CPU writes since the last wait must be in the copy too
++        VkBufferCopy c{0, 0, m_vramSize};
++        vkCmdCopyBuffer(sn.cb, m_vramBuf.buf, sn.buf.buf, 1, &c);
++        hiHi = std::min<uint32_t>(hiHi, m_vramSize);
++        if (m_cpuHi && hiHi > hiLo)
++        {
++            std::vector<VkBufferCopy> regions;
++            for (uint32_t k = 0; k + 1u < m_scale * m_scale; ++k)
++                regions.push_back({VkDeviceSize(k + 1u) * m_vramSize + hiLo, VkDeviceSize(k) * m_vramSize + hiLo, hiHi - hiLo});
++            vkCmdCopyBuffer(sn.cb, m_vramBuf.buf, sn.hiBuf.buf, uint32_t(regions.size()), regions.data());
++        }
++        shaderBarrier(sn.cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
++                      VK_ACCESS_HOST_READ_BIT);
++        vkEndCommandBuffer(sn.cb);
++        vkResetFences(m_dev, 1, &sn.fence);
++        submit(sn.cb, sn.fence);
++        sn.busy = true;
++        sn.seq = ++m_snapSeq;
++        return slot;
++    }
++
++    int LatestSnapshot(const uint8_t **data, const uint8_t **hiData) override
++    {
++        // same thread as QueueSnapshot; touches only the snapshot slots
++        std::lock_guard<std::mutex> lock(m_mutex);
++        pollSnapshots();
++        const int slot = m_snapLatest.load(std::memory_order_acquire);
++        if (slot < 0)
++            return -1;
++        if (data)
++            *data = static_cast<const uint8_t *>(m_snaps[slot].buf.map);
++        if (hiData)
++            *hiData = static_cast<const uint8_t *>(m_snaps[slot].hiBuf.map);
++        return slot;
++    }
++
++    const char *Name() const override { return m_name; }
++    uint64_t GpuNanoseconds() const override { return m_gpuNs.load(std::memory_order_relaxed); }
++
++private:
++    struct Slot
++    {
++        Buffer vertices, states, clut, staging, records;
++        VkCommandBuffer cb = VK_NULL_HANDLE;
++        VkFence fence = VK_NULL_HANDLE;
++        VkDescriptorSet set = VK_NULL_HANDLE;
++        bool bound = false, pending = false;
++    };
++    struct Snap
++    {
++        Buffer buf, hiBuf;
++        VkCommandBuffer cb = VK_NULL_HANDLE;
++        VkFence fence = VK_NULL_HANDLE;
++        bool busy = false;
++        uint64_t seq = 0;
++    };
++    static constexpr int kSnapSlots = 3;
++
++    void updateName()
++    {
++        char scale[32] = "";
++        if (m_scale > 1u)
++            std::snprintf(scale, sizeof(scale), ", %ux planes", m_scale);
++        std::snprintf(m_name, sizeof(m_name), "Vulkan (%s, %s, %s%s%s%s)", m_props.deviceName,
++                      m_mirror ? "mirrored local memory" : "imported local memory",
++                      m_interlock ? "pixel interlock" : "NO INTERLOCK: wrong output",
++                      m_smallStores ? ", 8/16-bit stores" : ", atomic 8/16-bit stores", m_optimize ? "" : ", -O0", scale);
++        if (m_precise)
++            std::strncat(m_name, " [no FMA contraction]", sizeof(m_name) - std::strlen(m_name) - 1);
++    }
++
++    bool pickDevice()
++    {
++        uint32_t n = 0;
++        vkEnumeratePhysicalDevices(m_inst, &n, nullptr);
++        if (!n)
++        {
++            std::fprintf(stderr, "[gs:vk] no Vulkan device\n");
++            return false;
++        }
++        std::vector<VkPhysicalDevice> pds(n);
++        vkEnumeratePhysicalDevices(m_inst, &n, pds.data());
++        int pick = envInt("PS2X_GS_VK_DEVICE", -1);
++        if (pick < 0 || pick >= int(n))
++        {
++            pick = 0;
++            for (uint32_t i = 0; i < n; ++i)
++            {
++                VkPhysicalDeviceProperties p;
++                vkGetPhysicalDeviceProperties(pds[i], &p);
++                if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
++                {
++                    pick = int(i);
++                    break;
++                }
++            }
++        }
++        m_pd = pds[size_t(pick)];
++        vkGetPhysicalDeviceProperties(m_pd, &m_props);
++        return true;
++    }
++
++    bool createDevice()
++    {
++        uint32_t ne = 0;
++        vkEnumerateDeviceExtensionProperties(m_pd, nullptr, &ne, nullptr);
++        std::vector<VkExtensionProperties> exts(ne);
++        vkEnumerateDeviceExtensionProperties(m_pd, nullptr, &ne, exts.data());
++
++        VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT il{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
++        VkPhysicalDeviceVulkan13Features q13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &il};
++        VkPhysicalDeviceVulkan12Features q12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &q13};
++        VkPhysicalDeviceVulkan11Features q11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &q12};
++        VkPhysicalDeviceFeatures2 q2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &q11};
++        vkGetPhysicalDeviceFeatures2(m_pd, &q2);
++
++        const bool hasInterlock = hasExt(exts, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME) && il.fragmentShaderPixelInterlock;
++        m_interlock = hasInterlock && !envOn("PS2X_GS_VK_NOINTERLOCK");
++        if (!hasInterlock && !envOn("PS2X_GS_VK_NOINTERLOCK"))
++        {
++            std::fprintf(stderr, "[gs:vk] %s has no fragmentShaderPixelInterlock: same-pixel order cannot be kept "
++                                 "(PS2X_GS_VK_NOINTERLOCK=1 runs anyway, wrong output)\n", m_props.deviceName);
++            return false;
++        }
++        if (!q2.features.fragmentStoresAndAtomics || !q13.dynamicRendering)
++        {
++            std::fprintf(stderr, "[gs:vk] %s lacks fragmentStoresAndAtomics or dynamicRendering\n", m_props.deviceName);
++            return false;
++        }
++        m_smallStores = q11.storageBuffer16BitAccess && q12.storageBuffer8BitAccess && !envOn("PS2X_GS_VK_ATOMIC_STORES");
++        const bool hostImport = hasExt(exts, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
++        const bool integrated = m_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
++        // auto: import only where the GPU shares system memory (a discrete GPU would read it over PCIe)
++        if (m_forceMirror == 1)
++            m_mirror = true;
++        else if (m_forceMirror == 0)
++            m_mirror = !hostImport;
++        else
++            m_mirror = !(hostImport && integrated);
++
++        uint32_t nq = 0;
++        vkGetPhysicalDeviceQueueFamilyProperties(m_pd, &nq, nullptr);
++        std::vector<VkQueueFamilyProperties> qf(nq);
++        vkGetPhysicalDeviceQueueFamilyProperties(m_pd, &nq, qf.data());
++        m_qf = UINT32_MAX;
++        for (uint32_t i = 0; i < nq; ++i)
++            if (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
++            {
++                m_qf = i;
++                break;
++            }
++        if (m_qf == UINT32_MAX)
++            return false;
++        m_timestamps = qf[m_qf].timestampValidBits != 0 && m_props.limits.timestampPeriod > 0.0f;
++
++        std::vector<const char *> want;
++        if (m_interlock)
++            want.push_back(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME);
++        if (!m_mirror)
++            want.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
++        if (hasExt(exts, "VK_KHR_portability_subset"))
++            want.push_back("VK_KHR_portability_subset");
++
++        float prio = 1.0f;
++        VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
++        qi.queueFamilyIndex = m_qf;
++        qi.queueCount = 1;
++        qi.pQueuePriorities = &prio;
++        VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT eil{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
++        eil.fragmentShaderPixelInterlock = VK_TRUE;
++        VkPhysicalDeviceVulkan13Features e13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, m_interlock ? &eil : nullptr};
++        e13.dynamicRendering = VK_TRUE;
++        VkPhysicalDeviceVulkan12Features e12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &e13};
++        e12.storageBuffer8BitAccess = m_smallStores;
++        e12.shaderInt8 = m_smallStores && q12.shaderInt8;
++        VkPhysicalDeviceVulkan11Features e11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &e12};
++        e11.storageBuffer16BitAccess = m_smallStores;
++        VkPhysicalDeviceFeatures2 e2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &e11};
++        e2.features.fragmentStoresAndAtomics = VK_TRUE;
++        e2.features.shaderInt16 = m_smallStores && q2.features.shaderInt16;
++        VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2};
++        di.queueCreateInfoCount = 1;
++        di.pQueueCreateInfos = &qi;
++        di.enabledExtensionCount = uint32_t(want.size());
++        di.ppEnabledExtensionNames = want.data();
++        VKU_CHECK(vkCreateDevice(m_pd, &di, nullptr, &m_dev));
++        vkGetDeviceQueue(m_dev, m_qf, 0, &m_queue);
++        VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
++        pi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
++        pi.queueFamilyIndex = m_qf;
++        VKU_CHECK(vkCreateCommandPool(m_dev, &pi, nullptr, &m_pool));
++        return true;
++    }
++
++    VkMemoryPropertyFlags hostReadFlags() const
++    {
++        // cached memory for CPU reads when there is one with coherency, else plain host-visible coherent
++        const VkMemoryPropertyFlags cached = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++                                             VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++        VkPhysicalDeviceMemoryProperties mp;
++        vkGetPhysicalDeviceMemoryProperties(m_pd, &mp);
++        for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
++            if ((mp.memoryTypes[i].propertyFlags & cached) == cached)
++                return cached;
++        return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++    }
++
++    bool createVram()
++    {
++        const VkBufferUsageFlags usage =
++            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++        if (!m_mirror)
++        {
++            auto getProps = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
++                vkGetDeviceProcAddr(m_dev, "vkGetMemoryHostPointerPropertiesEXT"));
++            VkMemoryHostPointerPropertiesEXT hp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
++            VkResult r = getProps ? getProps(m_dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, m_cpuVram, &hp)
++                                  : VK_ERROR_EXTENSION_NOT_PRESENT;
++            VkExternalMemoryBufferCreateInfo eb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
++            eb.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
++            VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &eb};
++            bi.size = m_vramSize;
++            bi.usage = usage;
++            if (r == VK_SUCCESS && vkCreateBuffer(m_dev, &bi, nullptr, &m_vramBuf.buf) == VK_SUCCESS)
++            {
++                VkMemoryRequirements mr;
++                vkGetBufferMemoryRequirements(m_dev, m_vramBuf.buf, &mr);
++                const int t = findMemType(m_pd, mr.memoryTypeBits & hp.memoryTypeBits,
++                                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++                VkImportMemoryHostPointerInfoEXT imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
++                imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
++                imp.pHostPointer = m_cpuVram;
++                VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &imp};
++                ai.allocationSize = m_vramSize;
++                ai.memoryTypeIndex = uint32_t(t);
++                if (t >= 0 && vkAllocateMemory(m_dev, &ai, nullptr, &m_vramBuf.mem) == VK_SUCCESS &&
++                    vkBindBufferMemory(m_dev, m_vramBuf.buf, m_vramBuf.mem, 0) == VK_SUCCESS)
++                {
++                    m_vramBuf.size = m_vramSize;
++                    return true;
++                }
++            }
++            std::fprintf(stderr, "[gs:vk] host pointer import failed (%s), mirroring local memory instead\n", res(r));
++            if (m_vramBuf.buf)
++                vkDestroyBuffer(m_dev, m_vramBuf.buf, nullptr);
++            if (m_vramBuf.mem)
++                vkFreeMemory(m_dev, m_vramBuf.mem, nullptr);
++            m_vramBuf = Buffer{};
++            m_mirror = true;
++        }
++        if (!makeBuffer(m_dev, m_pd, m_vramSize, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_vramBuf))
++            return false;
++        if (!makeBuffer(m_dev, m_pd, m_vramSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
++                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, m_up))
++            return false;
++        return makeBuffer(m_dev, m_pd, m_vramSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, hostReadFlags(), m_down);
++    }
++
++    bool createLayout()
++    {
++        VkDescriptorSetLayoutBinding b[10];
++        for (uint32_t i = 0; i < 10; ++i)
++        {
++            b[i] = {};
++            b[i].binding = i;
++            b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++            b[i].descriptorCount = 1;
++            b[i].stageFlags = i == 9 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
++        }
++        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
++        dl.bindingCount = 10;
++        dl.pBindings = b;
++        VKU_CHECK(vkCreateDescriptorSetLayout(m_dev, &dl, nullptr, &m_dsl));
++        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 10u * 16u};
++        VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
++        dpi.maxSets = 16;
++        dpi.poolSizeCount = 1;
++        dpi.pPoolSizes = &ps;
++        VKU_CHECK(vkCreateDescriptorPool(m_dev, &dpi, nullptr, &m_dpool));
++        VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT, 0, 16};
++        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
++        pl.setLayoutCount = 1;
++        pl.pSetLayouts = &m_dsl;
++        pl.pushConstantRangeCount = 1;
++        pl.pPushConstantRanges = &pcr;
++        VKU_CHECK(vkCreatePipelineLayout(m_dev, &pl, nullptr, &m_layout));
++        return true;
++    }
++
++    bool createPipeline(uint32_t hiScale, VkPipeline &pipe)
++    {
++        const std::string fs = fsPrelude(m_interlock, m_smallStores, hiScale, m_vramSize / 4u) + m_expDefines + m_defines +
++                               kGSHwShaderCommon + kFsEntry;
++        if (const char *dump = std::getenv("PS2X_GS_VK_DUMP_GLSL"))
++            if (FILE *f = std::fopen((std::string(dump) + (hiScale > 1u ? ".hi" : "")).c_str(), "wb"))
++            {
++                std::fwrite(fs.data(), 1, fs.size(), f);
++                std::fclose(f);
++            }
++        const auto t0 = clk::now();
++        std::vector<uint32_t> vs = compileGlsl(kVsGlsl, shaderc_vertex_shader, "gs.vert", m_optimize);
++        std::vector<uint32_t> fsb = compileGlsl(fs, shaderc_fragment_shader, hiScale > 1u ? "gs_hi.frag" : "gs.frag", m_optimize);
++        if (vs.empty() || fsb.empty())
++            return false;
++        if (m_precise)
++            spvNoContraction(fsb);
++        VkShaderModule mv, mf;
++        VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
++        si.codeSize = vs.size() * 4;
++        si.pCode = vs.data();
++        VKU_CHECK(vkCreateShaderModule(m_dev, &si, nullptr, &mv));
++        si.codeSize = fsb.size() * 4;
++        si.pCode = fsb.data();
++        VKU_CHECK(vkCreateShaderModule(m_dev, &si, nullptr, &mf));
++        VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
++                                                 {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
++        st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
++        st[0].module = mv;
++        st[0].pName = "main";
++        st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
++        st[1].module = mf;
++        st[1].pName = "main";
++        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
++        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
++        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
++        VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
++        vp.viewportCount = 1;
++        vp.scissorCount = 1;
++        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
++        rs.polygonMode = VK_POLYGON_MODE_FILL;
++        rs.cullMode = VK_CULL_MODE_NONE;
++        rs.lineWidth = 1.0f;
++        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
++        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
++        VkPipelineColorBlendStateCreateInfo cbs{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
++        VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
++        VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
++        ds.dynamicStateCount = 2;
++        ds.pDynamicStates = dyn;
++        VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
++        VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri};
++        gp.stageCount = 2;
++        gp.pStages = st;
++        gp.pVertexInputState = &vi;
++        gp.pInputAssemblyState = &ia;
++        gp.pViewportState = &vp;
++        gp.pRasterizationState = &rs;
++        gp.pMultisampleState = &ms;
++        gp.pColorBlendState = &cbs;
++        gp.pDynamicState = &ds;
++        gp.layout = m_layout;
++        const VkResult r = vkCreateGraphicsPipelines(m_dev, VK_NULL_HANDLE, 1, &gp, nullptr, &pipe);
++        vkDestroyShaderModule(m_dev, mv, nullptr);
++        vkDestroyShaderModule(m_dev, mf, nullptr);
++        if (r != VK_SUCCESS)
++        {
++            std::fprintf(stderr, "[gs:vk] pipeline creation failed: %s\n", res(r));
++            return false;
++        }
++        std::fprintf(stderr, "[gs:vk] %s shader: %zu bytes GLSL -> %zu bytes SPIR-V, pipeline in %.0f ms\n",
++                     hiScale > 1u ? "high-resolution" : "native", fs.size(), fsb.size() * 4, secs(t0, clk::now()) * 1e3);
++        return true;
++    }
++
++    // grow a per-slot host-visible buffer; true when the buffer object changed (descriptor set must be rewritten)
++    bool ensure(Buffer &b, size_t bytes)
++    {
++        if (bytes < 16)
++            bytes = 16;
++        if (b.buf && b.size >= bytes)
++            return false;
++        size_t size = 1u << 16;
++        while (size < bytes)
++            size <<= 1;
++        freeBuffer(m_dev, b);
++        makeBuffer(m_dev, m_pd, size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
++                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, b);
++        return true;
++    }
++
++    void bindSet(Slot &s)
++    {
++        VkDescriptorBufferInfo bi[10] = {
++            {m_vramBuf.buf, 0, VK_WHOLE_SIZE}, {m_vramBuf.buf, 0, VK_WHOLE_SIZE}, {m_vramBuf.buf, 0, VK_WHOLE_SIZE},
++            {m_vramBuf.buf, 0, VK_WHOLE_SIZE}, {m_swz.buf, 0, VK_WHOLE_SIZE},     {s.states.buf, 0, VK_WHOLE_SIZE},
++            {s.clut.buf, 0, VK_WHOLE_SIZE},    {s.staging.buf, 0, VK_WHOLE_SIZE}, {s.records.buf, 0, VK_WHOLE_SIZE},
++            {s.vertices.buf, 0, VK_WHOLE_SIZE}};
++        VkWriteDescriptorSet w[10];
++        for (uint32_t i = 0; i < 10; ++i)
++        {
++            w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
++            w[i].dstSet = s.set;
++            w[i].dstBinding = i;
++            w[i].descriptorCount = 1;
++            w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++            w[i].pBufferInfo = &bi[i];
++        }
++        vkUpdateDescriptorSets(m_dev, 10, w, 0, nullptr);
++        s.bound = true;
++    }
++
++    void shaderBarrier(VkCommandBuffer cb, VkPipelineStageFlags srcStage, VkAccessFlags src, VkPipelineStageFlags dstStage,
++                       VkAccessFlags dst)
++    {
++        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
++        mb.srcAccessMask = src;
++        mb.dstAccessMask = dst;
++        vkCmdPipelineBarrier(cb, srcStage, dstStage, 0, 1, &mb, 0, nullptr, 0, nullptr);
++    }
++
++    // host image of the buffer: plane 0 is the runtime's array, planes 1.. the HiResPlanes() array
++    uint8_t *hostAt(size_t off) { return off < m_vramSize ? m_cpuVram + off : m_cpuHi + (off - m_vramSize); }
++
++    // mirror mode: the pages the CPU changed since the last download (everything the first time) go up
++    // clearDirty: false from QueueSnapshot (the CPU may still write before the next Submit, which then sends only
++    // what changed after this upload)
++    void recordUpload(VkCommandBuffer cb, bool clearDirty = true)
++    {
++        // write-after-read/write: earlier copies (snapshots) and fragment work must be done with local memory first
++        shaderBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, 0);
++        std::vector<VkBufferCopy> regions;
++        uint8_t *up = static_cast<uint8_t *>(m_up.map);
++        uint8_t *ref = static_cast<uint8_t *>(m_down.map);
++        for (size_t off = 0; off < m_total; off += kPage)
++        {
++            const uint8_t *cpu = hostAt(off);
++            if (m_haveRef && std::memcmp(cpu, ref + off, kPage) == 0)
++                continue;
++            std::memcpy(up + off, cpu, kPage);
++            if (!regions.empty() && regions.back().srcOffset + regions.back().size == off)
++                regions.back().size += kPage;
++            else
++                regions.push_back({off, off, kPage});
++            m_stat.upBytes += kPage;
++        }
++        if (!regions.empty())
++        {
++            vkCmdCopyBuffer(cb, m_up.buf, m_vramBuf.buf, uint32_t(regions.size()), regions.data());
++            shaderBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
++                          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
++        }
++        if (clearDirty)
++            m_cpuDirty = false;
++        // the GPU copy now equals the host image: keep the reference in step for the next diff
++        if (m_haveRef)
++            for (const VkBufferCopy &r : regions)
++                std::memcpy(ref + r.srcOffset, up + r.srcOffset, r.size);
++    }
++
++    void submit(VkCommandBuffer cb, VkFence fence)
++    {
++        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
++        si.commandBufferCount = 1;
++        si.pCommandBuffers = &cb;
++        std::lock_guard<std::mutex> lock(m_queueMutex);
++        VkResult r = vkQueueSubmit(m_queue, 1, &si, fence);
++        if (r != VK_SUCCESS)
++            std::fprintf(stderr, "[gs:vk] vkQueueSubmit: %s\n", res(r));
++    }
++
++    void harvest(Slot &s)
++    {
++        if (!s.pending)
++            return;
++        s.pending = false;
++        if (!m_timestamps)
++            return;
++        uint64_t ts[2] = {0, 0};
++        const uint32_t q0 = uint32_t(&s - m_slots.data()) * 2u;
++        if (vkGetQueryPoolResults(m_dev, m_queries, q0, 2, sizeof(ts), ts, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && ts[1] > ts[0])
++        {
++            const uint64_t ns = uint64_t(double(ts[1] - ts[0]) * double(m_props.limits.timestampPeriod));
++            m_gpuNs.fetch_add(ns, std::memory_order_relaxed);
++        }
++    }
++
++    void pollSnapshots()
++    {
++        for (int k = 0; k < kSnapSlots; ++k)
++        {
++            Snap &s = m_snaps[k];
++            if (s.busy && vkGetFenceStatus(m_dev, s.fence) == VK_SUCCESS)
++            {
++                s.busy = false;
++                if (s.seq > m_snapDoneSeq)
++                {
++                    m_snapDoneSeq = s.seq;
++                    m_snapLatest.store(k, std::memory_order_release);
++                }
++            }
++        }
++    }
++
++    void report()
++    {
++        if (!m_timing)
++            return;
++        const auto now = clk::now();
++        const double dt = secs(m_lastReport, now);
++        if (dt < 2.0)
++            return;
++        const uint64_t gpu = m_gpuNs.load();
++        const uint64_t n = m_stat.submits - m_last.submits;
++        std::fprintf(stderr,
++                     "[gs:vk] %.1fs cb=%llu (%.0f/s) verts/cb=%.0f passes/cb=%.1f gpu/cb=%.0fus gpu busy %.0f%% | blocked %llu "
++                     "%.0f ms | waitIdle %llu %.0f ms | up %.1f MB down %.1f MB\n",
++                     dt, (unsigned long long)n, n / dt, n ? double(m_stat.vertices - m_last.vertices) / n : 0.0,
++                     n ? double(m_stat.passes - m_last.passes) / n : 0.0, n ? double(gpu - m_lastGpu) / n / 1e3 : 0.0,
++                     100.0 * double(gpu - m_lastGpu) / (dt * 1e9), (unsigned long long)(m_stat.blocked - m_last.blocked),
++                     (m_stat.blockedS - m_last.blockedS) * 1e3, (unsigned long long)(m_stat.waitIdle - m_last.waitIdle),
++                     (m_stat.waitIdleS - m_last.waitIdleS) * 1e3, (m_stat.upBytes - m_last.upBytes) / 1e6,
++                     (m_stat.downBytes - m_last.downBytes) / 1e6);
++        m_last = m_stat;
++        m_lastGpu = gpu;
++        m_lastReport = now;
++    }
++
++    int m_forceMirror = -1; // -1 auto, 0 import, 1 mirror
++    VkInstance m_inst = VK_NULL_HANDLE;
++    VkPhysicalDevice m_pd = VK_NULL_HANDLE;
++    VkPhysicalDeviceProperties m_props{};
++    VkDevice m_dev = VK_NULL_HANDLE;
++    VkQueue m_queue = VK_NULL_HANDLE;
++    uint32_t m_qf = 0;
++    VkCommandPool m_pool = VK_NULL_HANDLE;
++    VkDescriptorSetLayout m_dsl = VK_NULL_HANDLE;
++    VkDescriptorPool m_dpool = VK_NULL_HANDLE;
++    VkPipelineLayout m_layout = VK_NULL_HANDLE;
++    VkPipeline m_pipe = VK_NULL_HANDLE, m_pipeHi = VK_NULL_HANDLE;
++    VkQueryPool m_queries = VK_NULL_HANDLE;
++    bool m_interlock = false, m_smallStores = false, m_mirror = false, m_timestamps = false, m_optimize = true, m_fullRt = false;
++    bool m_timing = false, m_precise = false;
++    std::string m_defines, m_expDefines;
++
++    uint8_t *m_cpuVram = nullptr, *m_cpuHi = nullptr;
++    uint32_t m_vramSize = 0, m_scale = 1;
++    size_t m_total = 0; // bytes of the GPU buffer: m_vramSize * scale^2
++    Buffer m_vramBuf, m_swz, m_up, m_down;
++    bool m_cpuDirty = true, m_gpuDirty = false, m_haveRef = false;
++    VkCommandBuffer m_syncCb = VK_NULL_HANDLE;
++    VkFence m_syncFence = VK_NULL_HANDLE;
++
++    std::vector<Slot> m_slots;
++    int m_inFlight = 3, m_next = 0;
++    std::mutex m_mutex, m_queueMutex;
++
++    Snap m_snaps[kSnapSlots];
++    std::atomic<int> m_snapLatest{-1};
++    uint64_t m_snapSeq = 0, m_snapDoneSeq = 0;
++    int m_snapNext = 0;
++
++    std::atomic<uint64_t> m_gpuNs{0};
++    struct Stats
++    {
++        uint64_t submits = 0, vertices = 0, passes = 0, blocked = 0, waitIdle = 0;
++        double blockedS = 0, waitIdleS = 0, upBytes = 0, downBytes = 0;
++    } m_stat, m_last;
++    uint64_t m_lastGpu = 0;
++    clk::time_point m_t0, m_lastReport;
++    char m_name[256] = "Vulkan";
++};
++} // namespace
++
++GSHw::Device *GSHw::CreateVulkanDevice()
++{
++    // PS2X_GS_VK_MIRROR: 1 = mirrored local memory (the discrete-GPU path), 0 = imported host memory; unset = auto
++    const char *m = std::getenv("PS2X_GS_VK_MIRROR");
++    return new VulkanDevice(m && *m ? (*m == '0' ? 0 : 1) : -1);
++}
+diff --git a/ps2xRuntime/src/lib/gs/hw/gs_vk_util.h b/ps2xRuntime/src/lib/gs/hw/gs_vk_util.h
+new file mode 100644
+index 0000000..d348fab
+--- /dev/null
++++ b/ps2xRuntime/src/lib/gs/hw/gs_vk_util.h
+@@ -0,0 +1,204 @@
++#pragma once
++// pes6-recomp patch (Vulkan): small helpers of the Vulkan GS device (docs/GS_VULKAN.md).
++#include <vulkan/vulkan.h>
++#include <shaderc/shaderc.h>
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++namespace vku
++{
++inline const char *res(VkResult r)
++{
++    switch (r)
++    {
++    case VK_SUCCESS: return "VK_SUCCESS";
++    case VK_ERROR_OUT_OF_HOST_MEMORY: return "OUT_OF_HOST_MEMORY";
++    case VK_ERROR_OUT_OF_DEVICE_MEMORY: return "OUT_OF_DEVICE_MEMORY";
++    case VK_ERROR_INITIALIZATION_FAILED: return "INITIALIZATION_FAILED";
++    case VK_ERROR_DEVICE_LOST: return "DEVICE_LOST";
++    case VK_ERROR_EXTENSION_NOT_PRESENT: return "EXTENSION_NOT_PRESENT";
++    case VK_ERROR_FEATURE_NOT_PRESENT: return "FEATURE_NOT_PRESENT";
++    case VK_ERROR_INCOMPATIBLE_DRIVER: return "INCOMPATIBLE_DRIVER";
++    case VK_ERROR_INVALID_EXTERNAL_HANDLE: return "INVALID_EXTERNAL_HANDLE";
++    default: return "VkResult?";
++    }
++}
++#define VKU_CHECK(x)                                                                                                   \
++    do                                                                                                                 \
++    {                                                                                                                  \
++        VkResult r_ = (x);                                                                                             \
++        if (r_ != VK_SUCCESS)                                                                                          \
++        {                                                                                                              \
++            std::fprintf(stderr, "[vk] %s failed: %s (%d) at %s:%d\n", #x, vku::res(r_), int(r_), __FILE__, __LINE__);  \
++            return false;                                                                                              \
++        }                                                                                                              \
++    } while (0)
++
++inline bool hasExt(const std::vector<VkExtensionProperties> &l, const char *n)
++{
++    for (const auto &e : l)
++        if (std::strcmp(e.extensionName, n) == 0)
++            return true;
++    return false;
++}
++
++// GLSL -> SPIR-V (shaderc). Returns an empty vector and prints the log on failure.
++inline std::vector<uint32_t> compileGlsl(const std::string &src, shaderc_shader_kind kind, const char *name, bool optimize = true)
++{
++    shaderc_compiler_t c = shaderc_compiler_initialize();
++    shaderc_compile_options_t o = shaderc_compile_options_initialize();
++    shaderc_compile_options_set_target_env(o, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
++    shaderc_compile_options_set_optimization_level(o, optimize ? shaderc_optimization_level_performance
++                                                               : shaderc_optimization_level_zero);
++    shaderc_compilation_result_t r = shaderc_compile_into_spv(c, src.data(), src.size(), kind, name, "main", o);
++    std::vector<uint32_t> out;
++    if (shaderc_result_get_compilation_status(r) != shaderc_compilation_status_success)
++        std::fprintf(stderr, "[vk] shader %s: %s\n", name, shaderc_result_get_error_message(r));
++    else
++    {
++        const size_t n = shaderc_result_get_length(r);
++        out.resize(n / 4);
++        std::memcpy(out.data(), shaderc_result_get_bytes(r), n);
++    }
++    shaderc_result_release(r);
++    shaderc_compile_options_release(o);
++    shaderc_compiler_release(c);
++    return out;
++}
++
++// Marks every float add/sub/multiply of a SPIR-V module NoContraction (as GLSL `precise` would), so that the driver
++// cannot fuse a*b+c into an FMA: the C++ renderer and Metal (MTLMathModeSafe) evaluate them as separate roundings,
++// and the GS shader's barycentrics, STQ and float-float Z must match them bit for bit (docs/GS_VULKAN.md).
++inline void spvNoContraction(std::vector<uint32_t> &spv)
++{
++    if (spv.size() < 5)
++        return;
++    std::vector<uint32_t> ids;
++    size_t insertAt = 0;
++    for (size_t i = 5; i < spv.size();)
++    {
++        const uint32_t wc = spv[i] >> 16, op = spv[i] & 0xFFFFu;
++        if (wc == 0)
++            return;
++        // first type/constant/global declaration: the annotation section ends before it
++        if (!insertAt && ((op >= 19 && op <= 39) || (op >= 41 && op <= 52) || op == 59))
++            insertAt = i;
++        if ((op == 129 || op == 131 || op == 133 || op == 142) && wc >= 4) // OpFAdd OpFSub OpFMul OpVectorTimesScalar
++            ids.push_back(spv[i + 2]);
++        i += wc;
++    }
++    if (!insertAt || ids.empty())
++        return;
++    std::vector<uint32_t> deco;
++    deco.reserve(ids.size() * 3);
++    for (uint32_t id : ids)
++    {
++        deco.push_back((3u << 16) | 71u); // OpDecorate
++        deco.push_back(id);
++        deco.push_back(42u); // NoContraction
++    }
++    spv.insert(spv.begin() + std::ptrdiff_t(insertAt), deco.begin(), deco.end());
++}
++
++struct Buffer
++{
++    VkBuffer buf = VK_NULL_HANDLE;
++    VkDeviceMemory mem = VK_NULL_HANDLE;
++    void *map = nullptr;
++    VkDeviceSize size = 0;
++};
++
++inline int findMemType(VkPhysicalDevice pd, uint32_t bits, VkMemoryPropertyFlags want)
++{
++    VkPhysicalDeviceMemoryProperties mp;
++    vkGetPhysicalDeviceMemoryProperties(pd, &mp);
++    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
++        if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want)
++            return int(i);
++    return -1;
++}
++
++// host-visible coherent buffer (on a discrete GPU this is system memory; fine for per-batch arrays)
++inline bool makeBuffer(VkDevice d, VkPhysicalDevice pd, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props,
++                       Buffer &b)
++{
++    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
++    bi.size = size;
++    bi.usage = usage;
++    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
++    VKU_CHECK(vkCreateBuffer(d, &bi, nullptr, &b.buf));
++    VkMemoryRequirements mr;
++    vkGetBufferMemoryRequirements(d, b.buf, &mr);
++    int t = findMemType(pd, mr.memoryTypeBits, props);
++    if (t < 0)
++    {
++        std::fprintf(stderr, "[vk] no memory type for flags 0x%x\n", props);
++        return false;
++    }
++    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
++    ai.allocationSize = mr.size;
++    ai.memoryTypeIndex = uint32_t(t);
++    VKU_CHECK(vkAllocateMemory(d, &ai, nullptr, &b.mem));
++    VKU_CHECK(vkBindBufferMemory(d, b.buf, b.mem, 0));
++    if (props & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
++        VKU_CHECK(vkMapMemory(d, b.mem, 0, VK_WHOLE_SIZE, 0, &b.map));
++    b.size = size;
++    return true;
++}
++inline void freeBuffer(VkDevice d, Buffer &b)
++{
++    if (b.map)
++        vkUnmapMemory(d, b.mem);
++    if (b.buf)
++        vkDestroyBuffer(d, b.buf, nullptr);
++    if (b.mem)
++        vkFreeMemory(d, b.mem, nullptr);
++    b = Buffer{};
++}
++
++// MoltenVK: no fast math (the GS shader's float-float Z arithmetic and the bit-identity with the CPU need IEEE
++// behaviour, as MTLMathModeSafe in the Metal device). Must be set before the instance is created.
++inline void moltenVkDefaults()
++{
++#ifdef __APPLE__
++    setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0", 0);
++#endif
++}
++
++inline bool createInstance(VkInstance &inst, bool quiet = false)
++{
++    moltenVkDefaults();
++    uint32_t n = 0;
++    vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
++    std::vector<VkExtensionProperties> exts(n);
++    vkEnumerateInstanceExtensionProperties(nullptr, &n, exts.data());
++    std::vector<const char *> want;
++    VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
++    if (hasExt(exts, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME))
++    {
++        want.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
++        ci.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
++    }
++    if (hasExt(exts, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME))
++        want.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
++    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
++    app.pApplicationName = "pes6-recomp-gs";
++    app.apiVersion = VK_API_VERSION_1_3;
++    ci.pApplicationInfo = &app;
++    ci.enabledExtensionCount = uint32_t(want.size());
++    ci.ppEnabledExtensionNames = want.data();
++    VkResult r = vkCreateInstance(&ci, nullptr, &inst);
++    if (r != VK_SUCCESS)
++    {
++        if (!quiet)
++            std::fprintf(stderr, "[vk] vkCreateInstance: %s\n", res(r));
++        return false;
++    }
++    return true;
++}
++} // namespace vku

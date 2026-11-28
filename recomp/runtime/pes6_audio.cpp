@@ -113,6 +113,7 @@ namespace
                      1000.0 * static_cast<double>(o.speakers ? fill : 0u) / kRate, static_cast<double>(o.wavFrames) / kRate);
     }
 
+    std::atomic<bool> g_muted{false};
     // game thread
     void sink(const int16_t *stereo, size_t frames, void *)
     {
@@ -127,7 +128,7 @@ namespace
                 writeWavHeader(o.wav, o.wavFrames);
             }
         }
-        if (o.speakers)
+        if (o.speakers && !g_muted.load(std::memory_order_relaxed))
         {
             const uint64_t w = o.writePos.load(std::memory_order_relaxed);
             const uint64_t r = o.readPos.load(std::memory_order_acquire);
@@ -271,6 +272,11 @@ namespace pes6
 #else
         std::fprintf(stderr, "[audio] this runtime has no SPU2 emulation (ps2recomp-audio.patch not applied)\n");
 #endif
+    }
+
+    void setAudioMuted(bool muted)
+    {
+        g_muted.store(muted, std::memory_order_relaxed);
     }
 
     void shutdownAudio()

@@ -1,0 +1,6 @@
+diff -ruN -x .git PS2Recomp.base/.pes6_patch_sha PS2Recomp/.pes6_patch_sha
+--- PS2Recomp.base/.pes6_patch_sha	2026-11-28 03:21:40
++++ PS2Recomp/.pes6_patch_sha	2026-11-27 13:04:27
+@@ -1 +1 @@
+-03dbb80afe5c1a48acbc8dc86975fcee8b8c2ed2
++99201e312cb3eb53238e8ff0038542b538460d48

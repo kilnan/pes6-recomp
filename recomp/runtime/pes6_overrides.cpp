@@ -5,13 +5,21 @@
 #include "ps2_stubs.h"
 #include "ps2_syscalls.h"
 #include "runtime/ee_scheduler.h"
+#include "Stubs/Pad.h"
+#include "runtime/gs/gs_record.h"
 
 #include <array>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <chrono>
+#include "pes6_audio.h"
 #include <utility>
+
+extern "C" void ps2xSetVblankTurboPeriod(uint64_t microseconds); // EeScheduler.cpp (pes6-recomp patch)
+void gsHwNoteFrameStart(); // gs_hw_renderer.cpp (runtime, private header gs_hw_present.h)
+extern "C" void ps2xPadHostMute(bool muted); // ps2_pad.cpp (pes6-recomp patch)
 
 namespace pes6
 {
@@ -115,7 +123,7 @@ namespace pes6
             if (++p.calls <= g_probeMax)
                 std::cerr << "[pes6:probe] vb" << runtime->eeScheduler().currentVSyncTick() << " t" << runtime->eeScheduler().currentThreadId() << " 0x" << std::hex << p.addr << " #" << std::dec << p.calls << std::hex << " a0=0x" << GPR_U32(ctx, 4)
                           << " a1=0x" << GPR_U32(ctx, 5) << " a2=0x" << GPR_U32(ctx, 6) << " a3=0x" << GPR_U32(ctx, 7) << " ra=0x"
-                          << GPR_U32(ctx, 31) << " sp=0x" << GPR_U32(ctx, 29) << " s0=0x" << GPR_U32(ctx, 16) << " s2=0x" << GPR_U32(ctx, 18)
+                          << GPR_U32(ctx, 31) << " sp=0x" << GPR_U32(ctx, 29) << " s0=0x" << GPR_U32(ctx, 16) << " s1=0x" << GPR_U32(ctx, 17) << " s2=0x" << GPR_U32(ctx, 18)
                           << " s5=0x" << GPR_U32(ctx, 21) << std::dec << std::endl;
             // PES6_PROBE_EVERY=<n>: every n-th call, also print f12/f13 and the first 8 floats behind a0..a3 and t0.
             static const uint64_t probeEvery = std::getenv("PES6_PROBE_EVERY") ? std::strtoull(std::getenv("PES6_PROBE_EVERY"), nullptr, 10) : 0u;
@@ -344,6 +352,275 @@ namespace pes6
             });
             std::cerr << "[pes6] override 0x14AAA0: frame interval " << (s_max ? "capped to " + std::to_string(s_max) : std::string("logged"))
                       << " (PES6_FRAME_INTERVAL_MAX/_LOG)" << std::endl;
+        }
+        // 16:9 (PES6_WIDE=1, docs/NATIVE_PORT.md §3.8): the renderer shows 4/3 more width, but the game culls whole models
+        // and parts against the 4:3 frustum. 0x142B80 (per camera) builds the cull/clip matrices from the view-to-screen
+        // matrix 0x3FB1B0: x scale 2*focal/width into 0x4FDFF0 (model block 0x4FDF00 +0xF0, the "screen" frustum of the
+        // model test 0x1420F0 and of the full-clipping kernels) and 0x4FE030 (the part test 0x142090 -> 0x134120,
+        // vclipw on box corners). Scaling those two x entries by PES6_WIDE_XS (0.75) widens culling and clipping to
+        // 16:9; the projection itself (0x4FDFD0, 0x3FB1B0) and the guard band (0x4FE010) are left as they are.
+        // PES6_WIDE_CULL=0 keeps the game's 4:3 culling (to compare).
+        // Only with the own target (PES6_OWN_TARGET), the one place the renderer draws 16:9.
+        if (const char *w = std::getenv("PES6_WIDE"), *ot = std::getenv("PES6_OWN_TARGET");
+            w && *w && *w != '0' && ot && *ot && *ot != '0' && runtime.hasFunction(0x00142B80u) &&
+            !(std::getenv("PES6_WIDE_CULL") && std::string(std::getenv("PES6_WIDE_CULL")) == "0"))
+        {
+            static PS2Runtime::RecompiledFunction s_cullOrig = runtime.lookupFunction(0x00142B80u);
+            static const float s_xs = std::getenv("PES6_WIDE_XS") ? float(std::atof(std::getenv("PES6_WIDE_XS"))) : 0.75f;
+            runtime.replaceFunction(0x00142B80u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                s_cullOrig(rdram, ctx, rt);
+                for (uint32_t a : {0x004FDFF0u, 0x004FE030u})
+                {
+                    float x = 0.0f;
+                    std::memcpy(&x, rdram + a, 4);
+                    x *= s_xs;
+                    std::memcpy(rdram + a, &x, 4);
+                }
+            });
+            std::cerr << "[pes6] override 0x142B80: culling frustum widened to 16:9 (PES6_WIDE, x scale " << s_xs << ")" << std::endl;
+            // PES6_WIDE_CULL_LOG=1 (diagnostic): the model test 0x1420F0 run twice, with the 4:3 and the 16:9 screen x
+            // scale (the draw context *(gp-0x5B74) +0xF0, copied from 0x4FDFF0 by 0x142ED0/0x1428B0), counting the
+            // models the game culls at 4:3 that are in the 16:9 view
+            if (std::getenv("PES6_WIDE_CULL_LOG") && runtime.hasFunction(0x001420F0u))
+            {
+                static PS2Runtime::RecompiledFunction s_testOrig = runtime.lookupFunction(0x001420F0u);
+                runtime.replaceFunction(0x001420F0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    static uint64_t tests = 0, cull43 = 0, cullW = 0, saved = 0, lastVb = 0;
+                    uint32_t dc = 0;
+                    std::memcpy(&dc, rdram + ((GPR_U32(ctx, 28) - 0x5B74u) & 0x01FFFFFFu), 4);
+                    dc &= 0x01FFFFFFu;
+                    float xw = 0.0f;
+                    std::memcpy(&xw, rdram + dc + 0xF0u, 4);
+                    const R5900Context in = *ctx;
+                    const float x43 = xw / s_xs;
+                    std::memcpy(rdram + dc + 0xF0u, &x43, 4);
+                    s_testOrig(rdram, ctx, rt);
+                    const bool c43 = GPR_U32(ctx, 2) != 0u;
+                    *ctx = in;
+                    std::memcpy(rdram + dc + 0xF0u, &xw, 4);
+                    s_testOrig(rdram, ctx, rt);
+                    const bool cw = GPR_U32(ctx, 2) != 0u;
+                    ++tests;
+                    cull43 += c43;
+                    cullW += cw;
+                    saved += c43 && !cw;
+                    const uint64_t vb = rt->eeScheduler().currentVSyncTick();
+                    if (vb >= lastVb + 250u)
+                    {
+                        std::fprintf(stderr, "[pes6:widecull] vb%llu model tests %llu: culled at 4:3 %llu, at 16:9 %llu, drawn only with 16:9 %llu\n",
+                                     (unsigned long long)vb, (unsigned long long)tests, (unsigned long long)cull43,
+                                     (unsigned long long)cullW, (unsigned long long)saved);
+                        tests = cull43 = cullW = saved = 0;
+                        lastVb = vb;
+                    }
+                });
+            }
+            // and the part test 0x142090 (-> 0x134120, the 8 box corners through ctx+0x50 = the part matrix 0x4FE030 x the
+            // model's): the 4:3 run with the x of the four rows of ctx+0x50 scaled back (clip x = their x components)
+            if (std::getenv("PES6_WIDE_CULL_LOG") && runtime.hasFunction(0x00142090u))
+            {
+                static PS2Runtime::RecompiledFunction s_partOrig = runtime.lookupFunction(0x00142090u);
+                runtime.replaceFunction(0x00142090u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    static uint64_t tests = 0, cull43 = 0, cullW = 0, saved = 0, lastVb = 0;
+                    uint32_t dc = 0;
+                    std::memcpy(&dc, rdram + ((GPR_U32(ctx, 28) - 0x5B74u) & 0x01FFFFFFu), 4);
+                    dc &= 0x01FFFFFFu;
+                    float xw[4];
+                    for (int r = 0; r < 4; ++r)
+                        std::memcpy(&xw[r], rdram + dc + 0x50u + 16u * r, 4);
+                    const R5900Context in = *ctx;
+                    for (int r = 0; r < 4; ++r)
+                    {
+                        const float x43 = xw[r] / s_xs;
+                        std::memcpy(rdram + dc + 0x50u + 16u * r, &x43, 4);
+                    }
+                    s_partOrig(rdram, ctx, rt);
+                    const bool c43 = GPR_U32(ctx, 2) != 0u;
+                    *ctx = in;
+                    for (int r = 0; r < 4; ++r)
+                        std::memcpy(rdram + dc + 0x50u + 16u * r, &xw[r], 4);
+                    s_partOrig(rdram, ctx, rt);
+                    const bool cw = GPR_U32(ctx, 2) != 0u;
+                    ++tests;
+                    cull43 += c43;
+                    cullW += cw;
+                    saved += c43 && !cw;
+                    const uint64_t vb = rt->eeScheduler().currentVSyncTick();
+                    if (vb >= lastVb + 250u)
+                    {
+                        std::fprintf(stderr, "[pes6:widecull] vb%llu part tests %llu: culled at 4:3 %llu, at 16:9 %llu, drawn only with 16:9 %llu\n",
+                                     (unsigned long long)vb, (unsigned long long)tests, (unsigned long long)cull43,
+                                     (unsigned long long)cullW, (unsigned long long)saved);
+                        tests = cull43 = cullW = saved = 0;
+                        lastVb = vb;
+                    }
+                });
+            }
+        }
+        // Session 44: the scene dispatcher 0x17A3C0 runs once per main-loop frame in every scene; the scene stack
+        // (0x510FD0, 3 levels of {id, frames}) says where the game is: level 0 = 1 the PAL 50/60 Hz dialog
+        // (bootset.ovl), 2 boot (memory card), 3 title.ovl (KONAMI and JFA logos, then "PRESS ANY BUTTON"), 4 menus.
+        // PES6_SCENE_LOG=1 logs every change of the three levels. PES6_SKIP_INTRO=1 answers the PAL dialog with its
+        // default "Start Game" (PAL 50 Hz, or the mode chosen there before) and skips the logos to the title screen, by
+        // pressing Cross/Start on controller 1 for the game (the game's own code reacts, nothing is patched); a real
+        // pad stays usable in between. PES6_SKIP_INTRO=title also presses through the title screen to the main menu.
+        // PES6_GS_RECORD_SCENE=<scene>[.<level 1>][+<vblanks>] (with PS2X_GS_RECORD_START=armed): start the GS recording
+        // (docs/GS_RECORD_REPLAY.md) that many vblanks after the scene stack first shows that scene, e.g. 8+300 =
+        // 6 s into the match (level 0 = 8), whatever the boot and the entrance took.
+        // PES6_LOAD_TURBO=1 (or a rate in Hz, default 300; docs/LOADING_TIMES.md): while the scene stack shows a loading
+        // or transition scene (level 0: 0/2 boot, memory card and logos; 9 pre-match; not 1, the PAL dialog, nor a scene waiting for input), the vblank rate is
+        // raised (ps2xSetVblankTurboPeriod, EeScheduler.cpp), the speakers are muted and the host pads/keyboard read as
+        // released (ps2xPadHostMute: a key held would repeat for many guest frames); back to normal in the title
+        // screen, the menus and the match. Scripted/override input (PES6_SKIP_INTRO, pad scripts) still goes through.
+        if (std::getenv("PES6_SCENE_LOG") != nullptr || std::getenv("PES6_SKIP_INTRO") != nullptr ||
+            std::getenv("PES6_GS_RECORD_SCENE") != nullptr || std::getenv("PES6_LOAD_TURBO") != nullptr ||
+            std::getenv("PES6_LOWLAT") != nullptr || std::getenv("PES6_INTERP") != nullptr)
+        {
+            static PS2Runtime::RecompiledFunction s_sceneOrig = runtime.lookupFunction(0x0017A3C0u);
+            runtime.replaceFunction(0x0017A3C0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                static const bool log = std::getenv("PES6_SCENE_LOG") != nullptr;
+                static const char *skipEnv = std::getenv("PES6_SKIP_INTRO");
+                static const bool skip = skipEnv != nullptr && *skipEnv != '\0' && std::strcmp(skipEnv, "0") != 0;
+                static const bool skipTitle = skip && std::strcmp(skipEnv, "title") == 0;
+                // latency study (NATIVE_PORT.md 2.20): a main-loop frame starts here (the pad was read just before)
+                static const bool noteStart = std::getenv("PES6_LOWLAT") != nullptr || std::getenv("PES6_INTERP") != nullptr;
+                if (noteStart)
+                    gsHwNoteFrameStart();
+                uint32_t st[6];
+                std::memcpy(st, rdram + 0x00510FD0u, sizeof(st));
+                const uint64_t vb = rt->eeScheduler().currentVSyncTick();
+                static uint32_t last[3] = {~0u, ~0u, ~0u};
+                if (log && (st[0] != last[0] || st[2] != last[1] || st[4] != last[2]))
+                    std::fprintf(stderr, "[pes6:scene] vb%llu scene %u/%u/%u (frames %u/%u/%u)\n", (unsigned long long)vb,
+                                 st[0], st[2], st[4], st[1], st[3], st[5]);
+                last[0] = st[0]; last[1] = st[2]; last[2] = st[4];
+                static const double turboHz = [] {
+                    const char *t = std::getenv("PES6_LOAD_TURBO");
+                    if (!t || !*t || std::strcmp(t, "0") == 0)
+                        return 0.0;
+                    const double hz = std::atof(t);
+                    return hz > 1.5 ? std::min(std::max(hz, 60.0), 2000.0) : 300.0;
+                }();
+                if (turboHz > 0.0)
+                {
+                    static bool turbo = false;
+                    static uint64_t since = 0;
+                    static std::chrono::steady_clock::time_point sinceWall;
+                    // Scene 1 is the PAL 50/60 Hz dialog: it waits for the player, so no turbo there. Any other turbo
+                    // scene that stays unchanged for 2 s of wall time is also waiting for input (a memory card prompt,
+                    // ...): drop the turbo until the scene changes, so the pad works and the cursor does not race.
+                    static uint32_t key[3] = {~0u, ~0u, ~0u};
+                    static std::chrono::steady_clock::time_point keyWall = std::chrono::steady_clock::now();
+                    static bool stalled = false;
+                    const auto nowKey = std::chrono::steady_clock::now();
+                    if (st[0] != key[0] || st[2] != key[1] || st[4] != key[2])
+                    {
+                        key[0] = st[0]; key[1] = st[2]; key[2] = st[4];
+                        keyWall = nowKey;
+                        stalled = false;
+                    }
+                    else if (turbo && !stalled && std::chrono::duration<double>(nowKey - keyWall).count() > 2.0)
+                    {
+                        stalled = true;
+                        std::fprintf(stderr, "[pes6] load turbo: scene %u/%u/%u waits for input, back to normal\n", st[0], st[2], st[4]);
+                    }
+                    const bool want = !stalled && ((st[0] <= 2u && st[0] != 1u) || st[0] == 9u);
+                    if (want != turbo)
+                    {
+                        turbo = want;
+                        ps2xSetVblankTurboPeriod(want ? static_cast<uint64_t>(1000000.0 / turboHz + 0.5) : 0u);
+                        pes6::setAudioMuted(want);
+                        ps2xPadHostMute(want);
+                        const auto now = std::chrono::steady_clock::now();
+                        if (want)
+                        {
+                            since = vb;
+                            sinceWall = now;
+                        }
+                        std::fprintf(stderr, "[pes6] load turbo %s: vb%llu scene %u/%u%s\n", want ? "on" : "off", (unsigned long long)vb, st[0], st[2],
+                                     want ? "" : (" (" + std::to_string(vb - since) + " vblanks in " +
+                                                  std::to_string(std::chrono::duration<double>(now - sinceWall).count()) + " s)").c_str());
+                    }
+                }
+                static const char *recScene = std::getenv("PES6_GS_RECORD_SCENE");
+                if (recScene != nullptr)
+                {
+                    static bool armed = false;
+                    static const int want0 = std::atoi(recScene);
+                    static const char *dot = std::strchr(recScene, '.');
+                    static const int want1 = dot ? std::atoi(dot + 1) : -1;
+                    static const char *plus = std::strchr(recScene, '+');
+                    static const uint64_t delay = plus ? std::strtoull(plus + 1, nullptr, 10) : 0u;
+                    if (!armed && int(st[0]) == want0 && (want1 < 0 || int(st[2]) == want1))
+                    {
+                        armed = true;
+                        gsRecordArm(vb + delay);
+                    }
+                }
+                if (skip)
+                {
+                    // one press = 6 vblanks held, then released for at least 6, at most one every 30 vblanks; only in the
+                    // intro scenes, and never once the menus (scene 4) were reached
+                    static bool done = false;
+                    static uint64_t pressUntil = 0, nextPress = 0;
+                    static bool pressing = false;
+                    uint16_t want = 0;
+                    if (!done)
+                    {
+                        if (st[0] >= 4u && st[0] != 100u)
+                            done = true;
+                        else if (st[0] == 1u && st[1] >= 30u)
+                            want = 1u << 14; // Cross: "Start Game" on the PAL dialog
+                        else if (st[0] == 2u && st[2] == 3u)
+                        {
+                            // KONAMI / JFA logos (boot scene step 3, title.ovl 0x900E20). Its state is at
+                            // *(gp - 0x4D60) = *0x3EA610: +4 display timer, +8 logo index, +12 phase (1 fade in, 2 shown,
+                            // 3 fade out, 4 done). In phase 2 a logo ends when the timer reaches the logo's duration
+                            // (table 0x901C10); Cross would do the same, but neither logo allows it (flag bit 0 clear).
+                            // Set the timer to its end: the game's own fade-out and next-logo code then runs.
+                            uint32_t logo = 0, phase = 0;
+                            std::memcpy(&logo, rdram + 0x003EA610u, 4);
+                            if (logo >= 0x00100000u && logo < 0x01FF0000u)
+                            {
+                                std::memcpy(&phase, rdram + logo + 12u, 4);
+                                uint32_t timer = 0;
+                                std::memcpy(&timer, rdram + logo + 4u, 4);
+                                if (phase == 2u && timer < 0x10000u)
+                                {
+                                    timer = 0x10000u;
+                                    std::memcpy(rdram + logo + 4u, &timer, 4);
+                                    uint32_t index = 0;
+                                    std::memcpy(&index, rdram + logo + 8u, 4);
+                                    std::fprintf(stderr, "[pes6] skip intro: vb%llu logo %u ended\n", (unsigned long long)vb, index);
+                                }
+                            }
+                        }
+                        else if (skipTitle && st[0] == 3u && st[1] >= 30u)
+                            want = 1u << 3; // Start on "PRESS ANY BUTTON"
+                    }
+                    if (pressing && vb >= pressUntil)
+                    {
+                        ps2_stubs::clearPadOverrideState();
+                        pressing = false;
+                        nextPress = vb + 24u;
+                    }
+                    else if (!pressing && want != 0u && vb >= nextPress)
+                    {
+                        ps2_stubs::setPadOverrideStateFor(0, 0, static_cast<uint16_t>(~want), 0x80u, 0x80u, 0x80u, 0x80u);
+                        pressing = true;
+                        pressUntil = vb + 6u;
+                        std::fprintf(stderr, "[pes6] skip intro: vb%llu scene %u/%u press %s\n", (unsigned long long)vb, st[0], st[2],
+                                     want == (1u << 14) ? "Cross" : "Start");
+                    }
+                    if (done && pressing)
+                    {
+                        ps2_stubs::clearPadOverrideState();
+                        pressing = false;
+                    }
+                }
+                s_sceneOrig(rdram, ctx, rt);
+            });
+            std::cerr << "[pes6] override 0x17A3C0: scene dispatcher (PES6_SCENE_LOG / PES6_SKIP_INTRO)" << std::endl;
         }
         unsigned n = 0;
         for (size_t i = 0; i < sizeof(k_sdk) / sizeof(k_sdk[0]) && i < kMaxSdk; ++i)

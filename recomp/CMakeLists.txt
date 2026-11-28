@@ -17,6 +17,15 @@ foreach(img IN LISTS PES6_IMAGES)
 endforeach()
 
 add_executable(pes6_headless harness/main.cpp runtime/pes6_images.cpp runtime/pes6_overrides.cpp runtime/pes6_iso.cpp runtime/pes6_audio.cpp runtime/pes6_state.cpp runtime/pes6_mtap.cpp ${GEN_SOURCES})
+# Native rendering layer (docs/NATIVE_PORT.md): built in by default (runtime switch PES6_NATIVE=off turns it off);
+# the runtime hooks it needs are in ext (recomp/patches/ps2recomp-local.patch, from native-wip.patch).
+option(PES6_NATIVE_LAYER "build the native rendering layer (PES6_ATTRIB / PES6_NATIVE)" ON)
+if(PES6_NATIVE_LAYER)
+    target_sources(pes6_headless PRIVATE runtime/pes6_native.cpp runtime/pes6_native_objects.cpp)
+    target_compile_definitions(pes6_headless PRIVATE PES6_NATIVE_LAYER=1)
+    # -ffp-contract=off: the host arithmetic copies the VU's separate multiply and add (no fused multiply-add)
+    set_source_files_properties(runtime/pes6_native.cpp runtime/pes6_native_objects.cpp PROPERTIES COMPILE_OPTIONS "-O2;-ffp-contract=off")
+endif()
 target_include_directories(pes6_headless PRIVATE
     runtime
     "${PES6_ROOT}/work/gen"
@@ -36,3 +45,20 @@ target_link_libraries(pes6_headless PRIVATE
     "-framework CoreAudio" "-framework AudioToolbox" "-framework CoreFoundation"
     "-framework Metal" "-framework QuartzCore" "-framework GameController" "-framework Foundation"
     z) # zlib: gzip RAM images of pes6_state.cpp (PES6_STATE_RAMDUMP)
+
+# GS trace replayer (session 44, docs/GS_RECORD_REPLAY.md): not built by default; `ninja -C work/harness-build gs_replay`.
+add_executable(gs_replay EXCLUDE_FROM_ALL tools/gs_replay.cpp)
+target_include_directories(gs_replay PRIVATE
+    "${PS2RECOMP}/ps2xRuntime/include"
+    "${PS2RECOMP}/ps2xRuntime/src/lib"
+    "${PS2RT_BUILD}/_deps/sse2neon-src")
+target_compile_definitions(gs_replay PRIVATE USE_SSE2NEON)
+target_compile_options(gs_replay PRIVATE -O2)
+target_link_libraries(gs_replay PRIVATE
+    "${PS2RT_BUILD}/ps2xRuntime/libps2_runtime.a"
+    "${PS2RT_BUILD}/ps2xIOP/libps2_iop.a"
+    "${PS2RT_BUILD}/_deps/raylib-build/raylib/libraylib.a"
+    "-framework Cocoa" "-framework IOKit" "-framework CoreVideo" "-framework OpenGL"
+    "-framework CoreAudio" "-framework AudioToolbox" "-framework CoreFoundation"
+    "-framework Metal" "-framework QuartzCore" "-framework GameController" "-framework Foundation"
+    z)

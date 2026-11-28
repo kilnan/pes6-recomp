@@ -40,8 +40,23 @@ the same disk). It is for your own use: do not share it.
 Where things are:
 - saves (the memory card): `~/Library/Application Support/PES6 Recomp/mc0/`
 - settings (volume, pad, renderer): `~/Library/Application Support/PES6 Recomp/settings.txt` (made on the first start,
-  with explanations)
+  with explanations; the settings panel below updates it)
 - log: `~/Library/Logs/PES6 Recomp/play.log` (the run before: `play.previous.log`)
+
+Settings panel: before the game, `PES 6.app` shows a small window with the main settings and a short explanation of
+each: internal resolution (`PS2X_GS_SCALE` 1/2/3; 2 is the most an M3 keeps up with in a match), picture filter
+(`PS2X_PRESENT_FILTER`: automatic, nearest, sharp, bilinear, bicubic; F1 in game), anti-aliasing (`PS2X_AA` off/fxaa;
+F2 in game), deinterlacing (`PS2X_DEINTERLACE`), match frame rate (`PES6_FRAME_INTERVAL_MAX=1` = 50/60, experimental),
+`PS2X_VU1_THREAD`, sound (`PS2X_AUDIO`, `PS2X_AUDIO_VOLUME`), keyboard (`PS2X_PAD_KEYBOARD`) and `PS2X_MULTITAP`.
+Italian or English, following the system (`PES6_LANG=it|en` fixes it). **Play** writes the choices into
+`settings.txt` (only its own lines, at the end, under `# -- settings panel (pes6-config) --`; other lines are kept) and
+starts the game; **Quit** closes without playing. With **Remember and don't ask again** the game starts directly next
+time; hold **Option** while the app starts, or run `open "PES 6.app" --args --config`, to get the panel back.
+From the repository: `recomp/play.sh --config` opens the same panel and saves to `work/settings.txt` (compiled on first
+use into `work/config-panel/`); `recomp/play.sh` applies `work/settings.txt` without asking, `--no-config` ignores it.
+Variables set in the terminal always win over the file. The panel is `recomp/app/config_panel.swift` (SwiftUI, built
+with `swiftc` from the Command Line Tools); its list of settings is the `catalogue` at the top of that file.
+Full screen is not a setting: use the window's green button.
 
 Controls:
 
@@ -118,7 +133,7 @@ change is right.
 | `recomp/runtime/` | yes | multi-image dispatch, loader hook, ISO file lookup, game overrides |
 | `recomp/harness/` | yes | headless test program, SDK binding lists, subset seeds |
 | `recomp/patches/` | yes | our changes to PS2Recomp, as patches (local, audio) |
-| `recomp/app/` | yes | the app builder (`build_app.py`, run by `Build PES6.command`), the app's launcher, the icon drawing |
+| `recomp/app/` | yes | the app builder (`build_app.py`, run by `Build PES6.command`), the app's launcher, the settings panel (`config_panel.swift`), the icon drawing |
 | `disc/` | no | your disc image (`*.iso`) |
 | `bios/` | no | your console BIOS dump, only for PCSX2 reference runs |
 | `elf/` | no | `SLES_542.03` copied from the disc |

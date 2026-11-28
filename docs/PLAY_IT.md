@@ -42,8 +42,32 @@ rende molto più veloce una nuova build dopo un aggiornamento.
 
 - salvataggi (la memory card): `~/Library/Application Support/PES6 Recomp/mc0/`
 - impostazioni (volume, pad, renderer): `~/Library/Application Support/PES6 Recomp/settings.txt` (creato al primo
-  avvio, con le spiegazioni)
+  avvio, con le spiegazioni; il pannello qui sotto lo aggiorna)
 - log: `~/Library/Logs/PES6 Recomp/play.log` (quello dell'avvio precedente: `play.previous.log`)
+
+## Il pannello delle impostazioni
+
+All'avvio, `PES 6.app` mostra prima del gioco una piccola finestra con le impostazioni principali, ognuna con una
+breve spiegazione: risoluzione interna (1×, 2×, 3×; 2× è il massimo che un M3 tiene in partita), filtro dell'immagine
+(Automatico, Pixel, Netto, Bilineare, Bicubico, MetalFX, Rete neurale; in gioco F1 lo cambia, F4 alterna la rete
+neurale e il filtro di prima), modello della rete (piccola, media, grande: la grande su un MacBook Air può rallentare
+la partita; senza i modelli in `work/neural/coreml_r3b/` il filtro resta bilineare), antialiasing (No o FXAA; in gioco F2),
+deinterlacciamento, immagini al secondo in partita (25/30 come la console, o 50/60 sperimentale), VU1 su un secondo
+thread, suono acceso o spento e volume, tastiera (insieme al controller 1, controller 2 a sé, spenta) e multitap.
+La lingua segue quella del sistema (italiano o inglese; `PES6_LANG=it` in settings.txt la fissa).
+
+- **Gioca** salva le scelte in `settings.txt` e avvia il gioco; **Esci** chiude senza giocare; **Valori predefiniti**
+  rimette tutto com'era all'inizio.
+- **Ricorda e non chiedere più**: dagli avvii successivi il gioco parte subito con le scelte salvate. Per riaprire
+  il pannello tieni premuto **Option (⌥)** mentre l'app si avvia, oppure da terminale
+  `open "PES 6.app" --args --config`.
+- Il pannello riscrive solo le sue righe (in fondo a `settings.txt`, sotto `# -- settings panel (pes6-config) --`);
+  le altre righe del file restano come sono. Una variabile impostata nel terminale vince sul file, e il pannello lo
+  segnala.
+- Da terminale, con il repository: `recomp/play.sh --config` apre lo stesso pannello e salva in `work/settings.txt`;
+  `recomp/play.sh` usa `work/settings.txt` senza chiedere; `recomp/play.sh --no-config` lo ignora.
+
+Lo schermo intero non è un'impostazione: usa il pulsante verde della finestra (o Ctrl-Cmd-F).
 
 ## Comandi
 

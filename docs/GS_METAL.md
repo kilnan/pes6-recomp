@@ -169,15 +169,104 @@ Design (the ParaLLEl-GS idea, kept inside this renderer's "local memory is the t
   fine texel rendered for it, so the display buffer is a full N-times copy of the frame.
 - CPU-side operations (local-to-local transfers, clears, single writes, uploads outside 2048x2048) run on every plane
   with one CPU backend per plane, so a copied area keeps its detail. Local-to-host (the read-back) reads plane 0.
-- Presentation: every plane is presented with the normal CPU presenter (circuits, PMODE, deinterlacing), in parallel
-  (`dispatch_apply`), and the N^2 pictures are interleaved into one `N*w x N*h` picture (`gsHwHiResFrame`), which the
-  window draws (bilinear) and the headless capture writes as `hframe_<vblank>.png` next to `frame_<vblank>.png`. The
+- Presentation: (session 39) every plane is presented with the normal CPU presenter (circuits, PMODE, deinterlacing), in
+  parallel (`dispatch_apply`), and the N^2 pictures are interleaved into one `N*w x N*h` picture (`gsHwHiResFrame`;
+  since session 42 in one pass, below), which the window draws (filter and AA: "Window picture") and the headless capture writes as `hframe_<vblank>.png` next to `frame_<vblank>.png`. The
   asynchronous snapshot also copies, from planes 1.., only the bytes the display reads.
+
+Session 42: the N^2 CPU presentations are gone. `GSCpuBackend::PresentPlanesInterleaved` does what
+`PresentFromLocalMemory` does (circuit choice, preferred source, the alpha rules of `CopyFrameToHostRgba`, PMODE
+merge with BGCOLOR/MMOD/ALP, alpha normalisation) once: the memory offsets of every displayed pixel are computed with
+the backend's own read functions (probe memories whose words hold their own index, so the offsets match by
+construction), cached per display setup, and then each plane is gathered (one `dispatch_apply` job per plane) straight
+into the interleaved picture. Cases it does not reproduce (field deinterlacing other than `off`, the black-frame
+fallback for a display at FBP 0, formats other than CT32/24/16/16S) fall back to the old per-plane presentation, with a
+log line. `PS2X_GS_HIRES_PRESENT=cpu` = the old way, `=check` = both, compared every time (log every 250 pictures):
+0 differing pictures in 2750+ comparisons (boot, menus) plus the match frames of a ×2 run. The window thread's latch at
+×2 went from ~16 ms to ~3.5 ms per vblank (most of what is left is the native plane-0 presentation and the copy).
 
 Consequences: with N > 1 native local memory holds the samples of plane 0 (a quarter-pixel off the pixel centre at
 2x) instead of the exact native rendering; the CPU read-back and the freeze frame see that (invisible), and
 `PS2X_GS_VERIFY` comparisons are only meaningful at scale 1. With N = 1 nothing of this runs: same pipeline, same
 passes; verified identical (status file, session 39).
+
+## Window picture: filter and antialiasing (session 42)
+
+The window (raylib, OpenGL) draws the presented picture (native, or the ×N picture) with
+`ps2xRuntime/src/lib/ps2_present_post.inl`, on the GPU:
+
+- **Filter** `PS2X_PRESENT_FILTER` (F1 cycles it while playing): `nearest` (default at scale 1: the old drawing, same
+  calls, verified pixel-identical), `bilinear` (default at scale ≥ 2), `sharp`, `bicubic`, `metalfx`. The three
+  shader filters read texels with `texelFetch` and weight them: `bilinear` = tent kernel, `bicubic` = Catmull-Rom,
+  both **widened by the minification ratio when the window is smaller than the picture** (a ×2 picture of 1024×1024 in
+  the default 640×448 window is shrunk ~2.3× vertically: plain hardware bilinear skips texels and the grass shimmers;
+  the widened kernel is a proper resolve, antialiasing for free). `sharp` = exact area coverage of the window pixel
+  (crisp texels, smooth borders when enlarging; a box average when shrinking).
+- **`metalfx`**: Apple's MetalFX spatial scaler (`ps2_metalfx.mm`) from the picture to the window size. MetalFX is
+  loaded at run time (`dlopen` + `NSClassFromString`, no link dependency); where it is missing the filter falls back to
+  bilinear with a log line. The picture is taken from its CPU copy (the window already has it for the texture upload),
+  upscaled asynchronously on its own command queue and shown when finished (at most one picture late; a picture is
+  dropped if the previous upscale is still running); the result is read back and uploaded as a GL texture of the window
+  size. `PS2X_AA` is not applied with it. Cost: 0.76–0.88 ms of GPU per picture (×1 → window, in the game), 0.5–7 ms
+  offline for 512×511 → 1024×1022 with the GPU shared.
+- **`neural` / `neural4`** (session 43, `ps2_neural.mm`, `docs/NEURAL_UPSCALE.md`, "In the game"): the ×1 picture through the
+  small upscaler network (Core ML, Neural Engine), ×2 or ×4, then the widened bilinear resolve to the window. Core ML
+  is loaded at run time like MetalFX; it runs on its own thread, the window shows the newest finished result (the
+  bilinear picture until the model is loaded), pictures identical to the previous one are not upscaled again. Only at
+  `PS2X_GS_SCALE=1`; no `PS2X_AA`. **F4** switches between `neural` and the filter used before it.
+- **Antialiasing** `PS2X_AA` (F2): `off` (default) | `fxaa`: FXAA 3.11 quality (preset 12, luma from RGB) at the
+  picture's own resolution into a render texture, then the filter. SMAA 1x was not done: it needs the area and search
+  lookup textures (~180 KB of data from the reference implementation) and three passes.
+- F3 toggles `PS2X_GS_TEX_FILTER=force-bilinear`; the overlay line at the top shows the three settings for 2 s.
+- `PS2X_PRESENT_STATS=1` adds `[present] window GPU (...)` (GL timer queries around the drawing, never waited for)
+  and `[present] MetalFX spatial: ... ms GPU per upscaled picture`.
+- The texture filter is set only when it changes (setting it every frame made Apple's GL stall on the freshly updated
+  texture: 4–10 ms of draw time in the first version).
+
+Measured (window, M3): ×2 menus bilinear+fxaa 0.9–1.0 ms GPU per drawn frame, ×2 match bilinear 1.2–2.0 ms, ×1
+nearest 0.5 ms; offline on a match frame (`work/aa/preview`, the same `.inl` on a captured `hframe`): 0.3–1.7 ms by
+filter and window size (bicubic the dearest). Comparisons: `work/upscale/aa/`.
+
+Choice of defaults: at ×2 the picture already has 4 samples per native pixel; with the widened bilinear the edges are
+smooth and FXAA mostly softens texture detail (grass) further, so `PS2X_AA=off`. At ×1 the default stays the unchanged
+picture. Recommended for playing at ×1 (full speed): `PS2X_PRESENT_FILTER=sharp PS2X_AA=fxaa` (crisp pixels with the
+stair steps softened) or `metalfx` (sharper, edge-adaptive, keeps the aliasing of thin details); `bilinear` is the
+softest.
+
+MetalFX against the supersampled truth (the 24 validation frames of `docs/NEURAL_UPSCALE.md`, PSNR on luma, same
+crops; `work/aa/mfx/`): ×2 bilinear 28.89 / MetalFX 27.33 dB, ×4 bilinear 27.42 / MetalFX 26.81 dB (this computation
+gives bilinear ~0.4 dB above the neural doc's table; compare differences, not absolutes). Like Lanczos and bicubic in
+that table, MetalFX sharpens the ×1 aliasing (goal net dots, thin lines) instead of averaging it, so it loses PSNR
+against a smooth supersampled target while looking crisper; the neural models gain +1.1 dB (×2) over bilinear.
+Side by side with the neural crops: `work/upscale/aa/confronto_metalfx_neurale_{007000,003400}_x2.png`.
+
+`PS2X_GS_TEX_FILTER=force-bilinear`: in the match it changes nothing (deterministic ×1 frames identical: every textured
+3D triangle is already bilinear); in the menus a few hundred to a few thousand pixels change, without visible effect on
+text or UI (sprites keep the game's filter).
+
+## Fill rule (session 42, `PS2X_GS_FILL_RULE=top-left`, opt-in)
+
+Both renderers use inclusive edges with a 1e-4 epsilon on the barycentric weights, so pixels on (or within the
+epsilon of) an edge shared by two triangles are drawn twice: with blending, a thin lighter line along the shared
+edges of the pitch's two-triangle quads and of full-screen fades. `PS2X_GS_FILL_RULE=top-left`
+(`runtime/gs/gs_fill_rule.h`) evaluates each edge function in a canonical direction (from the endpoint with the
+smaller y, then smaller x), so the two triangles sharing an edge see exactly opposite values and exactly one covers
+each pixel; a pixel exactly on an edge goes to the triangle it is a top or left edge of. The code is one macro
+compiled as C++ (CPU backend) and stringified into both Metal shaders, so the renderers keep agreeing. Attributes
+still use the same barycentric weights at the pixel centre.
+
+Coverage is tested at the pixel's integer position (x, y), not at the centre: PES6 puts full-screen quads at
+-0.5..510.5, so with centre sampling their right/bottom edges fall exactly on pixel centres and the top-left rule
+dropped the last column and row (seen on the title screen in the first version). At integer positions, axis-aligned
+edges at whole or half pixels cover exactly what the inclusive rule covered; only shared (diagonal) edges change. This
+also suggests the GS itself samples coverage at integer positions.
+
+Checks: synthetic test (`work/aa/gstest`, an additive mesh of 216 jittered two-triangle quads with 1/16-pixel
+vertices): top-left 0 pixels drawn twice and 0 holes, CPU = GPU byte for byte; inclusive 192 pixels drawn twice. In
+the game (deterministic ×1 runs `work/aa/runs/tl2` vs `inc`): the title screen differs in 152 pixels (edges), the
+match along quad edges, HUD box borders and model silhouettes (the inclusive picture is on average ~5 levels brighter
+on those pixels, the double blending); no holes seen. It stays opt-in because the default must remain the verified
+picture; a comparison with real hardware or PCSX2 on a GS dump would decide whether it becomes the default.
 
 ## Switches
 
@@ -194,10 +283,16 @@ passes; verified identical (status file, session 39).
 | `PS2X_GS_METAL_INFLIGHT=n` | command buffers in flight (default 3) |
 | `PS2X_GS_METAL_FULLRT=1` | every pass 2048×2048 (session 35) instead of fitted to its quads |
 | `PS2X_GS_METAL_EXP=...` | measurement only, wrong output: `noop`, `cover`, `notex`, `nowrite`, `norog` |
-| `PS2X_GS_SCALE=N` | (2..8, session 39) render at N times the resolution in N^2 planes of local memory; default 1 = native, unchanged |
+| `PS2X_GS_SCALE=N` | (2..8, session 39) render at N times the resolution in N^2 planes of local memory; default 1 = native, unchanged. Since session 46 also with the fast renderer (`PES6_GS_RENDERER=fast`, same planes and pictures, `docs/GS_FAST_RENDERER.md`) |
 | `PS2X_GS_HIRES_EXP=sameplane` | measurement only (wrong output): every high-resolution sample in plane 0 |
 | `PS2X_GS_RTTLOG=1` | (study) textured primitives that read pages last written by a draw, and all render targets, every 10 s |
 | `PS2X_GS_HWSTATS=1` | now also pixel areas per 2 s (quads, covered, textured, bilinear, paletted, 32-bit CLUT, blended, Z-tested) |
+| `PS2X_GS_HIRES_PRESENT=cpu\|check` | (session 42) ×N picture: the old N^2 CPU presentations / both, compared (default: one pass for all planes) |
+| `PS2X_PRESENT_FILTER=nearest\|bilinear\|sharp\|bicubic\|metalfx\|neural\|neural4` | (session 42/43) window scaling filter; default nearest at ×1, bilinear at ×N; F1 cycles, F4 = neural ↔ previous |
+| `PS2X_NEURAL_MODEL`, `PS2X_NEURAL4_MODEL`, `PS2X_NEURAL_UNITS=ane\|all\|gpu\|cpu` | (session 43) Core ML models of `neural`/`neural4` (`.mlmodelc`/`.mlpackage`); compute units, default ane (all/gpu compete with the GS); `PES6_NEURAL_SIZE=small\|medium\|large` in play.sh / the app picks the ×2 model |
+| `PS2X_AA=off\|fxaa` | (session 42) post-process antialiasing in the window; default off; F2 |
+| `PS2X_GS_TEX_FILTER=game\|force-bilinear` | (session 42) textured triangles sampled bilinearly whatever TEX1 says (sprites keep the game's filter); F3 |
+| `PS2X_GS_FILL_RULE=inclusive\|top-left` | (session 42) triangle fill rule of both renderers; default inclusive (unchanged) |
 
 ## Adding an OpenGL 4.6 or Vulkan device (Windows)
 
@@ -251,6 +346,7 @@ Nothing in the core changes; write a `GSHw::Device` and a prelude:
 - The CPU backend keeps up to 16 texture pages cached until TEXFLUSH or a transfer; the GPU always reads memory. A
   game that renders into a texture without TEXFLUSH would see stale texels on the CPU backend, not on Metal. PES6
   sends TEXFLUSH.
-- Triangle edges follow the CPU backend (inclusive edges with a 1e-4 epsilon), not the GS's top-left rule; so the thin
-  diagonal seam in full-screen two-triangle fades is the same on both.
+- Triangle edges follow the CPU backend (inclusive edges with a 1e-4 epsilon), not the GS's top-left rule, so the thin
+  seam on shared edges of blended two-triangle quads is the same on both; `PS2X_GS_FILL_RULE=top-left` (session 42,
+  "Fill rule") removes it in both renderers.
 - Dithering (DTHE), COLCLAMP off and SCANMSK are not implemented by either renderer.

@@ -500,11 +500,27 @@ def step_app(iso, output, iso_link, has_aot):
     shutil.copy2(REPO / 'recomp/app/launcher.sh', macos / 'PES6')
     os.chmod(macos / 'PES6', 0o755)
     clone_copy(WORK / 'harness-build/pes6_headless', macos / 'pes6-game')
+    # the settings panel shown before the game (launcher.sh); optional: without it the app starts the game directly
+    r = subprocess.run(['xcrun', 'swiftc', '-O', '-parse-as-library', str(REPO / 'recomp/app/config_panel.swift'),
+                        '-o', str(macos / 'pes6-config')], capture_output=True, text=True)
+    if r.returncode != 0:
+        (LOGS / 'config-panel.log').write_text(r.stdout + r.stderr)
+        say(f'      note: the settings panel did not compile (log: {LOGS / "config-panel.log"}); '
+            'the app starts the game directly, with settings.txt')
+        (macos / 'pes6-config').unlink(missing_ok=True)
     if has_aot:
         clone_copy(VU1AOT / 'vu1_aot.dylib', fw / 'vu1_aot.dylib')
     clone_copy(WORK / 'boot' / ELF_NAME, game / ELF_NAME)
     clone_copy(WORK / 'disc', game / 'disc')
     subprocess.run(['chmod', '-R', 'u+w', str(game / 'disc')])
+    # neural upscaler models (PS2X_PRESENT_FILTER=neural, docs/NEURAL_UPSCALE.md): trained weights, not in the
+    # repository; copied when this Mac has them (work/neural/coreml_r3b), otherwise the filter falls back to bilinear
+    nn_src = WORK / 'neural/coreml_r3b'
+    for name in ('x2_s16x4', 'x2_m32x6', 'x2_xl64x10', 'x4_m32x6'):
+        model = nn_src / f'{name}_512x512.mlmodelc'
+        if model.is_dir():
+            (res / 'neural').mkdir(exist_ok=True)
+            clone_copy(model, res / 'neural' / model.name)
     if (REPO / 'recomp/gamepad_mappings.txt').is_file():
         shutil.copy2(REPO / 'recomp/gamepad_mappings.txt', res / 'gamepad_mappings.txt')
     shutil.copy2(REPO / 'LICENSE', res / 'LICENSE.txt')

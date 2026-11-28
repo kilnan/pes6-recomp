@@ -6,6 +6,9 @@
 #   settings:     ~/Library/Application Support/PES6 Recomp/settings.txt (NAME=value lines, PS2X_* and PES6_* only)
 #   log:          ~/Library/Logs/PES6 Recomp/play.log (the run before: play.previous.log)
 # Variables already set in the environment (when started from a terminal) win over settings.txt and the defaults.
+# Settings panel (Contents/MacOS/pes6-config, from recomp/app/config_panel.swift): shown before the game, writes its
+# choices into settings.txt. Not shown when settings.txt says PES6_CONFIG_PANEL=0 ("don't ask again"); hold Option
+# while the app starts, or run  open "PES 6.app" --args --config,  to show it again. --no-config skips it.
 APP="$(cd "$(dirname "$0")/../.." && pwd)"
 RES="$APP/Contents/Resources"
 SUP="$HOME/Library/Application Support/PES6 Recomp"
@@ -40,6 +43,15 @@ if [ ! -f "$SUP/settings.txt" ]; then
 # PES6_PLAY_MOVIES=1
 EOF
 fi
+PANEL="$APP/Contents/MacOS/pes6-config"
+if [ -x "$PANEL" ] && [ "$1" != --no-config ]; then
+    if [ "$1" = --config ]; then "$PANEL" --settings "$SUP/settings.txt" --force; else "$PANEL" --settings "$SUP/settings.txt"; fi
+    case $? in
+    0) ;;
+    1) exit 0 ;;                                   # Quit in the panel: no game
+    *) echo "settings panel failed; starting with settings.txt as it is" >&2 ;;
+    esac
+fi
 # settings.txt: only PS2X_*/PES6_* names, never evaluated as shell code; the environment wins
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
@@ -59,8 +71,25 @@ export PS2X_GS_BACKEND="${PS2X_GS_BACKEND-metal}"
 export PS2X_GS_THREAD="${PS2X_GS_THREAD-1}"
 export PS2X_GS_BANDS="${PS2X_GS_BANDS:-3}"
 [ -z "${PS2X_VU1_AOT+set}" ] && [ -f "$APP/Contents/Frameworks/vu1_aot.dylib" ] && export PS2X_VU1_AOT="$APP/Contents/Frameworks/vu1_aot.dylib"
+# defaults since session 47, as recomp/play.sh: VU1 thread, VU1 fast mode, fast renderer (settings turn each one off)
+export PS2X_VU1_THREAD="${PS2X_VU1_THREAD-1}" PS2X_VU1_MODE="${PS2X_VU1_MODE-fast}" PES6_GS_RENDERER="${PES6_GS_RENDERER-fast}"
+# native rendering (docs/NATIVE_PORT.md), as recomp/play.sh: on by default, PES6_NATIVE=off turns it off
+export PES6_NATIVE="${PES6_NATIVE-all}"
+# in-between frames (docs/NATIVE_PORT.md 2.19): need the GPU transform of every model and direct GPU drawing
+if [ "${PES6_INTERP:-}" = 1 ]; then export PES6_NATIVE_SKIN="${PES6_NATIVE_SKIN:-all}" PES6_NATIVE_GPU=all; fi
+# our renderer (docs/NATIVE_PORT.md 3.1): the players' parts transformed on the GPU, drawn directly
+case "${PES6_RENDERER:-}" in own*) export PES6_NATIVE_SKIN="${PES6_NATIVE_SKIN:-all}" PES6_NATIVE_GPU=all ;; esac
 export PS2X_KEYMAP="${PS2X_KEYMAP:-pes}"
 export PS2X_ASPECT_43="${PS2X_ASPECT_43-1}"
+# neural upscaler (PS2X_PRESENT_FILTER=neural): models copied into the app by build_app.py when work/neural/coreml_r3b
+# had them; PES6_NEURAL_SIZE=small|medium|large picks the x2 model (as recomp/play.sh); missing = bilinear
+case "${PES6_NEURAL_SIZE:-medium}" in
+small) NN_X2=x2_s16x4 ;;
+large) NN_X2=x2_xl64x10 ;;
+*) NN_X2=x2_m32x6 ;;
+esac
+[ -z "${PS2X_NEURAL_MODEL+set}" ] && [ -d "$RES/neural/${NN_X2}_512x512.mlmodelc" ] && export PS2X_NEURAL_MODEL="$RES/neural/${NN_X2}_512x512.mlmodelc"
+[ -z "${PS2X_NEURAL4_MODEL+set}" ] && [ -d "$RES/neural/x4_m32x6_512x512.mlmodelc" ] && export PS2X_NEURAL4_MODEL="$RES/neural/x4_m32x6_512x512.mlmodelc"
 if [ -z "${PS2X_GAMEPAD_MAPPINGS+set}" ]; then
     if [ -f "$SUP/gamepad_mappings.txt" ]; then export PS2X_GAMEPAD_MAPPINGS="$SUP/gamepad_mappings.txt"
     elif [ -f "$RES/gamepad_mappings.txt" ]; then export PS2X_GAMEPAD_MAPPINGS="$RES/gamepad_mappings.txt"; fi

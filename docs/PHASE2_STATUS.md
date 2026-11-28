@@ -1,5 +1,855 @@
 # Phase 2 status: file loading, first overlay, full link, frame capture
 
+## 26 novembre, notte: determinismo opzionale, `PS2X_DETERMINISTIC=1` (sessione 50) [F]
+
+Obiettivo: due run headless con lo stesso script di tasti arrivano allo stesso stato agli stessi vblank. Serve per
+confrontare build tramite hash e, in futuro, per il netplay a input deterministico.
+
+**Strumenti** (`EeScheduler.cpp`):
+- `PS2X_STATE_HASH_EVERY=<n>`: a ogni n-esimo inizio di vblank stampa `[statehash] vb<N> ee … spr … iop …`, cioè
+  gli hash di RAM EE, scratchpad e RAM IOP. Due run si confrontano riga per riga.
+- `PS2X_STATE_DUMP_AT=<vblank>`: scrive `ee_ram_<vblank>.bin` nella cartella della run, per trovare le parole che
+  differiscono.
+
+**Senza il flag** la prima differenza cade a vb310. Le scene coincidono tutte tranne il passaggio 3/4 → 4/0
+(vb2064–2067).
+
+**Fonti host trovate e tolte con `PS2X_DETERMINISTIC=1`** (`Kernel/ps2_deterministic.h`):
+1. **Script dei tasti applicato in tempo host.** Era la causa dello sfasamento della scena.
+   - Il loop host headless (`ps2_runtime.cpp`) interrogava `currentVSyncTick()` circa 60 volte al secondo e applicava
+     la pressione quando vedeva il vblank cambiare: in un punto qualsiasi del frame del guest.
+   - Ora la applica il thread EE all'inizio di ogni vblank: hook `g_ps2xVblankHook` chiamato in
+     `EeScheduler::processEvent(VBlankStart)`.
+   - Con il flag le scene cadono sempre agli stessi vblank: 4/0 a vb2065, partita a vb4179.
+2. **GetDir della memory card.** Le voci "." e ".." avevano la data attuale (`MemoryCard.cpp`). Sono le 2 parole
+   diverse a `0x537c00` trovate col dump a vb350.
+3. **`sceCdReadClock`** leggeva l'ora dell'host (`CD.cpp`).
+4. **Date dei file** di memory card e VFS (mtime dell'host) e **fuso orario** (`localtime`, OSD config in
+   `Syscalls/Helpers/Runtime.h`).
+
+Con il flag, 3 e 4 diventano una data fissa (2006-10-27 12:00) in UTC, senza fuso.
+
+**Verifica [F]** (`work/iop/runs/d3_*`, finestra fino a vb4900, hash ogni 10 vblank):
+
+| | punti | differenze | stato a fine finestra |
+|---|---|---|---|
+| 2 run, renderer fast, VU1 thread | 489 (vb10–vb4890) | 0 | identico |
+| 2 run, `PES6_NATIVE=all` | 489 | 0 | identico |
+
+- Il worker VU1/GIF asincrono, la presentazione headless e il renderer fast non introducono differenze.
+- In tempo reale (`PS2X_REALTIME=1`) il tempo del guest segue l'orologio host, quindi le run non possono coincidere.
+  Il flag vale per le run a vblank fissi (`PS2X_BENCH`, test) e come base per il lockstep.
+- Patch (copia privata, niente file GS o nativi): `work/iop/determinism.patch`, 6 file più
+  `Kernel/ps2_deterministic.h`.
+
+**Le modifiche della sessione 49 non cambiano lo stato, bit per bit [F]** (stessa griglia di hash):
+- percorsi vecchi (`PS2X_EE_SLOW_CHECKPOINT`, `PS2X_EE_TIMER_EAGER`, `PS2X_IOP_EAGER_CYCLES`) contro i nuovi: 489 punti,
+  0 differenze;
+- codice di prima della sessione 49 (`work/iop/PS2Recomp.pre49` = snapshot `PS2Recomp.base` più il solo
+  determinismo, build `work/ps2runtime-build-pre49`) contro il codice attuale: 489 punti, 0 differenze. Questo copre
+  anche l'interprete IOP.
+
+**Integrazione.**
+- Patch applicata in `ext`; `regen_local_patch.sh`: local + audio riproducono `ext`, 81 file.
+- Ricompilati `work/ps2runtime-build` e `work/harness-build` (solo link).
+- Binario di gioco, `PES6_NATIVE=all`:
+  - 2 run con il flag: 489 punti, 0 differenze; stesso stato finale anche della build privata;
+  - senza il flag: partita a vb4180 come prima, nessuna riga `[statehash]`.
+- `PES 6.app` ricostruita con `step_app`: il binario coincide con `work/harness-build/pes6_headless`.
+
+### Profilo CPU in partita dopo le sessioni 49–50, `PES6_NATIVE=all` [F]
+
+**Misura.** Build di gioco, ×1, `PS2X_BENCH=4400:4900`, `sample` di 7 s nella finestra (`work/iop/runs/nat_s2`):
+- processo 37,9 Mcicli/vblank;
+- thread di gioco 23,7 Mcicli/vblank;
+- un campione vale circa 13,5 kcicli/vblank.
+
+| thread | campioni attivi (su 4.586) | Mcicli/vblank circa |
+|---|---|---|
+| gioco (EE + IOP + layer nativo) | 1.751 | 23,7 |
+| worker VIF1/VU1/GS | 711 | 9,6 |
+| principale (presentazione headless, script dei tasti) | 266 | 3,6 |
+
+**Thread di gioco per categoria** (campioni self):
+
+| categoria | campioni | quota |
+|---|---|---|
+| codice EE tradotto (`img_*`) | 530 | 30% |
+| layer nativo (`objectPrepare` 218, kernel/luci, `objectFinish`) | 404 | 23% |
+| dispatch/checkpoint EE (`dispatchGuestBranch` 160, `eeCheckpointDue` 119, `lookupFunction` 43) | 322 | 18% |
+| eventi dello scheduler (allocazioni in `processPendingEvents`, `publishSnapshot`, `processEvent`) | 190 | 11% |
+| IOP (`runCycles`) | 166 | 9% |
+
+**Worker:**
+- VU1 AOT `runf1` 131;
+- `processVIF1Data` 110;
+- `UploadImage` + `WriteP8` 100;
+- `FastRenderer` draw/prepare/target ~140.
+
+**Prossime tre voci** (non fatte, tutte esatte; stima del guadagno a ×1):
+1. **Dispatch e checkpoint EE nel codice generato**, ~4,3 Mcicli/vblank oggi.
+   - Fare inline in `ps2_runtime.h` il caso comune di `eeCheckpointDue` (oggi `eeCheckpointDue` →
+     `EeScheduler::checkpointDue`, due chiamate fuori linea a ogni salto all'indietro).
+   - Per le chiamate dirette, saltare `hasFunction`/`lookupFunction` con la tabella densa già presente, e togliere
+     `pushDispatchPc` (`thread_local`) dal caso comune.
+   - Guadagno stimato: **2–2,5 Mcicli/vblank** (−10% sul thread di gioco).
+   - Costo: header incluso dal codice generato, quindi ricompilazione completa del gioco (~12 minuti) da coordinare.
+2. **Percorso degli eventi dello scheduler**, ~2,6 Mcicli/vblank.
+   - Le allocazioni a ogni giro di `processPendingEvents` (`operator new`/`free` ~100 campioni) diventano vettori
+     riusati.
+   - `publishSnapshot` (copia e ordinamento per il pannello di debug) si fa solo quando qualcuno lo legge.
+   - Guadagno stimato: **~1,5 Mcicli/vblank**. Costo basso, solo runtime.
+3. **IOP con istruzioni pre-decodificate**, ~2,2 Mcicli/vblank (29 cicli per istruzione IOP).
+   - Una cache per parola con codice decodificato e handler, convalidata dal confronto con la parola letta, quindi
+     senza invalidazione.
+   - Guadagno stimato: **~1 Mcicli/vblank**.
+   - Esattezza verificabile con gli hash di `PS2X_DETERMINISTIC`.
+
+Fuori da queste tre:
+- la voce più grossa è il layer nativo, `objectPrepare` ~3 Mcicli/vblank (territorio dell'altro agente);
+- sul worker, VU1 e unpack VIF1 ~3,3 Mcicli/vblank.
+
+### Voci 2 e 3 del profilo (27/11) [F]
+
+**Voce 2, eventi dello scheduler** (`EeScheduler.cpp`, patch `work/iop/scheduler_events.patch`, integrata il 27/11).
+- `publishSnapshot` è pigra: copia e ordina thread, semafori ed event flag solo dopo la prima chiamata a
+  `snapshot()`, cioè quando il pannello di debug la legge. Il pannello è il solo lettore e lo snapshot non tocca lo
+  stato del guest.
+- `processDueDeadlines`:
+  - il vettore `due` è un buffer riusato, uno per livello di annidamento, invece di un'allocazione per passata;
+  - `steady_clock::now()` si legge solo quando un evento è dovuto.
+- `PS2X_BENCH` stampa anche i contatori dello scheduler. `processPendingEvents` gira ~420 volte per vblank (a ogni
+  ritorno al dispatcher), ma solo ~2 volte per vblank ci sono eventi dovuti.
+- Esattezza: `PS2X_DETERMINISTIC`, 489 punti contro la build precedente, 0 differenze, con e senza
+  `PES6_NATIVE=all`.
+- Integrazione:
+  - patch in `ext`; `regen_local_patch.sh` riproduce `ext` (81 file);
+  - runtime più link;
+  - binario di gioco con il flag identico alla build di gioco precedente (489 punti);
+  - senza il flag, partita a vb4180;
+  - `PES 6.app` ricostruita con `step_app`, binario uguale a `harness-build`.
+- Effetto, più piccolo della stima:
+  - nel profilo `processPendingEvents` (senza attese) scende da ~190 a 55 campioni;
+  - con `PS2X_BENCH` (3 coppie, `PES6_NATIVE=all`) il thread di gioco passa da 110,3 a 109,4 Minstr/vblank (−0,8%);
+  - i cicli restano nel rumore, perché l'altro agente lavorava sulla macchina.
+
+**Voce 3, IOP pre-decodificato: sconsigliata.**
+- Il giro per istruzione IOP (`runCpu` con `step` ed `executeFetched` inline) è di ~100–135 istruzioni host a
+  IPC ~4,6.
+- La decodifica dei campi ne vale una decina. Il resto è il salto indiretto dello switch e lo stato per istruzione:
+  load delay, branch delay, controllo interrupt, contatori, servizi DMA e callback.
+- Una cache pre-decodificata farebbe guadagnare meno di 0,3 Mcicli/vblank.
+- Un guadagno vero richiede un interprete a blocchi con i controlli spostati a livello di blocco (o un JIT). Serve
+  un'analisi attenta di quando un interrupt o un DMA può diventare visibile dentro il blocco; il determinismo dà
+  l'oracolo per verificarlo.
+
+### Voce 1: dispatch e checkpoint inline nel codice generato (27/11, integrata) [F]
+
+**Cosa** (`ps2_runtime.h`, `ps2_runtime.cpp`, `EeScheduler.cpp`; patch `work/iop/dispatch_inline.patch`).
+- `eeCheckpointDue`, `lookupFunction` e `dispatchGuestBranch` sono inline in `ps2_runtime.h`.
+  - Il checkpoint è il caso comune di `EeScheduler::checkpointDue` (stesse condizioni). Lo stato che legge sta in
+    `g_ps2xCheckpointFast`, tenuto da `EeScheduler` (puntatori a ciclo, fine slice, deadline, flag; limite dei cicli
+    sommati; probe realtime).
+  - Una chiamata diretta a una funzione presente salta `hasFunction` + `lookupFunction`: un solo accesso alla tabella
+    densa.
+  - Il resto va alle funzioni fuori linea, con lo stesso codice di prima: `eeCheckpointDueSlow`,
+    `dispatchGuestBranchSlow`, `dispatchCallMissing`, `lookupFunctionMissing`.
+- La storia dei dispatch (`pushDispatchPc`) non è più `thread_local`: è `g_ps2xDispatchHistory`, scritta solo dal
+  thread EE. Ora anche il messaggio "[headless] last dispatches" del thread principale la vede.
+- Serve ricompilare tutto il gioco (header incluso dal codice generato): build completa di `work/harness-build-iop`,
+  670 oggetti in 9 minuti a `-j4`.
+
+**Esattezza [F].** `PS2X_DETERMINISTIC`, 489 punti contro la build precedente: 0 differenze senza
+`PES6_NATIVE` e 0 con `PES6_NATIVE=all`.
+
+**Misura [F]** (`PS2X_BENCH`, `PES6_NATIVE=all`, 3 coppie alternate, `runs/ab_f1_*`):
+
+| | prima | dopo |
+|---|---|---|
+| thread di gioco, Minstr/vblank | 109,5–109,6 | 97,7–99,4 (−10%) |
+| processo, Minstr/vblank | 173,4–174,3 | 161,7–163,8 (−6%) |
+| thread di gioco, Mcicli/vblank | 23,4–25,3 | 24,2–25,3 |
+| processo, mJ/vblank | 29,6–39,5 | 30,0–31,3 |
+
+Le istruzioni calano nettamente; i cicli restano nel rumore della macchina condivisa. Il guadagno in cicli è
+piccolo: il caso comune era già corto e ben predetto.
+
+**Integrazione.**
+- Patch in `ext`; `regen_local_patch.sh` riproduce `ext` (81 file).
+- Ricompilazione completa di `work/ps2runtime-build` e `work/harness-build` (671 oggetti, 9,5 minuti a `-j4`).
+- Binario di gioco contro la build di gioco precedente, `PS2X_DETERMINISTIC`, 489 punti: 0 differenze senza
+  `PES6_NATIVE` e 0 con `PES6_NATIVE=all`. Partita a vb4179.
+- `PES 6.app` ricostruita con `step_app`, binario uguale a `harness-build`.
+
+**Eccezioni C++ come cambio di contesto dei thread guest (analisi, non fatta).**
+- Contatori in `PS2X_BENCH`, run fino a vb4900, `throw EeDispatcherTransfer`:
+  - `blockCurrent` 54.221 (`WaitSema`, `SleepThread`);
+  - `transferIfRequested` 44.324 (`SignalSema` con prelazione);
+  - `invokeCurrent` 1.644;
+  - `exitCurrent` 4.
+  - In tutto ~20 per vblank in partita, tutti da `handleSyscall` negli stub di syscall del codice generato.
+- Costo per lancio, misurato con un programma di prova: ~20 µs fissi più ~1 µs per frame.
+  - La parte fissa è `_dyld_find_unwind_sections` → `findImageMappedAt`, che per i frame di libunwind e libc++abi
+    scorre le immagini della shared cache.
+  - Un interpose di `_dyld_find_unwind_sections` dall'eseguibile non vale per le chiamate dentro la shared cache:
+    provato, 0 chiamate intercettate.
+  - Coerente con il ~5% del thread di gioco visto dall'altro agente.
+- Perché non c'è una correzione esatta a basso costo:
+  1. Restituire il controllo per ritorno invece che per eccezione non basta. Dopo `handleSyscall` il codice generato
+     esegue ancora `jr $ra`: cambia `ctx->pc` del thread bloccato e, alla ripresa, toglierebbe un dispatch e il suo
+     checkpoint da 8 cicli. Il timing cambierebbe.
+     - Serve un controllo emesso dal ricompilatore dopo ogni `handleSyscall` (`ps2xRecomp`,
+       `special_translator.cpp`), quindi rigenerare `work/gen`.
+     - Servono anche controlli nei wrapper C++ che chiamano funzioni guest (`pes6_overrides.cpp`,
+       `pes6_state.cpp`, `pes6_native*.cpp`): oggi li srotola l'eccezione, e il loro codice dopo la chiamata non
+       deve girare.
+  2. `longjmp` è escluso: tra la syscall e il dispatcher ci sono frame con distruttori e lock (`RPC.cpp`, `SIF.cpp`)
+     e un `catch(...)` che rimette in coda eventi (`processDueDeadlines`).
+  3. La soluzione strutturale è uno stack per thread guest (fiber/`ucontext`), con il cambio di contesto come
+     `swapcontext`: una riprogettazione del dispatcher.
+- Guadagno potenziale: ~0,5 ms per vblank di tempo del thread di gioco (~2,5% del frame).
+- La via 1 è la più contenuta. Va coordinata (ricompilatore, `work/gen`, file nativi) ed è verificabile con gli hash
+  del determinismo.
+
+## 26 novembre, sera: lavoro CPU di IOP e timer EE (NATIVE_ROADMAP §7, punti 8 e 10; sessione 49) [F]
+
+Obiettivo: meno lavoro sul thread di gioco senza cambiare il comportamento. In partita, con il rendering nativo, il
+thread di gioco era il più carico: IOP ~550 campioni, timer EE ~10%.
+
+**Dove.**
+- Copia privata `work/iop/PS2Recomp` (base: `work/iop/PS2Recomp.base`), build `work/ps2runtime-build-iop` e
+  `work/harness-build-iop`.
+- `work/iop/link.sh <out> [runtime build]` collega gli oggetti del gioco con un'altra libreria runtime, senza
+  ricompilare il gioco.
+- Script `run.sh`, `bench.sh`, `ab.sh` (coppie alternate), `prof.sh` (`sample` di 7 s nella finestra), `audio.sh`;
+  `tools/sampstat.py` (campioni per funzione del thread di gioco).
+- Patch rispetto a `ext` prima dell'integrazione: `work/iop/iop_efficiency.patch`, 12 file più il nuovo
+  `iop_cpu_exec.inl`. È integrata, vedi in fondo.
+
+**Strumenti nuovi** (spenti di default):
+- `PS2X_BENCH` stampa anche il lavoro del solo thread di gioco (`thread_selfcounts`: Mcicli e Minstr per vblank).
+  È molto meno rumoroso del processo intero, perché esclude worker, presentazione e carico esterno.
+- `PS2X_BENCH` stampa anche un hash di RAM EE, scratchpad e RAM IOP a fine finestra.
+- `PS2X_IOP_PROF=1` dentro la finestra registra:
+  - istruzioni IOP per pc (`iop_pchist.bin`), per thread e per import;
+  - cicli IOP inattivi;
+  - lavoro host dentro `runCycles` e `runCpu` (`thread_selfcounts`).
+
+**Cosa fa l'IOP quando "non fa niente" [F]** (finestra 4400–4900, 500 vblank):
+- 368,7 M cicli IOP, di cui 314,3 M (85%) inattivi: lo scheduler salta già all'evento successivo, 155.800 salti.
+- 54,4 M istruzioni (109.000 per vblank):
+  - CRI_ADXI 71,5%, decodifica ADX (thread 13);
+  - AUDIO.IRX 25,7% (thread 15);
+  - LIBSD 2,9%.
+- L'istogramma è piatto: nessun loop di polling. È lavoro vero (decodifica audio in streaming), quindi un idle skip
+  esatto non c'è.
+- Il costo era tutto nell'interprete: 78 cicli host per istruzione IOP, 8,5 Mcicli/vblank.
+- Timer EE: `checkpointDue` gira ~270.000 volte per vblank. A ogni chiamata faceva `advanceEeTimers` (4 timer, con
+  divisioni a 64 bit) e la catena di chiamate fino a `IopEmulator::runEeCycles`. Da sole, quelle chiamate pesavano
+  quanto l'IOP.
+
+**Passi** (tutti esatti per costruzione; ognuno ha un controllo dentro il processo, perché le run non sono
+deterministiche, vedi sotto):
+
+1. **Timer EE pigri** (`ps2_memory.cpp`).
+   - `advanceEeTimers` somma i cicli a un contatore. I timer si aggiornano con la stessa aritmetica sulla somma solo
+     quando i cicli raggiungono il primo evento compare/overflow possibile (`cyclesUntilNextEeTimerInterrupt`), o
+     prima di un accesso ai registri dei timer.
+   - È esatto perché i tick portano il resto della divisione (ticks(a) + ticks(b) = ticks(a+b)), il modulo con ZRET si
+     compone, e nessun flag può accendersi prima del ciclo calcolato.
+   - `PS2X_EE_TIMER_CHECK=1` aggiorna una copia ombra come prima, a ogni chiamata, e confronta interrupt e stato:
+     **1,34 miliardi di chiamate, 18.653 aggiornamenti, 0 differenze**, fino in partita.
+     `PS2X_EE_TIMER_EAGER=1` torna al vecchio aggiornamento.
+2. **IOP, meno lavoro per istruzione** (`iop_memory.h`, `iop_cpu*`, `iop_emulator.cpp`, `iop_kernel.*`):
+   - letture e scritture RAM inline, con le stesse condizioni di `read*`/`write*`, `markOwned` compreso;
+   - `physicalAddress` inline;
+   - `imports.decode()` (cercava all'indietro fino a 64 KB) solo se la parola è `jr ra`, come la sua prima verifica;
+   - `schedulePendingDma` legge prima `hasDmaStart()`;
+   - il ciclo di `runCpu` non scorre più la mappa degli interrupt DMA a ogni istruzione: usa il minimo, tenuto
+     aggiornato a ogni modifica. `PS2X_IOP_CHECK=1` lo confronta con la mappa a ogni istruzione: **268 M controlli,
+     0 differenze**;
+   - `beginNextReady` fa un passaggio solo, non due: lo stesso thread scelto;
+   - `cleanupDeadThreads` lavora solo se un thread è diventato Dead.
+3. **Cicli sommati per IOP e timer** (`EeScheduler.cpp`).
+   - `checkpointDue` conta solo i cicli. Passa la somma all'IOP e ai timer alla chiamata esatta in cui agirebbero:
+     l'IOP quando il suo carry arriva al lotto (`IopEmulator::eeCyclesUntilRun`), i timer al loro evento
+     (`ps2xEeTimerCyclesToFlush`), oppure prima di un accesso ai timer (`ps2xEeTakeTimerCycles`).
+   - L'azzeramento di GIF_STAT.FQC a ogni checkpoint si controlla inline: vale 0 quasi sempre.
+   - Il reset dell'IOP scarta anche i cicli sommati, come scarta il suo carry.
+   - `PS2X_EE_FAST_CHECK=1` tiene a ogni chiamata un modello del vecchio `runEeCycles` e confronta esecuzioni e carry:
+     **1,34 miliardi di chiamate, il 99,7% sul percorso veloce, 1,7 M esecuzioni dell'IOP, 0 differenze**.
+   - Interruttori di ritorno: `PS2X_IOP_EAGER_CYCLES=1`, `PS2X_EE_SLOW_CHECKPOINT=1`.
+   - `PS2X_REALTIME` (il gioco) usa lo stesso percorso; il suo probe ogni 1024 checkpoint è invariato.
+4. **Interprete IOP inline.**
+   - `executeInstruction` è passata in `iop_cpu_exec.inl`, senza modifiche;
+   - `step()` è inline in `runCpu`, con le parti rare fuori linea (fuori RAM, `PS2X_IOP_BREAK`, stub di import);
+   - la parola dell'istruzione si legge una volta sola;
+   - le lambda di `executeInstruction` sono inline, quindi niente closure in memoria a ogni istruzione.
+5. **`checkpointDue` con il caso comune in testa.**
+   - Senza lavoro dovuto (timer/IOP, probe realtime, eventi pendenti, deadline, fine slice) aggiorna il ciclo ed
+     esce;
+   - altrimenti esegue il percorso completo, che è quello di prima;
+   - con la unity build del runtime si inlinea in `eeCheckpointDue`/`dispatchGuestBranch`.
+
+**Misure** (`PS2X_BENCH=4400:4900`, ×1, renderer fast, VU1 thread, audio spento):
+
+| media di 3 coppie alternate (`runs/fin_*`) | base | dopo | |
+|---|---|---|---|
+| lavoro host dell'IOP (`runCycles`, `PS2X_IOP_PROF`), Mcicli/vblank | 8,5 | 3,2 | −62% |
+| cicli host per istruzione IOP | 78 | 29 | |
+| thread di gioco, Mcicli/vblank | 29,5 | 21,1 | −28% |
+| thread di gioco, Minstr/vblank | 139,6 | 90,0 | −36% |
+| processo, Mcicli/vblank | 61,8 | 54,1 | −12% |
+| processo, Minstr/vblank | 309 | 260 | −16% |
+| processo, mJ/vblank | 70,1 | 59,6 | −15% |
+
+Tappe intermedie sul thread di gioco, Minstr/vblank: base ~140 → passi 1–3 ~112 → +4 ~103 → +5 ~88.
+
+**Esattezza a livello di gioco [F].**
+- Tutte le run, base e modificate, arrivano in partita (scena 8/0/0 a vb4180–4181) con la stessa sequenza di scene.
+- In una coppia (`base_prof3` contro `s8_prof2`) lo stato IOP a fine finestra è identico: stesso hash della RAM IOP,
+  368.659.964 cicli e 54.403.664 istruzioni IOP.
+- Audio (`audio.sh`: `PS2X_REALTIME=1`, SPU2 emulato, uscita solo su WAV, headless, fino a vb4900):
+  - base e build di gioco nuova (`PES6_NATIVE=all`): 100% del tempo reale, 0 underrun, 98 s di WAV;
+  - RMS a 50 e 85 s: 3345/3202 la base, 3389/3469 la nuova; a 10 s silenzio in entrambe.
+
+**Non determinismo tra run (per il netplay) [F].**
+- Due run uguali (stesso binario, stessi tasti) hanno hash di RAM EE diversi a fine finestra.
+- Le scene coincidono tutte tranne il passaggio 3/4 → 4/0 dopo il tasto a vb2050: cade a vb2064–2067, in base come
+  con le modifiche. Più spesso a vb2066.
+- Candidati, non verificati:
+  1. `sceCdReadClock` (`Kernel/Stubs/CD.cpp:520`) restituisce l'ora dell'host. La RAM differisce sempre, e il gioco
+     potrebbe usarla come seme.
+  2. Le date dei file della card copiata vengono dal file system dell'host (`MemoryCard.cpp:275`).
+  3. Effetti del worker VIF1/GS che arrivano all'EE in tempo host.
+
+**Cosa resta sul thread di gioco** (profilo `s8_s1`, campioni attivi ~1.600):
+- `checkpointDue` + `dispatchGuestBranch` + `lookupFunction` ~430, ridotti poi dal passo 5;
+- IOP ~190;
+- codice EE tradotto.
+
+Idee seguenti, non fatte:
+- `pushDispatchPc` usa una variabile `thread_local` a ogni dispatch (`_tlv_get_addr`);
+- interprete IOP a istruzioni pre-decodificate;
+- HLE del decoder ADX: cambierebbe il timing dell'IOP, quindi non è esatta.
+
+**Integrazione (dopo il via di "main", con l'altro agente fermo).**
+- Patch applicata in `ext/PS2Recomp`.
+- Prima `regen_local_patch.sh` falliva: il rovescio di `ps2recomp-audio.patch` non si applicava, perché le modifiche
+  toccavano righe di contesto della patch audio (`iop_memory.h`/`.cpp`: include e `physicalAddress`;
+  `iop_emulator.cpp`: `serviceSpu2`, l'inizio di `runCycles` e il salto di inattività).
+  - Riscritte senza toccare quelle righe:
+    - `physicalAddress` resta fuori linea in `IopMemory`, e il wrapper locale di `iop_emulator.cpp` fa la maschera
+      inline;
+    - il minimo degli interrupt DMA si ricalcola all'ingresso di `servicePendingDmaInterrupts`, che gira subito dopo
+      `serviceSpu2`;
+    - il conteggio di `PS2X_IOP_PROF` sta intorno alla chiamata in `IopEmulator::runEeCycles`;
+    - le statistiche dei salti di inattività sono tolte.
+  - `iop_memory.cpp` torna identico.
+- `regen_local_patch.sh`: local + audio su e5636981 riproducono `ext`, 77 file nella patch locale; `.pes6_patch_sha`
+  aggiornato. Nella patch locale entrano anche le modifiche GS dell'altro agente già presenti in `ext`.
+- Ricompilati `work/ps2runtime-build` e `work/harness-build`. È servito solo il link: nessun header incluso dal codice
+  del gioco è cambiato.
+- Verifiche con il binario di gioco, `PES6_NATIVE=all`, fino in partita (vb4180):
+  - `PS2X_IOP_CHECK` e `PS2X_EE_FAST_CHECK`: 0 differenze;
+  - `PS2X_EE_TIMER_CHECK`: 1,34 G chiamate, 0 differenze.
+- Misura della build di gioco, `PES6_NATIVE=all`, ×1, 2 run:
+
+  | | Mcicli/vblank | Minstr/vblank | mJ/vblank | thread di gioco, Mcicli/vblank |
+  |---|---|---|---|---|
+  | prima (NATIVE_PORT §2.8, strip acceso) | 45,3–45,6 | 224 | 41 | — |
+  | dopo | 34,8–38,3 | 173–183 | 22–27 | 21,5–23,4 |
+
+- `PES 6.app` ricostruita con il solo `step_app` (`work/vu1fast/make_app48.py`). `Contents/MacOS/pes6-game` coincide
+  byte per byte con `work/harness-build/pes6_headless`.
+
+## 26 novembre, notte: con `PS2X_VU1_THREAD=1` la partita passa da 17 a 34 immagini/s (sessione 47)
+
+Priorità dell'utente: prima un gioco che giri bene. Riferimento ARMSX2 sullo stesso M3: 50 immagini/s.
+
+- **Attese `gif-reg` [F]** (contatore per indirizzo in `[vif1:async]`, `PS2X_VU1_THREAD_STATS=1`).
+  - Prima causa: **letture** di GIF_STAT. L'euristica MSKPATH3 (`g_maskPending`: qualsiasi parola con byte 0x06/0x86,
+    dati di UNPACK compresi) faceva sync a ogni lettura, ~40 ogni 2 s, ~65 ms l'una.
+  - Correzione: `Vif1Async::scanJob` (`ps2_vif1_interpreter.cpp`) percorre i VIFcode di ogni job sul thread EE al
+    momento di accodarlo, con la stessa logica di `processVIF1Data`: dimensioni dei payload, STCYCL, troncamenti,
+    riporto DIRECT/IMAGE. Il valore finale di M3P finisce nell'ombra `g_scan`; lo stato si ricarica dalla PS2Memory
+    quando il worker è inattivo. La lettura di GIF_STAT non aspetta più.
+  - Esattezza: `PS2X_VU1_THREAD_CHECKM3P=1` confronta l'ombra con lo stato vero a ogni lettura con lavoro in coda:
+    **9.482 letture, 0 differenze**, partita compresa (`work/vu1fast/runs/thr_fix2`).
+  - Poi restavano le **scritture** di GIF_STAT del gioco (RMW `|= 4`/`&= ~4`). Ora le scritture ai registri GIF non
+    fanno più sync se la chiave esiste già nella mappa: il worker non legge mai la mappa dei registri GIF.
+  - Risultato: in partita le immagini/s **non cambiavano** (17,5 → 17,4) e l'attesa si spostava su `gs-priv`. Il
+    worker era saturo.
+- **Il vero collo di bottiglia: il renderer veloce aspettava il GPU [F]** (`sample` per thread, `runs/thr_fix1`).
+  - Il worker passava il 56% del tempo in `waitUntilCompleted`, da `FastRenderer::BeginTransfer`/`LoadClut` →
+    `submit(true)`.
+  - Corretto con il tracciamento per pagina degli accessi GPU (`docs/GS_FAST_RENDERER.md`, sessione 47).
+  - gs_replay identico su tutte le tracce a ×1, `--async` e ×2.
+  - Verifica dal vivo: partita registrata col veloce e riprodotta con l'esatto, **371/371 identiche**.
+- **Misura in partita [F]** (tempo reale, headless, renderer veloce, scala 2, `PS2X_VU1_THREAD=1`, VU1 fast;
+  `work/vu1fast/prof.sh` + `procstat.py`, finestra di 20 s senza `sample`):
+
+  | | immagini/s | core | GHz | IPC | W | Mcicli/immagine |
+  |---|---|---|---|---|---|---|
+  | prima (`thr_fix1`, solo correzioni gif-reg) | 17,4 | — | — | — | — | — |
+  | dopo (`thr_fix3`) | **34,0** | 1,15 | 3,6 | 5,5 | 4,9 | 118 |
+
+  Il primo dato con procstat (`thr_fix1`) era falsato: la finestra si sovrapponeva al `sample`. ARMSX2 nativo: 50
+  immagini/s, 0,36 core, 2,4 GHz, 0,56 W, cioè ~17 Mcicli/immagine.
+- **Profilo dopo [F]** (`runs/thr_fix3`):
+  - thread di gioco: 73% in attesa del worker (sync `gs-priv` da `read64`), IOP 12%, EE 6%;
+  - worker: VU1 28%, GS 19% (`UploadImage` 10%, scrive la memoria locale e 3 piani a ×2), attese GPU rimaste 25%
+    (letture CPU di pagine appena riscritte da un write-back), inattivo 13%.
+
+  Caso B: il worker resta il limite, con il VU1 come prima voce.
+- **Integrato** (dopo `pgrep`): `ext/` (`gs_fast_metal.mm`, `ps2_memory.cpp`, `ps2_vif1_async.{h,cpp}`,
+  `ps2_vif1_interpreter.cpp`), patch locale, `work/ps2runtime-build` e `work/harness-build` (con `gs_replay`)
+  ricompilati. Breve run di controllo con il binario di `play.sh`: si avvia e carica la dylib.
+- **Prossimi passi:** le attese GPU rimaste nel worker (letture dopo write-back); `UploadImage` a ×2 (4 copie);
+  PATH3 accodato; VU1 a regioni. Poi un nuovo profilo.
+
+## VU1 fast, passo 5b: schedulazione statica per blocco nel codice AOT (in corso, a tappe)
+
+Obiettivo e disegno: `NATIVE_ROADMAP.md` §2.5. Ogni tappa: `PS2X_VU1_VERIFY=1 PS2X_VU1_MODE=fast` a 0 differenze, misura
+con `PS2X_VU1_MODE=ab`. Lavoro in `work/vu1fast/` (copia privata di PS2Recomp, build `work/ps2runtime-build-vu1`,
+`work/vu1fast/link.sh` per il binario `work/harness-build-vu1/pes6_headless`, script `run.sh`/`speed.sh`/`fps.py`,
+dylib di prova `work/vu1fast/vu1_aot_s1.dylib`). Per riprendere: modificare la copia privata, `ninja -C
+work/ps2runtime-build-vu1 ps2_runtime && work/vu1fast/link.sh`, riemettere (`PS2X_VU1_AOT_FROM=work/vu1fast/vu1_aot.cpp
+PS2X_VU1_AOT_EMIT=<out.cpp> PS2X_VU1_AOT= work/vu1fast/run.sh reemit 120`), compilare la dylib (~9 min a -O2), poi
+verify e ab; a tappa chiusa copiare `ps2_vu1_fast.{h,cpp}` in `ext/`, rifare `work/vu1aot` (`recomp/vu1_aot.sh build`
+dopo aver messo la `.cpp` riemessa) e sostituire nel patch locale solo le due sezioni VU.
+
+### Tappa 1 (fatta): blocchi statici con guardia all'ingresso
+
+- **Cosa** (`emitStaticBlock`/`staticBlocks` in `ps2_vu1_fast.cpp`; `settleAll`, contatori `staticRuns/staticFails`
+  nel `Ctx`, `kModelVersion` 5): nella copia `P_` del codice fast, ogni tratto di ≥2 coppie "semplici" (una sola
+  variante; niente branch né delay slot; niente bit E/D/T né subito dopo; niente XGKICK, EFU/attese di P,
+  FSSET/FCSET) diventa un blocco con gli offset di issue calcolati dal generatore con le regole di `pairReady` (lane
+  scritte nel blocco, pipe FDIV per DIV/SQRT/RSQRT e WAITQ). **60 blocchi, 823 delle 1.096 coppie.**
+- **Guardia unica all'ingresso:** parole di codice del blocco, budget di cicli, nessun branch/E-bit pendente, ogni lane
+  letta prima di essere scritta nel blocco pronta entro il ciclo che la legge, un risultato FDIV di prima pronto entro
+  il ciclo che lo aspetta. Se fallisce si esegue il codice per coppia (`PS_<pc>`).
+- **Dentro il blocco:** niente letture/scritture di readiness per coppia, niente `retirePair`/`step`: il ciclo viene
+  impostato dalla costante, prima di ogni coppia si applica ciò che è scaduto (`settleAll`: flag, Q e P in ordine di
+  ciclo, come il commit per ciclo); alla fine si scrivono le marcature delle ultime scritture, il drain, il pc e il
+  backup del branch hazard (valore/registro dell'ultima coppia che lo registra, valido solo se è l'ultima).
+- **Bug trovato dal verify e corretto:** la prima versione registrava il backup del branch hazard solo per l'ultima
+  coppia; `m_viBranchBackupValue/Reg` differivano (tutto il resto, cicli compresi, era uguale).
+- **Identità [F]:** `work/vu1fast/runs/ver_s1` (deterministica, `mc_to_match_noentrance.txt`, 800 s): **3.700.000
+  programmi VU1, 0 differenze**, 5,2 GB di GIF, pre-partita, ingresso e partita; VU0 0 differenze.
+- **Velocità [F]** (`work/vu1fast/runs/ab_s1`, A/B nello stesso processo): fast/accurato **0,83 in partita** (era
+  0,90-0,91 senza blocchi) e **0,77-0,81 in pre-partita** (era 0,85-0,88). Guardie fallite: 4,6% degli ingressi in
+  partita. Il VU1 al 52% del thread scende quindi a ~43%.
+- **Integrazione:** copiato in `ext/`, sezioni VU del patch locale sostituite, `work/vu1aot/vu1_aot.dylib` riemessa e
+  ricompilata (versione 5: le dylib precedenti, compresa quella del passo 5a, vengono rifiutate).
+
+### Tappa 2 (fatta): meno lavoro per coppia nei blocchi (`kModelVersion` 6; nella copia privata, non ancora in `ext/`)
+
+- Parole di codice dei blocchi verificate dal runtime **una volta per generazione del codice VU1**
+  (`staticCodeOk`, tabella `ps2x_vu1_aot_static_words` esportata dalla dylib, `Ctx::codeOk`); il blocco le controlla
+  da sé solo se `codeOk` è falso.
+- vf0/vi0 riazzerati solo dopo le coppie che hanno un campo registro uguale a 0 (517 su 823); `settleAll` solo prima
+  delle coppie che leggono Q, fanno FDIV/WAITQ, leggono flag o passano dall'interprete (126 invece di 883).
+- DIV/SQRT/RSQRT nei blocchi senza passare da `execLower` (`loFdivDirect<Kind>`, stesse operazioni e `queueQ`).
+- **Identità [F]:** `runs/ver_s2`, 800 s fino alla partita: **4.400.000 programmi VU1, 0 differenze**; VU0 0.
+- **Velocità [F]** (`runs/ab_s2`): fast/accurato **0,78 in partita** (tappa 1: 0,83), **0,71-0,75 in pre-partita**.
+
+### Tappa 3 (fatta): flag raccolti nei blocchi (`kModelVersion` 7; nella copia privata)
+
+- Nei blocchi senza lettori di flag, MAC/status/clip di ogni coppia vanno in un `FlagSink` (`Ctx::sink`) invece che
+  nella FIFO. Quelli visibili entro la fine del blocco si applicano insieme alla fine (`applySink`: MAC e clip
+  dell'ultimo, bit correnti dell'ultimo, sticky di tutti; commutano con i bit D/I di Q). Gli ultimi (≤4) vanno nella
+  FIFO alla fine, con il loro ciclo di issue (`pushSinkAt`). Prima si applica in ordine tutto ciò che è più vecchio
+  (`settleAll`).
+- **Identità [F]:** `runs/ver_s3`, 800 s: **4.400.000 programmi VU1, 0 differenze**.
+- **Velocità [F]** (`runs/ab_s3`): fast/accurato **0,745 in partita** (tappa 2: 0,78), **0,66-0,72 in pre-partita**.
+
+### Tappa 4 (fatta): il branch finale e il suo delay slot dentro il blocco
+
+- `staticBlocks`/`branchEndsBlock`: un blocco può finire con un branch (B, BAL, IBxx, JR, JALR) seguito dal suo delay
+  slot (non testa, non branch). Il generatore imposta `st.pc` prima del branch (i target e i link si calcolano da lì)
+  e tiene il backup del branch hazard coppia per coppia dalla coppia prima del branch. Alla fine del blocco, se il
+  branch è stato preso, si salta direttamente al target statico (`P_<target>`) o al dispatch (JR/JALR, target non
+  compilato); altrimenti si prosegue dopo il delay slot.
+- **139 blocchi, 1.073 delle 1.096 coppie** (erano 60 e 823).
+- **Identità [F]:** `runs/ver_s4`, 800 s: **4.500.000 programmi VU1, 0 differenze**; VU0 0.
+- **Velocità [F]** (`runs/ab_s4`): fast/accurato **0,71 in partita** (tappa 3: 0,745), **0,63-0,67 in pre-partita**; guardie fallite 3,0% (run interrotta a ~430 s per la pausa, con 38 campioni in partita).
+- **Integrazione:** tappe 2-4 copiate in `ext/` (`kModelVersion` 7), sezioni VU del patch locale sostituite,
+  `work/vu1aot/vu1_aot.{cpp,dylib}` = quelle verificate (`vu1_aot_s4`), ricompilati `work/ps2runtime-build` e
+  `work/harness-build` (la build di `play.sh`, dopo aver controllato che non fosse in uso).
+- **Da fare alla ripresa:** il controllo che il binario di `play.sh` (`work/harness-build/pes6_headless`) carichi la dylib
+  v7 (`work/vu1aot/vu1_aot.dylib`, righe "loaded (accurate code)" e, con `PS2X_VU1_MODE=fast`, "loaded (fast code)")
+  non è stato fatto: l'utente ha chiesto di giocare e il lavoro è stato messo in pausa (25/11 ~21:55). Il binario e la
+  dylib sono stati costruiti dagli stessi sorgenti verificati (`ver_s4`), quindi l'ABI combacia; il default resta
+  `accurate`.
+
+### Dopo la pausa (25/11 sera): integrazione verificata, profilo con `PS2X_VU1_THREAD=1` appena iniziato
+
+- **Punto 1 (fatto):** il binario di `play.sh` (`work/harness-build`) carica la dylib v7: run headless di 130 s con
+  `PS2X_VU1_MODE=fast` (`work/vu1fast/runs/play_check2`), righe "loaded (accurate code)" e "loaded (fast code)".
+- **Punto 2 (iniziato, interrotto per una seconda PAUSA):** `work/vu1fast/prof.sh` (run in tempo reale con il binario di
+  `play.sh`; 30 s dopo l'inizio della partita: `work/perf_procstat` prima e dopo un `sample` di 20 s). Prima run
+  `runs/thr_fast` (renderer veloce, scala 2, `PS2X_VU1_THREAD=1`, `PS2X_VU1_THREAD_STATS=1`, VU1 fast), fermata a
+  ~60 s, ancora nei menu (scena 4, vblank ~2070). Dati parziali `[vif1:async]`, solo menu:
+  - worker VIF1/VU1/GS occupato al **67-79%**;
+  - thread EE in attesa del worker per il **65-77%** del tempo, quasi tutto per `gif-reg` (~80-100 attese ogni 2 s,
+    ~15 ms l'una): l'EE legge un registro GIF e deve aspettare che il worker abbia svuotato la coda.
+  Lettura provvisoria: nei menu il thread di gioco passa la maggior parte del tempo ad aspettare il worker. Sembra il
+  caso B, o meglio un problema di sincronizzazione (`gif-reg`), ma va misurato in partita.
+- **Per riprendere:** rilanciare `PES6_GS_RENDERER=fast PS2X_GS_RENDERER=fast PS2X_GS_SCALE=2 PS2X_VU1_THREAD=1
+  PS2X_VU1_THREAD_STATS=1 PS2X_VU1_MODE=fast PS2X_VU1_AOT=work/vu1aot/vu1_aot.dylib work/vu1fast/prof.sh thr_fast 300`
+  e la stessa run senza `PS2X_VU1_THREAD`; confrontare `[vif1:async]` in partita, il `sample` per thread e
+  `procstat.txt` (GHz, IPC, watt, Mcicli per immagine). Poi i punti 3 (partita intera, stabilità ed esattezza di
+  THREAD + fast) e 4 (cura). Va anche capito da dove vengono le letture di registri GIF dell'EE (`gif-reg`).
+
+### Tentativo "regioni" passo 1 (26/11, mattina): registri in variabili locali nei blocchi — scartato [F]
+
+- Cosa: varianti "S" degli handler su un register file locale (`LRegs`: VF/VI/ACC), generate da script, usate nei
+  blocchi statici. Caricamento dei registri nominati nei campi all'ingresso del blocco, scrittura all'uscita e
+  attorno alle op dell'interprete.
+- Identità: `runs/ver_r1`, 4.500.000 programmi VU1, 0 differenze.
+- **Più lento:** fast/accurato 0,788 in partita contro 0,709 senza (`runs/ab_r1` contro `ab_s4`), 0,71-0,76 in
+  pre-partita contro 0,63-0,67. Le copie di ingresso e uscita costano più di quello che si risparmia: il compilatore non
+  promuove a registri i campi usati tramite riferimento negli handler. Codice tolto, `ext/` invariato.
+- Per un vero guadagno serve generare le operazioni direttamente su variabili NEON locali, senza passare dagli
+  handler: è un generatore nuovo, non una variante.
+
+### Efficienza (26/11): spin dei thread e pacing — nessun guadagno netto, non integrato [F]
+
+- **Spin prima di dormire** (worker 2000 yield, EE in `waitSlow` 4000; variabile di prova `PS2X_VU1_THREAD_SPIN`, non
+  integrata). A/B a 50,100 contro 2000,4000, misura `work/perf_procstat`, script `work/vu1fast/eff.sh`:
+  - menu, al tetto, 2 coppie alternate: core 0,94 → 0,91, W 2,41 → 2,36, Mcicli/immagine 59 → 57 (−2/−4%);
+  - partita: rumorosa (una run con il clock a 2,67 GHz), nessuna differenza leggibile.
+  Il guadagno non è netto, quindi non l'ho integrato.
+- **Pacing in tempo reale:** l'EE non gira a vuoto, aspetta con `wait_until` (`EeScheduler::processDueDeadlines`). Gli
+  spin di attesa vblank del gioco durano solo fino alla scadenza in cicli. Da togliere qui non c'è niente.
+- **Dove va davvero la CPU a tetto** (sample, `runs/eff_base`): il thread principale passa ~20% a comporre sulla CPU
+  l'immagine ×2 (`PresentPlanesInterleaved`, `CopyFrameToHostRgba`, `PresentFromLocalMemory`) a ogni presentazione. È
+  la leva di efficienza più grossa rimasta: comporre sul GPU, o solo quando l'immagine cambia.
+
+### Efficienza (26/11): immagine ×2 composta sul GPU — integrata [F]
+
+- Kernel `fast_present_hi`; dettagli in `docs/GS_FAST_RENDERER.md`, sessione 47d. ×2 identico all'esatto su 6 tracce,
+  sia sincrono sia `--async`.
+- Menu al tetto, 2 coppie alternate:
+  - Mcicli per immagine: 61 → 38;
+  - W CPU: 2,5 → 1,4;
+  - core: 0,96 → 0,70;
+  - fps invariati;
+  - costo GPU nel rumore.
+- Integrata in `ext/`, nella patch e in `work/harness-build`. Si spegne con `PS2X_GS_FAST_GPUPRESENT=0`.
+
+### Sessione 48: efficienza, passi 1–5 del piano (NATIVE_ROADMAP §7) [F]
+
+Per decisione dell'utente solo i passi 1–5: poi il progetto passa al port del rendering nativo.
+
+**Come si misura.**
+- In tempo reale, in partita, il rumore era troppo alto: due run uguali davano 62 e 100 Mcicli/immagine, con altro
+  carico sulla macchina (un video, le build e le run di un altro agente).
+- Nuovo `PS2X_BENCH=<da>:<a>` (`EeScheduler.cpp`): legge `proc_pid_rusage` (cicli, istruzioni, energia) del processo a
+  due vblank fissi, stampa i valori per vblank ed esce.
+  - La finestra 4400–4900 cade in partita (`PES6_SKIP_ENTRANCE=1`, `mc_to_match_noentrance.txt`).
+  - Il ritmo resta di 50 vblank/s anche senza `PS2X_REALTIME`.
+- Script `work/vu1fast/bench.sh`: coppie A/B alternate. Le istruzioni sono la misura più stabile; i cicli dipendono
+  dal carico esterno.
+
+**Passi.**
+1. **Niente azzeramento del buffer XGKICK.** `resetScheduler` (a ogni MSCAL) e `startXgkick` azzeravano 64 KB.
+   - Il buffer si legge solo fino a `copiedBytes`/`totalBytes`, quindi ora si azzerano solo i campi.
+   - Esattezza: VERIFY, 800.000 programmi fino in partita, 0 discordanze.
+2. **Presentazione ×1 sul GPU** (`docs/GS_FAST_RENDERER.md`, sessione 48).
+   - Esattezza: `gs_replay` ×1, ×2 e async ×1 identici.
+   - Misura 1+2, 3 coppie: Minstr/vblank 405 → 362 (−11%); Mcicli/vblank 99 → 87.
+3. **Buffer per submit in pool** al posto di 4 `newBufferWithBytes`.
+4. **`fesetround` una volta per pacchetto**, con la Z del vertice convertita nel modo del chiamante.
+   - Esattezza 3+4: `gs_replay` identico; registrazione dal vivo in partita riprodotta con l'esatto, 302/302.
+   - L'A/B a vblank fissi è rimasto nel rumore, perché in quel momento girava un'altra istanza del gioco.
+   - Il profilo per funzione del worker conferma: `newBufferWithBytes` sparito; `fesetround` 2,1% → 1,2% (ora una
+     coppia di chiamate per pacchetto XGKICK, non per disegno); `memmove` 2,3% → 1,1%; `__bzero` sparito.
+   - Profilo in partita a ×1 dopo 1–4 (`runs/pr_s34`): 58 Mcicli/immagine e 3,43 W, contro 73 e 4,29 di `pr_x1`.
+5. **Costo fisso VU1.**
+   - `settleAll`: stesso ordine di applicazione (flag, poi Q, poi P a parità di ciclo), con le scadenze di Q e P
+     calcolate una volta e non a ogni flag.
+   - Statistiche nuove in `PS2X_VU1_FASTSTATS`: "pairs outside compiled code" e "compiled-code entries". Hanno
+     mostrato che il 20% delle coppie (11,3 M su 55,5 M) girava fuori dal codice AOT, nel ciclo interpretato di
+     `runFast` (6,6% del worker), perché la dylib di `work/vu1aot` era stata registrata con `mc_cross_all.txt` e non
+     copriva 173 indirizzi usati in partita.
+   - Nuova dylib a copertura unita (`work/vu1fast/aot48`): lista attuale più una registrazione fino in partita, unite
+     con `PS2X_VU1_AOT_FROM`. Risultato: 1269 indirizzi VU1 e 7191 varianti (prima 1096 e 3288).
+   - Esattezza: VERIFY con la nuova dylib, 800.000 programmi fino in partita, 0 discordanze; 0 coppie fuori dal codice
+     compilato (1 ingresso per programma).
+   - A/B a vblank fissi, stesso binario, dylib vecchia contro nuova, 3 coppie: Minstr/vblank 348/349/322 → 303/303/303;
+     Mcicli/vblank 67/70/60 → 60/60/60; mJ/vblank 81/79/69 → 71/71/71.
+   - Per rigenerarla: `PS2X_VU1_AOT_EMIT` in una run fino in partita, poi le due liste concatenate e riemesse con
+     `PS2X_VU1_AOT_FROM`; il parser riparte a ogni `static int run%d(`. `build_app.py` registra la sua copertura da sé
+     (600 s di menu e partita).
+
+**Integrazione.** `work/vu1fast/integrate48.sh`:
+- copia in `ext/` i 9 file;
+- rigenera `ps2recomp-local.patch` con `regen_local_patch.sh` (verificata la riproduzione di `ext`);
+- ricompila la build di gioco;
+- installa la nuova dylib in `work/vu1aot` (la vecchia resta come `vu1_aot.dylib.v7` / `vu1_aot.cpp.v7`).
+
+**App.** `PES 6.app` (nella cartella del repository) è ricostruita con il solo ultimo passo di `build_app.py`
+(`step_app`, script `work/vu1fast/make_app48.py`).
+- Contiene: la build di gioco appena fatta, `launcher.sh` con i nuovi default (thread, VU1 fast, renderer fast), il
+  pannello ricompilato e la dylib a copertura unita.
+- Il percorso completo (40–60 minuti) avrebbe rigenerato `work/gen` e ricompilato tutto, mentre un altro agente
+  compilava dagli stessi sorgenti.
+- Controllo headless del binario e della dylib dell'app: dylib caricata (1301 indirizzi), 58 Mcicli/vblank in partita.
+
+**Risultato finale** (build di gioco, `PS2X_BENCH=4400:4900`, in partita, 50 vblank/s):
+
+| | Mcicli/vblank | Minstr/vblank | mJ/vblank (≈ W × 20) |
+|---|---|---|---|
+| ×1 | 57–58 | 288–302 | 65–69 (≈ 3,3–3,4 W) |
+| ×2 | 67–68 | 346–361 | 57–82 |
+
+- Partenza con lo stesso metodo: circa 405 Minstr/vblank (A/B dei passi 1+2), quindi −27% di istruzioni.
+- Con il profilo in tempo reale di partenza (`pr_x1`: 73 Mcicli/immagine, 4,3 W) il calo è di circa −22%.
+- Il profilo finale in tempo reale (`runs/fin_x1`, `fin_x2`) è falsato da un'istanza di un altro agente partita nello
+  stesso momento (3,24 e 2,66 GHz). I campioni per thread restano leggibili:
+  - worker in attesa 57% (prima 15–23%), VU1 25% (prima 48–50%), `runFast` sparito;
+  - thread principale: la presentazione è passata dall'8,7% allo 0,3%;
+  - il thread di gioco è ora il più carico: `advanceEeTimers` + `checkpointDue` 10% (punto 8 del piano, non fatto).
+- Dimezzare non era possibile con i soli passi 1–5; resta il riferimento dei punti 6–10 in NATIVE_ROADMAP §7.
+
+### Pulizia a basso rischio (26/11) [F]
+
+**Patch coerenti con `ext/`.** Verificato in una cartella temporanea:
+- checkout pulito di `PS2RECOMP_REV` (e5636981, da `setup.sh`), più `ps2recomp-local.patch` (intent-to-add, come fa
+  `setup.sh`), più `ps2recomp-audio.patch`;
+- il risultato coincide con `ext/PS2Recomp` file per file, comprese le sezioni `ps2xIOP` e i 32 file intent-to-add.
+  Il contenuto era già giusto; erano fuori posto solo l'ordine delle sezioni e `.pes6_patch_sha`.
+- `.pes6_patch_sha` era vecchio: il prossimo `setup.sh` avrebbe resettato e riapplicato tutto, ricompilando da zero.
+- Nuovo `recomp/patches/regen_local_patch.sh`:
+  - rigenera la local patch senza la parte audio (`git diff HEAD` in `ext/` ci metterebbe anche audio e
+    `.pes6_patch_sha`);
+  - ne verifica la riproduzione come sopra e aggiorna `.pes6_patch_sha`;
+  - `--check` confronta soltanto.
+- La local patch è ora in ordine canonico, 69 file.
+- **Da sapere:** `ps2recomp-vulkan.patch` non si applica sopra local + audio: falliscono `ps2xRuntime/CMakeLists.txt`
+  e `gs_frontend.cpp`, già prima di oggi. `setup.sh` non la applica; va riallineata da chi lavora su Vulkan.
+
+**zlib.** `ps2xRuntime/CMakeLists.txt` aggiunge `find_package(ZLIB)` e collega `ZLIB::ZLIB` a `ps2_runtime`.
+`gs_record_backend.cpp` usa gzopen, gzwrite e gzclose. Ora `ps2EntryRunner` si linka (`work/ps2runtime-build`) e
+`pes6_headless` non cambia.
+
+**Switch sperimentali superati** (secondo NATIVE_ROADMAP §3, ricontrollati oggi nel codice; non rimossi). Le
+righe sono quelle attuali in `ext/PS2Recomp`.
+- **Morti in `recomp/runtime`:**
+  - `PES6_WATCH_S2` (`pes6_overrides.cpp:144`);
+  - `PES6_CHECK_PART` (`pes6_overrides.cpp:222`);
+  - `PES6_SKIP_ENTRANCE` "flag" su 0x1210E0 (`pes6_overrides.cpp:298`; quello vero è `pes6_images.cpp:286`);
+  - `PES6_WATCH_LOOP` (`pes6_images.cpp:93`).
+- **A/B di bug chiusi:**
+  - `PS2X_VU1_JR_HAZARD` (`ps2_vu1_lower.cpp:290,303`);
+  - `PS2X_VU1_NO_BRANCH_HAZARD` (`ps2_vu1_core.cpp:169`, `ps2_vu1_fast.cpp:620`);
+  - `PS2X_VU1_BUDGET_CUT` (`ps2_vu1_core.cpp:1942`, `ps2_vu1_fast.cpp:1659`);
+  - `PS2X_VU1_XGKICK_ABORT` (`ps2_vu1_core.cpp:866`);
+  - `PS2X_VIF_V3_FILLW` (`ps2_vif1_interpreter.cpp:1087`).
+- **Tracce dell'epoca "schermo nero":**
+  - `PS2X_VU1_TRACE_PREV` (`ps2_vu1_core.cpp:1779`);
+  - `PS2X_VU1_TRACE_HAZARD`, `PS2X_VU1_TRACE_HUGE`, `PS2X_VU1_TRACE_CLIP`, `PS2X_VU1_KICKDUMP`;
+  - `PS2X_VIF_TRACE_DIRECT`, `PS2X_VIF_TRACE_ITOP`, `PS2X_VIF_TRACE_MPG`, `PS2X_VIF_WATCH_QW`, `PS2X_WATCH_DMA`;
+  - `PS2X_IOP_BREAK`, `PS2X_IOP_BREAK_MAX`, `PS2X_IOP_TRACE_HW`, `PS2X_IOP_TRACE_HW_CORE1`, `PS2X_IOP_TRACE_WAKE`;
+  - `PS2X_SCHED_TRACE_AFTER`, `PS2X_SCHED_TRACE_LIVELOCK`.
+- **Workaround da rivalutare** con una run completa senza: `PS2X_EE_STARVATION_RELIEF` (`EeScheduler.cpp:486`),
+  `PS2X_IOP_STARVATION_RELIEF` (`iop_kernel.cpp:717`).
+- **Superati dal lavoro VU1/GS di queste sessioni:**
+  - `PS2X_VU1_FAST=0` (`ps2_vu1_fast.cpp:110`): vecchio spegnimento, ora c'è `PS2X_VU1_MODE=accurate`;
+  - `PS2X_GS_FAST_RTT=store`, `PS2X_GS_FAST_HOIST=0` e `PS2X_GS_FAST_RASTER=box`: ritorni ai percorsi della sessione
+    45, superati dagli hash identici all'esatto.
+  - Da tenere come interruttori di ritorno finché il renderer fast non diventa il default: `PS2X_GS_FAST_SHADOW=0`,
+    `PS2X_GS_FAST_GPUPRESENT=0`.
+  - Strumenti, non morti: `PS2X_VU1_THREAD_CHECKM3P`, `PS2X_VU1_AOT_FROM/EMIT`.
+- **GS, solo segnalazione** (territorio del renderer): `PS2X_GS_NODRAIN_FINISH`, `PS2X_GS_METAL_INPASS_BARRIER`,
+  `PS2X_GS_HIRES_EXP`, `PS2X_GS_DISPLOG`, `PS2X_GS_TRACE_TRI`, `PS2X_GS_TEXDUMP`.
+- **Non documentati:** `PS2X_HEADLESS_SECONDS` (`ps2_runtime.cpp:2720`); `PS2X_WINDOW_PAD_SCRIPT` (alias,
+  `ps2_runtime.cpp:3020`).
+- Censimento con `tools/env_switches.py`: oggi 152 switch letti nel codice (139 in §3), 38 citati al più una volta.
+
+### Prossime tappe (piano)
+
+2. (fatta, sopra)
+3. (fatta, sopra)
+4. (fatta per i branch, sopra). Resta XGKICK come uscita del blocco.
+5. Una sola copia del codice (togliere `U_`/`P_` dove i blocchi coprono tutto) per l'i-cache.
+
+## 25 novembre, sera: VU1 in modalità `fast` (`PS2X_VU1_MODE=fast`), passo 1 di NATIVE_ROADMAP (sessione 45b, in parallelo al lavoro sul GS)
+
+Codice: solo `ext/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_fast.{h,cpp}` (nel patch locale) e `recomp/vu1_aot.sh`
+(comando nuovo `reemit`). Nessun file GS, VIF o `pes6_overrides.cpp` toccato. Lavoro in `work/vu1fast/` (copia privata
+di PS2Recomp, runtime `work/ps2runtime-build-vu1`, harness `work/harness-build-vu1`, run in `work/vu1fast/runs/`).
+
+- **Il VU1 di PES6 non si può rendere "funzionale" senza orologio [F].** Il microcodice è software-pipelined e conta
+  sulle latenze della pipeline (`tools/vu1_progmap.py` + lettura delle coppie vicine ai lettori di flag e di Q):
+  - `MULq` una sola coppia dopo `DIV` (0x1408, 0x1ce8) e due coppie dopo (0x1d28): legge il Q del vertice *precedente*;
+    `MADDq` a 7 coppie dal `DIV` legge quello nuovo (latenza del DIV = 7 cicli);
+  - `FCAND` quasi sempre esattamente 4 coppie dopo `CLIP` (latenza dei flag = 4), `FSAND` con FMAC nelle 3 coppie prima
+    che quindi *non* vede.
+  Un modello senza cicli darebbe valori diversi; con gli stalli (1-3% delle coppie) il valore letto dipende proprio dal
+  ciclo. Quindi l'orologio resta esatto; si toglie il lavoro che non cambia nessun risultato.
+- **Cosa fa `PS2X_VU1_MODE=fast`** (default `accurate`, invariato; `PS2X_VU1_FAST=0` vince su tutto):
+  1. *FIFO dei flag pigra*: MAC/status/clip non vengono applicati ciclo per ciclo (`commit`, 6% del thread) ma solo
+     quando qualcuno li può vedere: istruzione che legge i flag, commit di Q/P (che scrive anche lo status), FIFO piena,
+     fine del run. Stesso ordine, stesso ciclo di visibilità.
+  2. *Copia PATH1 pigra*: la copia XGKICK (2 cicli per qword) viene recuperata al ciclo corrente solo prima di uno store
+     nella memoria VU, quando una coppia aspetta PATH1 e prima del drain finale.
+  3. *Tabella di readiness tenuta nel Ctx tra un run e l'altro* (148 valori copiati dentro e fuori a ogni MSCAL);
+     `m_nextWriteSequence` dice se la copia nel Ctx è quella buona (vedi il commento in `ps2_vu1_fast.cpp`).
+  4. *Codice AOT "fast"* (`ps2x_vu1_aot_module_fast`, emesso accanto a quello accurato nella stessa dylib):
+     - FMAC in NEON (`upFmacV`: 4 lane insieme, stesse operazioni IEEE e stesso FPCR; se una lane non è "normale" rifà
+       tutto con l'`upFmac` scalare);
+     - controlli di readiness tolti dove non possono stallare: due copie di ogni coppia, `P_` (entrata solo da una
+       "testa": target statico di branch, indirizzo di ritorno di BAL/JALR, pc senza predecessore compilato) e `U_`
+       (entrate da JR/inizio run, passa a `P_` alla prima testa). In `P_` una lettura di una lane scritta d coppie prima
+       sullo stesso percorso con latenza ≤ d non viene caricata: **2.072 letture su 3.704** tolte.
+  Il rounding resta come prima: `FE_TOWARDZERO` impostato e ripristinato una volta per run, i pacchetti XGKICK escono
+  dallo stesso punto (contratto con il frontend GS).
+- **Identità [F]** (`PS2X_VU1_VERIFY=1 PS2X_VU1_MODE=fast`: ogni programma gira sull'interprete originale su una copia
+  e sul percorso fast, si confrontano registri, flag, Q/P/I, pipeline, **cicli**, tabella di readiness, tutta la
+  memoria dati VU e ogni pacchetto GIF):
+  - run deterministica con `PES6_SKIP_INTRO=1` e `mc_to_match_noentrance.txt` fino alla partita, 1.000 s
+    (`work/vu1fast/runs/ver_match`): **3.600.000 programmi VU1, 0 differenze**, 5,0 GB di pacchetti GIF; di questi
+    ~1.400.000 in partita (scena 8, da vblank 8241) e il resto in pre-partita e ingresso (scene 9/5 e 9/6, con
+    `enter.ovl` attivo anche con questo script); VU0 oltre 65.536 programmi,
+    0 differenze. Nei menu il VU1 non gira (i primi programmi arrivano con la scena 9/5);
+  - ingresso (`mc_cross_all.txt`, `PES6_SKIP_INTRO=0`, `work/vu1fast/runs/ver_entrance`): **3.400.000 programmi VU1, 0 differenze**, 4,7 GB di GIF, di cui ~1.400.000 in partita;
+  - prima versione (solo FIFO pigra, `ver_fast1`): 1.900.000 programmi, 0 differenze.
+  - modo accurato (default) con la dylib rifatta `work/vu1aot/vu1_aot.dylib` (`ver_accurate`, 420 s): 1.800.000
+    programmi, 0 differenze: il default non cambia.
+- **Guadagno [F]**: `PS2X_VU1_MODE=ab` alterna i programmi VU1 tra percorso accurato e fast nello stesso processo
+  (stessa scena, stesso carico) e stampa i ns per ciclo VU di ciascuno. Run deterministica, `PES6_SKIP_INTRO=1`,
+  `mc_to_match_noentrance.txt`, headless, Metal (`work/vu1fast/runs/ab1`):
+  - pre-partita e ingresso (scene 9/5-9/6): fast/accurate **0,85-0,88**;
+  - partita (scena 8, 27 campioni da 100.000 run): fast/accurate **0,90-0,91** (es. 22,0 → 20,0 ns per ciclo VU).
+  Nel profilo della partita (`sample` 20 s, run deterministica `acc2`) il VU1 è il **52%** del thread di gioco:
+  il 10% in meno vale ~5 punti di thread, cioè circa **+5% di frame al secondo** quando il thread è saturo.
+  I frame/s di run separate non sono confrontabili tra loro (le run divergono e la macchina era condivisa con le
+  build dell'altro agente: 33-38 frame/s in partita in entrambe le modalità), per questo la misura è l'A/B.
+- **Perché così poco** [F, profilo + dimensione del codice]: il costo non è nella contabilità "a parte" ma nel lavoro
+  per coppia del codice AOT, ~220 istruzioni per coppia (2,9 MB di testo per 3×1.096 coppie): controllo delle parole,
+  readiness, handler con normalizzazione e flag per lane, marcature, retire (vf0/vi0, pc, branch, bit E/D/T, passo di
+  ciclo), più `DIV` ancora interpretato via `execLower`. Il passo successivo che può dare un fattore (non un 10%) è la
+  **schedulazione statica per blocco base nel codice AOT**: cicli e stalli calcolati a compile time per ogni blocco,
+  con un controllo all'ingresso sulle lane ancora in volo; retire fuso per blocco; `DIV`/flag specializzati; una sola
+  copia del codice. Dettagli e stima in `NATIVE_ROADMAP.md` §2.5.
+- **Come si usa:** `PS2X_VU1_MODE=fast recomp/play.sh` (o headless). Serve una dylib AOT riemessa con questo runtime:
+  `recomp/vu1_aot.sh reemit && recomp/vu1_aot.sh build` (riemette dalla lista di coppie già in `work/vu1aot/vu1_aot.cpp`,
+  pochi secondi di boot, poi ~5 min di compilazione); con una dylib vecchia il modo fast usa il codice accurato della
+  dylib (avviso nel log). **Attenzione:** `kModelVersion` è passato a 4, quindi una dylib costruita prima di questa
+  modifica viene rifiutata anche in modo accurato (si gira con l'interprete pre-decodificato, ~10% più lento) finché non
+  si rifà `reemit` + `build`. `work/vu1aot/vu1_aot.dylib` è già stata rifatta così (con il codice fast dentro); la
+  vecchia è in `work/vu1aot/vu1_aot.dylib.v3` (e `.cpp.v3`) per i binari costruiti prima di questa modifica.
+- **Rischi:** (a) il percorso fast è esatto per costruzione e verificato programma per programma, ma solo sui tratti
+  provati (pre-partita, ingresso e partita, con due script diversi); un microprogramma mai visto passa comunque dalle
+  stesse regole. (b) Lo stato della tabella di readiness tenuto nel Ctx presuppone che solo l'interprete originale e
+  `resetScheduler` la modifichino (vero oggi). (c) Il codice AOT ha due copie per coppia: compilazione della dylib più
+  lunga (~5 min). (d) `PS2X_VU1_MODE=ab` serve solo per misure.
+
+## 25 November, night: fast renderer at ×2/×3, asynchronous, in the window (session 46)
+
+- **`PS2X_GS_SCALE=2/3` with the fast renderer [F]** (`docs/GS_FAST_RENDERER.md`, "Session 46"): the exact renderer's
+  plane model on N-times targets, so the exact ×N renderer is its oracle. `gs_replay --hashes` + `work/gsrec/s46/xncheck.sh`:
+  **all six traces identical to the exact renderer at ×2 and at ×3**, both the native and the N-times picture, and still
+  identical to the recordings at ×1 (`x1check.sh`), after each of the steps below.
+- **GPU time** (median ms per frame, quietest round, exact → fast): match ×1 8.0 → 2.3, ×2 37.5 → 6.6, ×3 71 → 34;
+  menu ×2 10.6 → 4.6; entrance close-ups ×2 24.2 → 15.0 (least gain: heavy overdraw, full GS shading per sample).
+  Another agent's game run shared the GPU all evening; noisier rounds measured 1.5-4x higher for both.
+- **Asynchronous presentation [F]** for the fast renderer (as session 37 for the exact one; `PS2X_PRESENT_SYNC=1` =
+  synchronous): GPU copy of the displayed memory into snapshot slots, the window shows the newest completed one.
+  `gs_replay --async`: every shown picture is one of the recording's (this presentation, or 1-2 late).
+- **Render-to-texture read from the target** and **decodes hoisted out of render passes [F]**: the frame→display copy no
+  longer writes the 3D frame back every frame, ~45% fewer render passes in the match; bit-exact, but no measurable GPU
+  gain on the traces (switches `PS2X_GS_FAST_RTT=store`, `PS2X_GS_FAST_HOIST=0`).
+- **In the window [F, loaded machine]** (`work/optsave/fastwin.sh`, private card, scripted to the match with
+  `mc_to_match_noentrance.txt`, `PES6_SKIP_ENTRANCE=1`, killed after 170-200 s): menus at 42-50 images/s, entrance and
+  match drawn, no errors, at ×1 (runs `fastwin1`, `fastwin2_x1async`, `fastwin4_x1`) and ×2 (`fastwin3_x2`,
+  `fastwin5_x2`). Match: ×1 14-38 game frames/s (mostly 20-25), ×2 10-19. Not representative: another agent's game
+  run and the lock-screen video were on the GPU (the renderer's own command buffers counted ~270 ms/s of GPU at ×1 in the
+  window vs ~2.3 ms per frame replayed). At ×2 the window thread spends ~7 ms per presentation interleaving the 4 planes
+  on the CPU (×1: ~3 ms): the next step is presenting the display target on the GPU. A screenshot was not possible (the
+  screen was locked).
+- `gs_replay`: `--hashes <file>` (native + N-times picture hash per frame), `--async`; `PS2X_GS_FASTSTATS` prints GPU busy
+  time and the asynchronous presentation counters. Settings panel note updated (the fast renderer works at 2×/3×).
+- The VU1 agent changed the VU model version to 4 meanwhile: runtime and `work/harness-build` rebuilt so the v4
+  `work/vu1aot/vu1_aot.dylib` loads (it did in the last window runs); `ps2recomp-local.patch` regenerated (includes the
+  VU1 agent's `ps2_vu1_fast.*` changes; the two IOP files shared with the audio patch keep their previous sections).
+
+## 25 November, evening: GS traces replay exactly, fast renderer prototype, frame skip (session 45)
+
+- **Why the 3D GS recordings did not replay exactly: the FPU rounding mode [F]** (`docs/GS_RECORD_REPLAY.md`). The VU1
+  interpreter runs in round-toward-zero (`fesetround(FE_TOWARDZERO)` in `ps2_vu1_core.cpp`/`ps2_vu1_fast.cpp`) and
+  XGKICK reaches the GS frontend inside that window, so the raster backends' CPU-side float set-up of VU1-kicked
+  primitives (edge equations, `1/|denom|`) rounded differently from the same primitive replayed by `gs_replay` (round
+  to nearest): ±1 level / alpha 0x80↔0xff on a few pixels per frame. Not a missing GS state: TEXA, TEXCLUT, CLUT
+  buffer (now also checked per call with `OpClutCheck` records), CBP, fill rule, shader options and build flags were
+  all excluded on the way. Fix in `gs_frontend.cpp`: the vertex kick switches to round-to-nearest around
+  `buildDrawBatch` + `Submit` when the caller's mode differs. Re-recorded traces: **match wide 328/328, entrance
+  close-ups 309/309, pause menu 230/230, menu 414/414 identical** (were 1/188, 23/206, 1/279). Old traces in
+  `work/gsrec/old_s44/`. Open: the CPU backend gives 324/328 on the match trace (Metal 328/328).
+- **Fast GS renderer prototype [F]** (`docs/GS_FAST_RENDERER.md`, "Prototype"; `PES6_GS_RENDERER=fast`, settings panel
+  Grafica → "Renderer grafico": "Precisa" (default) / "Veloce (stile PCSX2)"). Frame and Z in GPU render targets
+  (raw GS values) with the GS pixel pipeline run on framebuffer fetch, textures decoded once into a linear pool with
+  per-page invalidation, triangles rasterised grown by one pixel instead of their bounding box, local memory kept
+  coherent by GPU load/store kernels. Same arithmetic as the exact renderer, so it is **bit-exact**: every trace
+  identical to its recording, and live recordings made with it replay identical on the exact renderer (match 479/479,
+  menus 859/859). GPU
+  time per frame (median, best of 3, M3): menu 2.83 → 1.36 ms, close-ups 7.29 → 2.61 ms, match 7.87 → 2.29 ms (p95
+  15.0 → 3.7 ms). ×1 only, no asynchronous presentation yet, not yet tried in the window. The exact renderer is
+  unchanged and stays the default.
+- **Frame skip [F, measured headless]** (`PS2X_FRAMESKIP=1..4`, `auto` = 1; settings panel "Salta fotogrammi se in
+  ritardo"; `gs_frontend.cpp`, any renderer). A game frame = the draws up to and including those into the displayed
+  buffer (DISPFB1; for PES6 the frame→display copy). When a drawn frame took more vblanks than the game's own pace
+  (the shortest frame length seen at least 5 times in the last 100 frames), the next frame's primitives are not sent
+  to the raster backend (uploads, CLUT loads, transfers and the game logic still run; the screen keeps the last
+  picture), at most n frames in a row. Measured headless in the match, exact renderer, `PES6_SKIP_ENTRANCE=1` (which
+  leaves the match at 1 vblank per frame, see TODO), vblanks per game frame (lower = faster game; 1.0 = full speed):
+  **×3: off 3.0-3.3, max 1 in a row 1.9-2.5, max 3 in a row 1.75-2.4**, i.e. the match runs at ~45-55% of real
+  speed instead of ~31%; ×1: off 1.35-1.6, max 1 1.2-1.5 (there the limit is the CPU/VU1, not the GS: little gain).
+  Default off. Not tried in the window yet (judder, how it feels with a pad); runs `work/optsave/fs_*`.
+- Tools: `gs_replay ... fast`, `recomp/tools/gs_frame_diff.py` (frame-by-frame PNG comparison: identical frames,
+  differing pixels, PSNR), `PS2X_GS_FASTSTATS=1`, `PS2X_FRAMESKIP_LOG=1`, `GS_REPLAY_ROUND=zero`.
+- Housekeeping: two `until ! pgrep -f ninja` wait loops left by an earlier session (they matched their own command
+  line and never ended, 3 h old) were killed. The Vulkan patch (`ps2recomp-vulkan.patch`) no longer applies to the
+  CMake file (context changed in sessions 42/43, before this session); its `gs_frontend.cpp` hunks still apply.
+
+## 25 November: the options-save bug, skipping the intro, GS record/replay (session 44)
+
+- **Options save that stopped the boot: cause found and fixed [F]** (`docs/OPTIONS_SAVE_BUG.md`). Byte 0x1712 of the
+  options file is the commentary language (option block +0x2FA; 0 = English, 1 = French → `F_SOUND.AFS`). The
+  recompiled `memorycard.ovl` dropped the delay slot `lbu a1,5(s1)` at 0x64869C: our function map put a function start
+  there (a data word in `https.ovl` decodes as `jal 0x64869C`) and PS2Recomp substitutes a NOP for a delay slot that
+  lies past a function's end. The language table got whatever `a1` held (1) after every load, the next save wrote it.
+  Fix in the recompiler (`function_emitter.cpp`: decode the real instruction, with a warning); memorycard, main and
+  game regenerated (three more dropped delay slots in main and game.ovl, list in the doc). Verified: probe on 0x1CDA70
+  `a1=0` with the good card after the fix (was 1); a card saved before the fix still needs `recomp/fix_options_save.py`
+  (kept in play.sh). Draft upstream issue in the doc (not posted).
+- **`PS2X_MC_ROOT` works [F]:** `loadELF` had already set the card folder next to the ELF, so the runtime's env
+  fallback never ran; `recomp/harness/main.cpp` now sets it. `play.sh` defaults to `work/boot/mc0` (the card the game
+  always used); tests run on private copies (`work/optsave/run.sh`, `winrun.sh`).
+- **`PES6_SKIP_INTRO=1|title` [F]** (`recomp/runtime/pes6_overrides.cpp`, hook on the scene dispatcher 0x17A3C0, scene
+  stack 0x510FD0): presses Cross on the PAL 50/60 Hz dialog ("Start Game", PAL 50 Hz) and ends the KONAMI/JFA logos
+  early by setting the logo display timer (title.ovl logo state `*0x3EA610`: +4 timer, +12 phase; the logos ignore
+  the pad). `title` also presses Start on the title screen. Headless: main menu at vblank 1087 (was ~2100 with the
+  scripted presses); the logos are gone but the game then waits on a black screen until about the same time as before
+  (title data loading), and the memory card scene stays ~8 s. Settings panel: new section "Avvio / Start-up".
+  `PES6_SCENE_LOG=1` logs the scene stack.
+- **Pad scripts in the window [F]:** `PS2X_WINDOW_PAD_SCRIPT` only existed in the session-42 test build `work/aa`
+  (never in the patch), hence no effect with play.sh. The headless pad-script code is now a `PadScriptPlayer` used by
+  both loops: `PS2X_PAD_SCRIPT` (or the old name) drives the pads in the window; `PS2X_PAD_SCRIPT_RELEASE` vblanks after
+  the last press the real pads take over. Window run with `mc_to_match_noentrance.txt`: match (scene 8) at vblank 4183.
+- **GS record/replay [F, partly]** (`docs/GS_RECORD_REPLAY.md`): `PS2X_GS_RECORD` records the `GSRasterBackend` calls
+  (starting local memory, CLUT state, every call with its data, presentation hashes) between two vblanks or from a
+  scene (`PES6_GS_RECORD_SCENE`); `recomp/tools/gs_replay.cpp` feeds a trace to the Metal renderer or the CPU backend
+  without the game and reports GPU ms per frame, wall time, identity with the recording, PNG frames. Four traces in
+  `work/gsrec/` (menu, entrance close-ups, match wide camera, pause menu). The menu replays **414/414 identical** on
+  both backends (GPU 2.9 ms/frame median); **the 3D traces diverge within a few frames** (both replay backends agree
+  with each other, so the trace lacks some backend state; first difference located with `PS2X_GS_RECORD_CHECK`: edge
+  pixels of the second triangle of a strip). GPU ms/frame (median/p95): close-ups 5.7/10.1, match 8.0/14.9, pause
+  menu over the match 7.7/15.8.
+
 ## 24 November: local multiplayer, up to 8 controllers on one team (session 41)
 
 - **Up to 8 controllers [F]:** every host pad (all GLFW joysticks, or all GameController.framework pads with

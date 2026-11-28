@@ -21,6 +21,10 @@ extern const uint32_t g_ps2RecompiledFunctionTableEnd = pes6::kTableEnd;
 extern const uint32_t g_ps2RecompiledFunctionTableSlotCount = (pes6::kTableEnd - pes6::kTableBase) >> 2;
 PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[(pes6::kTableEnd - pes6::kTableBase) >> 2] = {};
 
+#if __has_include("runtime/ps2_savestate.h") // pes6-recomp: save states (private runtime build only, NATIVE_PORT.md 2.21)
+#include "runtime/ps2_savestate.h"
+#define PES6_HAS_SAVESTATE 1
+#endif
 namespace pes6
 {
     // pes6-recomp: true while enter.ovl is activated (owns table entries); read by the PES6_SKIP_ENTRANCE hook.
@@ -224,6 +228,30 @@ namespace pes6
 
     bool install(PS2Runtime &runtime)
     {
+#ifdef PES6_HAS_SAVESTATE
+        {
+            // which overlays own table entries (the table itself is saved by the runtime)
+            struct ImagesState
+            {
+                std::vector<const Image *> active;
+                std::vector<Range> dataActive;
+                bool enterActive;
+                uint32_t activations;
+            };
+            ps2RegisterSaveStateExtra(
+                "pes6_images", 1u,
+                []() -> std::shared_ptr<void> { return std::make_shared<ImagesState>(ImagesState{g_active, g_dataActive, g_enterActive, g_activations}); },
+                [](const std::shared_ptr<void> &p) -> bool
+                {
+                    const auto &st = *static_cast<const ImagesState *>(p.get());
+                    g_active = st.active;
+                    g_dataActive = st.dataActive;
+                    g_enterActive = st.enterActive;
+                    g_activations = st.activations;
+                    return true;
+                });
+        }
+#endif
         const Image *res = findByName("main");
         if (!res)
         {
