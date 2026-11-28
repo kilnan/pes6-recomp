@@ -1796,7 +1796,10 @@ finestre "in gioco" (età del contenuto < 120 ms, interpolate ≥ 50%), mediana;
   partita" (`PES6_OT_MSAA`: 4× predefinito / 2×; un solo numero di campioni per tutti i passaggi nostri, pipeline e
   texture). Resa a 2× controllata (`work/native/shots/owntarget_msaa2_crop.png`).
 - **Misure del 29/11 notte** (sfondo animato e `mediaanalysisd` attivi; finestre filtrate meno strette):
-  - MSAA 2× contro 4×: 8,7 contro 10,2 ms e 10,6 contro 9,6 ms, **non conclusivo** con questo rumore;
+  - MSAA 2× contro 4×: 8,7 contro 10,2 ms e 10,6 contro 9,6 ms, poi altri 4 round alternati: 4× 9,5 / 11,0 / 7,9 /
+    9,4 ms (mediana ~9,4), 2× 9,2 / 9,0 / 9,0 / 8,8 ms (mediana ~9,0): **~5% in meno, poco**. Su Apple (tile memory,
+    target MSAA memoryless) i campioni costano poco: il costo è lo shading per pixel, che scala con la risoluzione
+    (1080 righe ≈ metà del costo). La scelta resta nel pannello, ma la leva vera è la risoluzione;
   - non salvare la profondità dopo l'ultima run dell'immagine: prova **nella stessa run** (l'opzione accesa e spenta
     ogni 2–3 s, tempi GPU delle intermedie sommati per fase, immune alla deriva del carico): 9,13 contro 8,87 ms e
     9,70 contro 9,72 ms su 1.500–4.500 immagini per fase, **nessun guadagno**: ritirata (meno codice).
