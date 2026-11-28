@@ -1792,8 +1792,15 @@ finestre "in gioco" (età del contenuto < 120 ms, interpolate ≥ 50%), mediana;
     vivo: 96% intermedie, 122–130 Hz nei tratti senza carico esterno.
 - **Dove non è:** le miscele lette dall'attachment (pipeline "fetch", sample per sample) sono lo 0,4% dell'area
   (`PES6_OT_BLENDLOG=1`: 57–64% opaco, 20–25% ALPHA 0x44 dual-source, 15–18% 0x44 con AFAIL).
-- **Prossimi candidati:** MSAA ×2 come scelta (serve un secondo gruppo di pipeline), il seed/reseed a schermo intero
-  per run e il resolve della profondità a ogni run (serve solo se segue un'altra run).
+- **Pannello (29/11):** "Risoluzione della partita" (`PES6_OT_MAXH`: 1440 predefinito / 1080) e "Antialiasing della
+  partita" (`PES6_OT_MSAA`: 4× predefinito / 2×; un solo numero di campioni per tutti i passaggi nostri, pipeline e
+  texture). Resa a 2× controllata (`work/native/shots/owntarget_msaa2_crop.png`).
+- **Misure del 29/11 notte** (sfondo animato e `mediaanalysisd` attivi; finestre filtrate meno strette):
+  - MSAA 2× contro 4×: 8,7 contro 10,2 ms e 10,6 contro 9,6 ms, **non conclusivo** con questo rumore;
+  - non salvare la profondità dopo l'ultima run dell'immagine: prova **nella stessa run** (l'opzione accesa e spenta
+    ogni 2–3 s, tempi GPU delle intermedie sommati per fase, immune alla deriva del carico): 9,13 contro 8,87 ms e
+    9,70 contro 9,72 ms su 1.500–4.500 immagini per fase, **nessun guadagno**: ritirata (meno codice).
+  - Il metodo "nella stessa run" è quello da usare per le prossime misure dal vivo (vedi la storia in git, 29/11).
 
 ## 4. Oggetti in ordine consigliato
 

@@ -16349,10 +16349,10 @@ index 0000000..51c58d5
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..5e5e944
+index 0000000..c41fb90
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,975 @@
+@@ -0,0 +1,948 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -16861,37 +16861,10 @@ index 0000000..5e5e944
 +    rp.colorAttachments[0].resolveTexture = m_ot.res;
 +    rp.depthAttachment.texture = m_ot.msD;
 +    rp.depthAttachment.loadAction = MTLLoadActionDontCare;
-+    // the resolved depth only seeds a later run of the same frame: not stored when the frame's copy to the display
-+    // comes after it and no run of ours does (the last run of the frame; PES6_OT_KEEPDEPTH=1: always stored)
-+    static const bool keepDepth = std::getenv("PES6_OT_KEEPDEPTH") != nullptr;
-+    bool lastRun = false;
-+    if (!keepDepth && !run.empty())
-+    {
-+        size_t from = 0;
-+        for (size_t k : run)
-+            from = std::max(from, k + 1);
-+        // (no run of ours anywhere after this one in the list, and a copy to the display after it: a copy can be
-+        // encoded ahead of a later run as one of its producers, so the first copy found is not enough)
-+        bool copy = false, more = false;
-+        for (size_t i = from; i < ops.size() && !more; ++i)
-+        {
-+            const Op &o = ops[i];
-+            copy = copy || o.kind == Op::DecodeRT;
-+            more = o.kind == Op::Draw && (o.ownMs || o.sceneLean);
-+        }
-+        lastRun = copy && !more;
-+    }
-+    if (lastRun)
-+    {
-+        rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-+        ++m_statOtDepthSkipped;
-+    }
-+    else
-+    {
-+        rp.depthAttachment.storeAction = MTLStoreActionMultisampleResolve;
-+        rp.depthAttachment.resolveTexture = m_ot.resD;
-+        rp.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterMax;
-+    }
++    rp.depthAttachment.storeAction = MTLStoreActionMultisampleResolve;
++    rp.depthAttachment.resolveTexture = m_ot.resD;
++    rp.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterMax;
++    // (not storing it after the frame's last run was tried on 28/11: no measurable gain, PES6_OT_AB in-run test)
 +    id<MTLRenderCommandEncoder> e = [cmd renderCommandEncoderWithDescriptor:rp];
 +    [e setViewport:(MTLViewport){0.0, 0.0, double(W), double(H), 0.0, 1.0}];
 +    if (m_otFresh)
@@ -16939,7 +16912,7 @@ index 0000000..5e5e944
 +}
 +// at the frame's copy to the display: the target as it is now becomes the newest published picture
 +bool m_otFrameBad = false, m_otFrameDrewGs = false, m_otHdFrame = false, m_otHdPending = false;
-+uint64_t m_statOtFrames = 0, m_statOtFallback = 0, m_statOtTrail = 0, m_statWideKept = 0, m_statOtDepthSkipped = 0;
++uint64_t m_statOtFrames = 0, m_statOtFallback = 0, m_statOtTrail = 0, m_statWideKept = 0;
 +void ownTargetPublish(id<MTLCommandBuffer> cmd)
 +{
 +    if (!ownTargetOn() || !m_ot.res || m_otFresh || m_otFrameBad)
@@ -16979,9 +16952,9 @@ index 0000000..5e5e944
 +    }
 +    ++m_statOtFrames;
 +    if ((m_statOtFrames + m_statOtFallback) % 500u == 0u)
-+        std::fprintf(stderr, "[own:target] frames shown from our target %llu, fallen back to the GS picture %llu, draws after the runs taken in %llu, side triangles kept (16:9) %llu, depth resolves skipped %llu\n",
++        std::fprintf(stderr, "[own:target] frames shown from our target %llu, fallen back to the GS picture %llu, draws after the runs taken in %llu, side triangles kept (16:9) %llu\n",
 +                     (unsigned long long)m_statOtFrames, (unsigned long long)m_statOtFallback, (unsigned long long)m_statOtTrail,
-+                     (unsigned long long)m_statWideKept, (unsigned long long)m_statOtDepthSkipped);
++                     (unsigned long long)m_statWideKept);
 +    const int slot = m_otPubNext;
 +    m_otPubNext = (m_otPubNext + 1) % 3;
 +    ownTargetDebugDump(cmd);
