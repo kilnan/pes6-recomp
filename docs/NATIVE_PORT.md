@@ -1804,6 +1804,11 @@ finestre "in gioco" (età del contenuto < 120 ms, interpolate ≥ 50%), mediana;
     ogni 2–3 s, tempi GPU delle intermedie sommati per fase, immune alla deriva del carico): 9,13 contro 8,87 ms e
     9,70 contro 9,72 ms su 1.500–4.500 immagini per fase, **nessun guadagno**: ritirata (meno codice).
   - Il metodo "nella stessa run" è quello da usare per le prossime misure dal vivo (vedi la storia in git, 29/11).
+  - **Seed per run** (stesso metodo, togliendo il passaggio in una fase: limite superiore del guadagno, immagine
+    sbagliata in quella fase): il seed della prima run dal target GS vale ~1,1 ms su 11,6 (2.800–3.200 intermedie per
+    fase), il reseed delle run successive ~0,45 ms su 9,3. Il seed è necessario (sfondi, clear); sostituirlo con un
+    clear varrebbe al massimo ~10% e solo nei frame il cui primo draw copre tutto: non integrato. Il reseed
+    persistente (MSAA salvato) era già risultato più caro (§3.8).
 
 ## 4. Oggetti in ordine consigliato
 
