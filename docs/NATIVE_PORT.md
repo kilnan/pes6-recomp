@@ -1786,8 +1786,10 @@ finestre "in gioco" (età del contenuto < 120 ms, interpolate ≥ 50%), mediana;
   - il resolve del target va direttamente nello slot pubblicato (niente copia di 14 MB per immagine);
   - misura: 12,4 contro 13,9 ms e 14,8 contro 19,5 ms (due round, sempre a favore);
   - con il target nostro mostrato il presentatore non calcola più l'immagine GS scalata (kernel bicubico a piena
-    risoluzione) e la ripetizione non costruisce l'immagine GS dell'intermedia (`PES6_OT_KEEPGSPIC=1` la rimette); la
-    misura A/B non è conclusiva (rumore), è lavoro che non si vedeva.
+    risoluzione). **Ritirato** (regressione del 28/11 23:23, ~1 immagine/s): saltare anche l'immagine GS
+    dell'intermedia nella ripetizione lasciava a 0 la sua larghezza/altezza, che il presentatore usa, e ogni
+    intermedia diventava un "tieni l'immagine precedente". Ora la ripetizione la costruisce sempre; verificato dal
+    vivo: 96% intermedie, 122–130 Hz nei tratti senza carico esterno.
 - **Dove non è:** le miscele lette dall'attachment (pipeline "fetch", sample per sample) sono lo 0,4% dell'area
   (`PES6_OT_BLENDLOG=1`: 57–64% opaco, 20–25% ALPHA 0x44 dual-source, 15–18% 0x44 con AFAIL).
 - **Prossimi candidati:** MSAA ×2 come scelta (serve un secondo gruppo di pipeline), il seed/reseed a schermo intero

@@ -9679,10 +9679,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..296b0de
+index 0000000..8950f33
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,1664 @@
+@@ -0,0 +1,1663 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -10392,11 +10392,10 @@ index 0000000..296b0de
 +        endCompute();
 +    }
 +    TargetP src[2] = {map(t.src[0]), map(t.src[1])};
-+    // (the GS picture of the in-between frame: not needed when our target rebuilt it, the presenter shows that)
-+    static const bool keepGsPic = std::getenv("PES6_OT_KEEPGSPIC") != nullptr;
-+    if (!(ownTargetOn() && m_otRepDrawn && !t.otBad) || keepGsPic)
-+        if (!encodePresentHi(cmd, t.req, m_vram, 0u, m_hi ? m_hi : m_vram, m_hi ? m_vramSize : 0u, out, ow, oh, false, nullptr, src))
-+            return false;
++    // (also with our target shown: the presenter takes the in-between frame's size from this picture; skipping it,
++    // 28/11, left w/h at 0 and the presenter kept the old picture: about 1 image/s)
++    if (!encodePresentHi(cmd, t.req, m_vram, 0u, m_hi ? m_hi : m_vram, m_hi ? m_vramSize : 0u, out, ow, oh, false, nullptr, src))
++        return false;
 +    std::shared_ptr<BufPool> pool = t.pool;
 +    std::shared_ptr<ITexPool> tpool = t.tpool;
 +    std::shared_ptr<ITick> hold = tp;
