@@ -282,6 +282,42 @@ yaw/roll (rad), `0x5205E0` matrice camera -> mondo passata a `0x12A0D0` ogni fra
   triangoli fuori dallo scissor del GS (512 di larghezza, cioè il 4:3); un oggetto tutto nella banda laterale spariva e
   compariva appena toccava il 4:3. Corretto in `gs_fast_metal.mm` (`wideRect`, solo con `PES6_WIDE` e il target nostro).
 
+### 4.2c Camera di partita: chi la scrive, tipo, FOV (29/11) [I = statico, F dove indicato]
+
+- **Correzione a `MEMORY_MAP.md`:** la camera di lavoro è **`0x520570–0x52063F`**; `0x5203C0`/`0x520490` sono i due
+  buffer (indice `0x5203B0`, puntatore `0x5203B4`) in cui `Pes6Camera_UpdateFrame` (`0x1A4150`, chiamata da `0x120E90`)
+  copia il blocco di 0xD0 byte dopo `0x1A3C90` e `0x1A3AC0` (matrice con `sceVu0CameraMatrix` e roll).
+  | Indirizzo | Campo | Scritto da |
+  |---|---|---|
+  | `0x520570` / `0x520574` | near (50) / far (16000) | `0x1A56D0` |
+  | `0x520578` | **focale in pixel**: 1430 in gioco [F], ~497 nelle inquadrature scriptate [F] | `0x1A5670` |
+  | `0x520590` | **occhio** xyz | `0x1A55F0`/`0x1A5620`, `0x1A4210` |
+  | `0x5205A0` | **bersaglio** xyz (la domanda aperta) | `0x1A5520`/`0x1A5550`, `0x1A4210` |
+  | `0x5205B0` / `0x5205C0` | distanza / vettore avanti | ricalcolati |
+  | `0x5205D0..D8` | pitch / yaw / roll | `0x1A3C90`, `0x1A48A0` |
+  | `0x5205E0` | matrice camera→mondo (→ `0x12A0D0`) | `0x1A3AC0` |
+- **In gioco:** dispatcher `0x204D90` sul byte di scena `0x592730` → `0x200080` legge occhio/bersaglio, chiama
+  `0x1FDF00` (modo della camera da **`0x592743`**, tabella `0x3D3F60`) e li riscrive (`0x2000E8`, `0x200108`).
+  Modi 0–5 e 8 → `0x1FE124` (camera laterale che segue la palla; FOV fisso: focale 1430 a ogni frame, cioè FOV
+  orizzontale 2·atan(256/1430) ≈ 20,3° sul buffer da 512); zoom = distanza e altezza dell'occhio (righe di 9 parametri
+  a `0x3A89F0`, 18 byte per modo; il modo 2 è la camera di default, broadcast/"Wide"?). Modi 6/7 → `0x200120`
+  (verticali?), 9–11 → `0x1FF444`, 12 → `0x1FD160`. Formula: bersaglio = (X palla, P1, Z), occhio = (128·X/(P8+16·N),
+  P3, Z+P4), con N = `0x592744`, smorzati.
+- **Opzione "Camera"** (dal menu): blocco opzioni `*0x530C40` +772+5/+6/+7, copiato a inizio partita
+  (`0x26C440..0x26C478`) in `0x592743` (tipo), `0x592744` (N, distanza/zoom), `0x592750` (pad della camera sul
+  giocatore, 8 = nessuno). Dal vivo [F]: `0x592743` = 2, `0x592750` = 8. Quale etichetta del menu corrisponde a quale
+  indice non è verificato.
+- **Test 4:3 legati alla camera** (oltre al culling, che è allargato da `PES6_WIDE`):
+  - `0x27AE7C` (in `0x27ADB0`): x schermo del nodo (`+0x1CC`, da `0x1AFDD0`) entro ±128 dal centro, se no niente
+    cambio di animazione per gli **attori animati** (oggetti di scena, non i giocatori di partita): in 16:9 la banda
+    resta quella; effetto al più cosmetico ai lati.
+  - `0x206650`, `0x205BC0`: la **camera automatica del replay** tiene tre giocatori entro x ±210, y ±180 (e uno spread
+    ~420 px); in 16:9 inquadra come in 4:3 (i giocatori non escono: è solo più "stretta"). Per usare la larghezza:
+    ±280 (210/0.75), non provato.
+  - Il gate della lista modelli (`+0x114`/`+0x118`, `0x1AFDD0`) è una dissolvenza per distanza, non per posizione sullo
+    schermo; il LOD (`0x1AADC0`) è per profondità. **Nessun test 4:3 che nasconda i giocatori in partita** trovato:
+    la pista dei "giocatori al bordo" resta aperta (serve una cattura F9).
+
 ### 4.3 Cosa sappiamo e cosa no
 
 - [F] Ogni vblank in partita cambia la w2v (camera "viva" a 50 Hz): 250 matrici diverse in 250 vblank (`NATIVE_PORT.md`
