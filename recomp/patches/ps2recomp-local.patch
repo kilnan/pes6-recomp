@@ -1386,7 +1386,7 @@ index 67c8184..8e3f6dd 100644
  };
  
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..fd35d86 100644
+index c5e31c4..c023a4e 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,3 +1,6 @@
@@ -1715,7 +1715,7 @@ index c5e31c4..fd35d86 100644
                  if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
                  {
                      updateNextDeadline();
-@@ -1843,8 +2043,13 @@ void EeScheduler::processDueDeadlines()
+@@ -1843,10 +2043,21 @@ void EeScheduler::processDueDeadlines()
              return;
          }
  
@@ -1729,8 +1729,16 @@ index c5e31c4..fd35d86 100644
 +            ScheduledEvent &scheduled = due[index];
              if (scheduled.event.type == EeEventType::VBlankStart)
              {
++                // pes6-recomp patch: after a stall (window in the background, Mac asleep, a long hitch) do not replay
++                // the lost time: the next vblank is due at most 200 ms in the past. Without this the game ran flat
++                // out (and the SPU2 many times too fast) until it had made up minutes of host time.
++                if (const auto hostNow = std::chrono::steady_clock::now();
++                    hostNow - scheduled.hostDeadline > std::chrono::milliseconds(200))
++                    scheduled.hostDeadline = hostNow - std::chrono::milliseconds(200);
                  scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
-@@ -1854,7 +2059,24 @@ void EeScheduler::processDueDeadlines()
+                               scheduled.hostDeadline + kVBlankDuration,
+                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
+@@ -1854,7 +2065,24 @@ void EeScheduler::processDueDeadlines()
                                scheduled.hostDeadline + kVBlankPeriod,
                                EeEvent{EeEventType::VBlankStart, 0, 0});
              }
@@ -1756,7 +1764,7 @@ index c5e31c4..fd35d86 100644
          }
      }
  }
-@@ -1867,6 +2089,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1867,6 +2095,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
@@ -1764,7 +1772,7 @@ index c5e31c4..fd35d86 100644
          ++m_vsyncTick;
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
-@@ -1906,6 +2129,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1906,6 +2135,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          completeExternalWait(event.id, event.value, KE_OK);
          break;
      case EeEventType::VBlankEnd:
@@ -1772,7 +1780,7 @@ index c5e31c4..fd35d86 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
-@@ -2144,3 +2368,13 @@ void EeScheduler::publishIdleDebugContext()
+@@ -2144,3 +2374,13 @@ void EeScheduler::publishIdleDebugContext()
          publishDebugContext(selected->activeContext());
      }
  }
