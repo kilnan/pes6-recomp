@@ -528,7 +528,8 @@ match_cross_long.txt` (script fino alla partita, poi CROSS ogni 150 vblank), rea
   | 3 | **calcio d'angolo** | palla fuori dalla linea di porta, ripartenza a (−13.433, ±8.457) (4 casi) |
   | 6 | **rimessa dal fondo** | palla fuori dalla linea di porta, ripartenza a (−12.217, ±2.088), angolo dell'area piccola (7 casi) |
   | 7 | **calcio d'inizio / gol / fine tempo** | prepartita; gol con la palla in rete (x = −13.549, z = −721, run deterministica, `work/native/shots/gi_goal_deterministic.png`); fine del 1° tempo dopo il recupero |
-  | 2, 5 | visti, non attribuiti (probabili rimessa laterale e fuorigioco/rigore) | nessuna rimessa laterale nelle prove con la CPU contro un umano fermo |
+  | 2 | **rimessa laterale** | palla oltre la linea laterale (z = −8.759) con lo script `work/native/pads/throwin.txt` (corri in su), run deterministica, vb9486 |
+  | 5 | visto, non attribuito (probabile fuorigioco o rigore) | |
   | 4 | solo statico (`0xB78E00`, tabella `{7,2,6,3,1,4}`, indice 4 → 1 dal gestore del fallo `0xB28BF8`) | |
   Gli stessi tempi degli eventi in due run realtime con lo stesso script (`gi3`, `rs1`): il gioco è riproducibile
   anche in realtime finché lo script è lo stesso.
@@ -536,16 +537,18 @@ match_cross_long.txt` (script fino alla partita, poi CROSS ogni 150 vblank), rea
   mancano alla fine del tempo, parte da **15.000** (0x3A98) e scende di 1 per vblank (`0x270C50`); `0x591E10`
   recupero; `0x591DB8` tick per tempo; `0x591DCD` tempo (periodo); `0x591F13` = 1 a tempo scaduto (visto a
   vb20932, poi recupero fino a vb23442 → `0x591F24` = 7, intervallo). Formula in `0x9A0430`.
-- **Punteggio: non ancora trovato** (29/11 notte). `0x591EF8` è il contatore delle sostituzioni (statico: `0x361B80`,
-  `0xBCC570` "sostituzioni rimaste"). Un gol vero c'è: script `work/native/pads/shoot_right.txt` (corri a destra e tira),
-  run deterministica (`PS2X_DETERMINISTIC=1`), gol a **vb5565** (stessa vblank a ogni run). Al gol: `0x591F24` → 7,
-  `0x591DD0` impulso 0→1→0, `0x591F12` (cronometro) → 0, poi esultanza e replay; la partita resta nel sottostato
-  `0xCBBDE0` = livello 1 12 / livello 2 2 (replay) e START/CROSS dello script non lo chiudono (da capire: il menu
-  del replay potrebbe leggere il pad per un'altra strada). Nessun byte "0→1 una volta" al gol in `0x591000–0x593400`,
-  `0xCBB000–0xCBD000`, `0x5A0000–0x5A4000`; nella scansione larga (`0x300000–0x500000`, `0x580000–0x600000`,
-  `0x5E0000`, `0xC80000`) il candidato più pulito è **`0x3E7448` 0→1 a vb5566** (nessun riferimento diretto nel
-  disassemblato: si accede per puntatore). Il punteggio potrebbe aggiornarsi solo a replay finito: il passo successivo è
-  uscire dal replay (capire quale input aspetta) e guardare `0x3E7448`/`0x3E7449` e l'HUD.
+- **Punteggio** [F, 29/11]: struttura delle statistiche per squadra a **`0xCBD8E0`**, 756 byte (0x2F4) per squadra
+  (puntatore statico in `0xCB3300`, azzerata da `0xC10C0C`): `+0..+6` gol per periodo (`s16` ×4, indice periodo da
+  `0xCCAF55`), **`+8` totale** → casa `0xCBD8E8`, ospiti **`0xCBDBDC`**. Confermato dal vivo (run deterministica
+  `work/native/pads/goals2.txt`): gol degli ospiti a vb5565 → `0xCBDBDC` 0→1 e `0xCBDBD4` (periodo 0) 0→1; secondo
+  gol a vb26266 → 2. L'HUD ne tiene una copia a `0xCCBD04`/`0xCCBD08` (sinistra/destra, scambiate secondo
+  `0x591DCC` = lato, tempo pari/dispari) e disegna le cifre in `0xC70A50` (divisione per 10). Scrittori (statico):
+  gestore degli eventi `0xC0F230` (registrato da main `0x2BC7EC`, tabella `0xCB3230`): evento 5 autogol `0xC10AB0`
+  (accredita l'altra squadra), 6 gol `0xC10B20`, 7 variante `0xC109C0` (anche `+0xA`). La lega legge i totali in
+  `0x322600`/`0x30C6BC` (punti 3/1). `0x591EF8` resta il contatore delle sostituzioni; `0x3AFCAC` è un record
+  dell'ultimo evento (cambia anche a fine tempo).
+- Il gol porta al **visore del replay** (`0xCBBDE0` liv. 1 = 12, liv. 2 = 2): esce con START (lo script lo preme ogni
+  300 vblank), poi il calcio d'inizio aspetta un tasto della squadra che lo batte.
 ### Strumenti di osservazione (runtime, opt-in)
 - `PS2X_WATCH_CHANGES=<hex>[,…]`: ogni cambio di quelle parole a ogni vblank (`[watch] vbN addr: old -> new`, al
   massimo `PS2X_WATCH_MAX` righe; attenzione: il cronometro ne produce una per vblank).
