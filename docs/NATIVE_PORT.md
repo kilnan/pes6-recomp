@@ -1799,6 +1799,11 @@ tutte nella prima parte; «draw (GS, 2000–9000 vertici) not in our target: tes
   (primo tempo intero, un gol, menu di pausa, intervallo e seconda intro): **0 fallback su 62.500 immagini**, 57,9 Hz
   mostrati su 60, interpolate 97%; foglio `work/native/shots/full_match_60hz_sheet.png`. L'unico passaggio dal GS al
   target è all'inizio dell'intro (circa 5 s disegnati solo dal GS, prima che parta lo strato nativo: 4:3 con bande).
+- **Dissolvenza all'arrivo del target nostro** (29/11): con WIDE, quando le immagini passano dal GS (4:3 con bande) al
+  target nostro, il target entra in dissolvenza sopra l'immagine GS in 0,4 s invece dello scatto (`PES6_OT_NOFADE=1`
+  per toglierla); foglio `work/native/shots/intro_fade_sheet.png`. Partita di controllo (config dell'utente, intro,
+  60 Hz, 750 s): 0 fallback su 32.000, 59 Hz su 60, 98% interpolate, due gol visti sull'HUD;
+  `work/native/shots/control_match_60hz_sheet.png`.
 - **Registratore dei difetti (`PES6_FLIGHTREC=1`, nel pannello):** le immagini mostrate, una ogni 50 ms, a mezza
   risoluzione, in un anello di 60 sulla GPU (~3 s, ~220 MB a 2560×1440); **F9** le scrive in PNG in
   `work/native/flightrec/<data-ora>/` (o `~/Library/Logs/PES6 Recomp/flightrec`, o `PES6_FLIGHTREC_DIR`) con

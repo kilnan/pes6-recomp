@@ -9831,10 +9831,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..c04b520
+index 0000000..b19b42e
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,1814 @@
+@@ -0,0 +1,1837 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -11014,9 +11014,26 @@ index 0000000..c04b520
 +                showTex = m_otPub[ps]; // (also an in-between frame whose replay did not reach our target: the newest
 +                                       // game frame of our target, not the GS picture, which is 4:3 and looks different)
 +        }
++        // 16:9: when the pictures start coming from our target after GS-only ones (the first seconds of the intro are
++        // drawn by the GS alone, 4:3 with bars), our target fades in over the GS picture in 0.4 s instead of a jump
++        // (PES6_OT_NOFADE=1: no fade)
++        float fade = 1.0f;
++        {
++            static bool prevGs = true;
++            static double fadeStart = -1.0;
++            static const bool noFade = std::getenv("PES6_OT_NOFADE") != nullptr;
++            const double nowS = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++            if (showTex && prevGs && ownWide() && !noFade)
++                fadeStart = nowS;
++            prevGs = showTex == nil;
++            if (showTex && fadeStart >= 0.0 && nowS - fadeStart < 0.4)
++                fade = float((nowS - fadeStart) / 0.4);
++            else
++                fadeStart = -1.0;
++        }
 +        // the GS picture scaled to the drawable (bicubic with PES6_FINAL): only when it is what is shown (our target
-+        // covers the same rectangle, or a wider one; the bars are cleared by its pass)
-+        if (!showTex)
++        // covers the same rectangle, or a wider one; the bars are cleared by its pass), or under the fade
++        if (!showTex || fade < 1.0f)
 +        {
 +            const uint32_t p[4] = {std::max(w, 1u), std::max(h, 1u), dw, dh};
 +            id<MTLComputeCommandEncoder> ce = [cmd computeCommandEncoder];
@@ -11070,12 +11087,18 @@ index 0000000..c04b520
 +            {
 +                MTLRenderPassDescriptor *sp = [MTLRenderPassDescriptor renderPassDescriptor];
 +                sp.colorAttachments[0].texture = dt;
-+                sp.colorAttachments[0].loadAction = MTLLoadActionClear; // (no GS picture under it: black bars)
++                sp.colorAttachments[0].loadAction = fade < 1.0f ? MTLLoadActionLoad : MTLLoadActionClear; // (black bars)
 +                sp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
 +                sp.colorAttachments[0].storeAction = MTLStoreActionStore;
 +                id<MTLRenderCommandEncoder> se = [cmd renderCommandEncoderWithDescriptor:sp];
 +                [se setViewport:(MTLViewport){double(r[0]), double(r[1]), double(r[2]), double(r[3]), 0.0, 1.0}];
-+                [se setRenderPipelineState:m_otShowPipe];
++                if (fade < 1.0f && m_otShowFadePipe)
++                {
++                    [se setRenderPipelineState:m_otShowFadePipe];
++                    [se setBlendColorRed:0.0f green:0.0f blue:0.0f alpha:fade];
++                }
++                else
++                    [se setRenderPipelineState:m_otShowPipe];
 +                [se setFragmentTexture:showTex atIndex:0];
 +                [se setFragmentBytes:r length:sizeof(float) * 4 atIndex:0];
 +                [se drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -16699,10 +16722,10 @@ index 0000000..7b47264
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..c41fb90
+index 0000000..c2757f8
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,948 @@
+@@ -0,0 +1,955 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -17116,7 +17139,7 @@ index 0000000..c41fb90
 +bool m_otRepFresh = true, m_otRepDrawn = false, m_otRepSkipGs = false;
 +std::atomic<bool> m_otLastBad{true}; // the newest game frame was not fully in our target
 +std::atomic<uint32_t> m_otWantH{1440};
-+id<MTLRenderPipelineState> m_otSeedPipe = nil, m_otShowPipe = nil, m_otReseedPipe = nil;
++id<MTLRenderPipelineState> m_otSeedPipe = nil, m_otShowPipe = nil, m_otReseedPipe = nil, m_otShowFadePipe = nil;
 +id<MTLTexture> m_otPub[3] = {nil, nil, nil};
 +std::atomic<int> m_otPubLatest{-1};
 +std::atomic<uint64_t> m_otPubSerial{0};
@@ -17155,6 +17178,13 @@ index 0000000..c41fb90
 +    v.fragmentFunction = [lib newFunctionWithName:@"own_tshow_fs"];
 +    v.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
 +    m_otShowPipe = [m_dev newRenderPipelineStateWithDescriptor:v error:&e];
++    // (the same over the GS picture with a constant alpha: the cross-fade when the frames start coming from our target)
++    v.colorAttachments[0].blendingEnabled = YES;
++    v.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorBlendAlpha;
++    v.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusBlendAlpha;
++    v.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
++    v.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorZero;
++    m_otShowFadePipe = [m_dev newRenderPipelineStateWithDescriptor:v error:&e];
 +    std::fprintf(stderr, "[own:target] our scene target: %s\n", (m_otSeedPipe && m_otShowPipe) ? "ready" : (e ? [[e localizedDescription] UTF8String] : "failed"));
 +}
 +void ownTargetSize(OwnTarget &T, uint32_t w, uint32_t h, bool pub)
