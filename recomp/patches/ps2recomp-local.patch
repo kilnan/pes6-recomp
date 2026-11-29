@@ -9819,10 +9819,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..7b7603d
+index 0000000..c04b520
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,1807 @@
+@@ -0,0 +1,1814 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -11025,6 +11025,13 @@ index 0000000..7b7603d
 +                static uint64_t nRep = 0, nPubInterp = 0, nPub = 0, nGs = 0;
 +                if (slog)
 +                {
++                    // (switches between our target and the GS picture, with the game's vblank: the first 200)
++                    static int lastKind = -1, switches = 0;
++                    const int kind = showTex ? 1 : 0;
++                    if (lastKind >= 0 && kind != lastKind && switches++ < 200)
++                        std::fprintf(stderr, "[final:show] vb%llu %s (how %d)\n", (unsigned long long)(t ? t->req.vsyncTick : m_lastFrameVb.load()),
++                                     kind ? "our target" : "GS picture", how);
++                    lastKind = kind;
 +                    if (!showTex)
 +                        ++nGs;
 +                    else if (showTex == m_otRep.res)
@@ -16114,10 +16121,10 @@ index 0000000..13fea13
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
 new file mode 100644
-index 0000000..51c58d5
+index 0000000..7b47264
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
-@@ -0,0 +1,548 @@
+@@ -0,0 +1,552 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1, PES6_RENDERER=own:players): our shading for the lit model parts the GPU
 +// transforms (native_skin): light per pixel with the game's formula and the interpolated normal, float colour, mipmapped
 +// trilinear/anisotropic texture; then the same GS pixel pipeline as lean_fs (alpha test, emulated Z, GS blend) on the
@@ -16647,6 +16654,10 @@ index 0000000..51c58d5
 +    OwnSeedOut o;
 +    o.c = float4(float(fb & 255u), float((fb >> 8u) & 255u), float((fb >> 16u) & 255u), float(fb >> 24u)) / 255.0;
 +    o.d = clamp(float(z.read(g).x & p.y) / as_type<float>(p.z), 0.0, 1.0);
++    // 16:9: outside the GS frame (the side bands) there is no depth: the farthest, not the edge column's (a stand or
++    // board drawn before our first run, repeated across the band, hid the players there, 29/11)
++    if (sc.x < 0.0 && (q.x < 0.0 || q.x >= float(f.get_width())))
++        o.d = 0.0;
 +    return o;
 +}
 +// the next run of the frame: our target's own resolved colour and depth back into the (tile-memory) MSAA attachments
