@@ -1833,7 +1833,7 @@ index b1bb6d8..108347e 100644
          regs.pmode = env.pmode;
          regs.smode2 = env.smode2;
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
-index 564d873..b0a01d9 100644
+index 564d873..a9872e3 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
 @@ -1,3 +1,4 @@
@@ -1841,17 +1841,15 @@ index 564d873..b0a01d9 100644
  #include "Common.h"
  #include "MemoryCard.h"
  
-@@ -116,6 +117,13 @@ namespace ps2_stubs
+@@ -116,6 +117,11 @@ namespace ps2_stubs
          {
              const PS2Runtime::IoPaths &paths = PS2Runtime::getIoPaths();
              std::filesystem::path root = paths.mcRoot;
 +            // pes6-recomp patch: PS2X_MC_ROOT=<dir> picks the folder that holds memory card 1 (slot 2 is its sibling
-+            // "mc1" when the folder is called "mc0").
-+            if (root.empty())
-+            {
-+                if (const char *env = std::getenv("PS2X_MC_ROOT"); env != nullptr && *env != '\0')
-+                    root = env;
-+            }
++            // "mc1" when the folder is called "mc0"). It wins over paths.mcRoot, which is never empty: the runtime
++            // always fills it with "<ELF folder>/mc0", so a check for an empty root never looked at the variable.
++            if (const char *env = std::getenv("PS2X_MC_ROOT"); env != nullptr && *env != '\0')
++                root = env;
              if (root.empty())
              {
                  if (!paths.elfDirectory.empty())
