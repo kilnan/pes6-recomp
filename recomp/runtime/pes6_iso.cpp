@@ -80,6 +80,28 @@ namespace pes6
             }
             return true;
         }
+
+        // The language archives are named <letter>_SOUND.AFS / <letter>_TEXT.AFS, and a disc carries only some
+        // languages. A save whose settings ask for a language this disc lacks (commentary language = French on
+        // an English-only disc) made the game wait for the missing archive for ever, on a black screen, at every
+        // boot. Answer such a lookup with the same archive in a language the disc has (English first).
+        bool isoFindOtherLanguage(const std::string &image, const std::string &path, IsoEntry &found)
+        {
+            size_t semi = path.find(';');
+            if (semi == std::string::npos) semi = path.size();
+            size_t base = path.find_last_of("\\/", semi);
+            base = (base == std::string::npos) ? 0 : base + 1;
+            if (semi - base < 3 || !std::isalpha((unsigned char)path[base]) || path[base + 1] != '_')
+                return false;
+            for (const char *c = "EFGSIDPN"; *c; ++c)
+            {
+                if (*c == std::toupper((unsigned char)path[base])) continue;
+                std::string other = path;
+                other[base] = *c;
+                if (isoFind(image, other, found) && !found.dir) return true;
+            }
+            return false;
+        }
     }
 
     // int sceCdSearchFile(sceCdlFILE *fp, const char *name)   fp: u32 lsn, u32 size, char name[16], u8 date[8]
@@ -91,7 +113,10 @@ namespace pes6
         const std::string path((const char *)rdram + nameAddr, strnlen((const char *)rdram + nameAddr, 255));
         IsoEntry e{};
         const std::string image = PS2Runtime::getIoPaths().cdImage.string();
-        const bool ok = !image.empty() && isoFind(image, path, e) && !e.dir;
+        bool ok = !image.empty() && isoFind(image, path, e) && !e.dir;
+        bool otherLanguage = false;
+        if (!ok && !image.empty())
+            ok = otherLanguage = isoFindOtherLanguage(image, path, e);
         if (ok)
         {
             std::memcpy(rdram + fp, &e.lsn, 4);
@@ -102,7 +127,8 @@ namespace pes6
             std::memset(rdram + fp + 24, 0, 8);
         }
         std::cerr << "[pes6:iso] sceCdSearchFile(\"" << path << "\") -> " << (ok ? "lsn=" : "NOT FOUND ")
-                  << (ok ? std::to_string(e.lsn) + " size=" + std::to_string(e.size) : std::string()) << std::endl;
+                  << (ok ? std::to_string(e.lsn) + " size=" + std::to_string(e.size) : std::string())
+                  << (otherLanguage ? " (not on this disc: using " + e.name + ")" : std::string()) << std::endl;
         SET_GPR_U64(ctx, 2, ok ? 1u : 0u);
         ctx->pc = GPR_U32(ctx, 31);
     }
