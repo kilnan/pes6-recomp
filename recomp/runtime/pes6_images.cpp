@@ -27,6 +27,7 @@ PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[(pes6::kTableEnd - p
 #endif
 namespace pes6
 {
+    void installLock(PS2Runtime &runtime); // pes6_overrides.cpp (PES6_LOCK)
     // pes6-recomp: true while enter.ovl is activated (owns table entries); read by the PES6_SKIP_ENTRANCE hook.
     bool g_enterActive = false;
     namespace
@@ -327,6 +328,8 @@ namespace pes6
                 }
                 if (std::string(im.name) == "enter")
                     g_enterActive = true;
+                if (std::string(im.name) == "game")
+                    installLock(runtime); // PES6_LOCK (pes6_overrides.cpp), opt-in
                 applyRangeTrace(im.textLo, im.textHi);
                 g_active.push_back(&im);
                 std::cerr << "[pes6] activated " << im.name << ": " << im.entryCount << " table entries, "

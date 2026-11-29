@@ -279,6 +279,167 @@ namespace pes6
             os << "[pes6:probe] 0x" << std::hex << g_probes[i].addr << std::dec << " calls=" << g_probes[i].calls << std::endl;
     }
 
+    // ---- PES6_LOCK=<pad>:<team>:<slot>[,...] (29/11, docs/ELEVEN_HUMANS.md, way A): controller <pad> (0..7) always
+    // controls player <slot> (1..11 in the line-up, 1 = goalkeeper) of team <team> (0/1, the cursor table's +1): every
+    // match tick the pad's cursor (0x592800 + pad*0x28, +0x10 = player id) is set to that player before the per-player
+    // decision (0xAD0A20 -> 0xAD0720 writes +0x47 from it), and the player switches (0x9983C0 events, 0x999150 L1)
+    // are undone for the locked pads. Player id = slot + 11*team (0x58E5B0 + id*0x240). Conflicts are logged.
+    namespace
+    {
+        struct LockEntry
+        {
+            int pad, team, slot, id;
+            uint64_t blocked = 0, wrongTeam = 0, inactive = 0;
+        };
+        std::vector<LockEntry> &locks()
+        {
+            static std::vector<LockEntry> v = [] {
+                std::vector<LockEntry> r;
+                if (const char *e = std::getenv("PES6_LOCK"))
+                {
+                    std::string s(e);
+                    size_t pos = 0;
+                    while (pos < s.size())
+                    {
+                        const size_t c = s.find(',', pos);
+                        const std::string it = s.substr(pos, c == std::string::npos ? std::string::npos : c - pos);
+                        int pad = -1, team = -1, slot = -1;
+                        if (std::sscanf(it.c_str(), "%d:%d:%d", &pad, &team, &slot) == 3 && pad >= 0 && pad < 8 && (team == 0 || team == 1) &&
+                            slot >= 1 && slot <= 11)
+                            r.push_back(LockEntry{pad, team, slot, slot + 11 * team});
+                        else
+                            std::fprintf(stderr, "[pes6:lock] ignored \"%s\" (pad 0..7 : team 0/1 : slot 1..11)\n", it.c_str());
+                        if (c == std::string::npos)
+                            break;
+                        pos = c + 1;
+                    }
+                }
+                return r;
+            }();
+            return v;
+        }
+        uint32_t lockPlayerActive(const uint8_t *rdram, int id)
+        {
+            uint32_t info = 0;
+            std::memcpy(&info, rdram + 0x0058E5B0u + uint32_t(id) * 0x240u + 4u, 4);
+            info &= 0x01FFFFFFu;
+            if (!info)
+                return 0;
+            uint32_t on = 0;
+            std::memcpy(&on, rdram + info + 0x2Cu, 4);
+            return on;
+        }
+        // writes the locked cursors; `after` = called after a function that may switch: counts what it undid
+        void lockApply(uint8_t *rdram, const char *where, bool after)
+        {
+            // only in open play (set-piece byte 0x591F24 = 0): a kick-off, throw-in, corner or free kick waits for the
+            // human whose cursor is on the taker, so during set pieces the game moves the cursors as it likes
+            // (PES6_LOCK_ALWAYS=1: locked there too; the kick-off then waits forever when the taker is not locked)
+            static const bool always = std::getenv("PES6_LOCK_ALWAYS") != nullptr;
+            static bool wasSetPiece = false;
+            const bool setPiece = rdram[0x00591F24u] != 0u;
+            if (setPiece != wasSetPiece)
+            {
+                static int told = 0;
+                if (told++ < 20)
+                    std::fprintf(stderr, "[pes6:lock] %s (set-piece byte %u)\n", setPiece ? "set piece: locks released" : "open play: locks on",
+                                 rdram[0x00591F24u]);
+                wasSetPiece = setPiece;
+            }
+            if (setPiece && !always)
+                return;
+            for (LockEntry &l : locks())
+            {
+                uint8_t *cur = rdram + 0x00592800u + uint32_t(l.pad) * 0x28u;
+                // a pad the game's menu left out of the match (PES6_LOCK_CLAIM=1): its cursor is created by the host,
+                // with the mode bytes (+2..+4) of the first cursor in use
+                static const bool claim = std::getenv("PES6_LOCK_CLAIM") != nullptr;
+                if (claim && cur[0] == 0xFFu)
+                {
+                    const uint8_t *ref = nullptr;
+                    for (int k = 0; k < 8 && !ref; ++k)
+                        if (rdram[0x00592800u + k * 0x28u] != 0xFFu)
+                            ref = rdram + 0x00592800u + k * 0x28u;
+                    if (ref)
+                    {
+                        cur[0] = uint8_t(l.pad);
+                        cur[1] = uint8_t(l.team);
+                        cur[2] = ref[2];
+                        cur[3] = ref[3];
+                        cur[4] = ref[4];
+                        cur[0x10] = uint8_t(l.id);
+                        static int told = 0;
+                        if (told++ < 8)
+                            std::fprintf(stderr, "[pes6:lock] pad %d: cursor created on team %d (PES6_LOCK_CLAIM)\n", l.pad, l.team);
+                    }
+                }
+                if (cur[0] == 0xFFu || cur[1] != uint8_t(l.team))
+                {
+                    if (l.wrongTeam++ < 3)
+                        std::fprintf(stderr, "[pes6:lock] pad %d: cursor %s (pad byte 0x%02x, team %u), lock for team %d not applied (%s)\n", l.pad,
+                                     cur[0] == 0xFFu ? "not in the match" : "on the other team", cur[0], cur[1], l.team, where);
+                    continue;
+                }
+                if (!lockPlayerActive(rdram, l.id))
+                {
+                    if (l.inactive++ < 3)
+                        std::fprintf(stderr, "[pes6:lock] pad %d: player %d (team %d slot %d) not on the pitch (sent off / substituted?): left to the game (%s)\n",
+                                     l.pad, l.id, l.team, l.slot, where);
+                    continue;
+                }
+                if (cur[0x10] != uint8_t(l.id))
+                {
+                    if (after && l.blocked++ < 20)
+                        std::fprintf(stderr, "[pes6:lock] pad %d: switch to player %u undone (%s)\n", l.pad, cur[0x10], where);
+                    cur[0x10] = uint8_t(l.id);
+                }
+            }
+        }
+    }
+    void installLock(PS2Runtime &runtime)
+    {
+        if (locks().empty())
+            return;
+        struct Hook
+        {
+            uint32_t addr;
+            const char *name;
+            bool before;
+        };
+        static PS2Runtime::RecompiledFunction s_tick = nullptr, s_switch = nullptr, s_l1 = nullptr;
+        if (runtime.hasFunction(0x00AD0A20u))
+        {
+            s_tick = runtime.lookupFunction(0x00AD0A20u);
+            runtime.replaceFunction(0x00AD0A20u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                lockApply(rdram, "per-player decision", false);
+                s_tick(rdram, ctx, rt);
+            });
+        }
+        if (runtime.hasFunction(0x009983C0u))
+        {
+            s_switch = runtime.lookupFunction(0x009983C0u);
+            runtime.replaceFunction(0x009983C0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                const uint32_t reason = GPR_U32(ctx, 5);
+                s_switch(rdram, ctx, rt);
+                char where[48];
+                std::snprintf(where, sizeof(where), "event switch 0x9983C0, reason %d", int32_t(reason));
+                lockApply(rdram, where, true);
+            });
+        }
+        if (runtime.hasFunction(0x00999150u))
+        {
+            s_l1 = runtime.lookupFunction(0x00999150u);
+            runtime.replaceFunction(0x00999150u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                s_l1(rdram, ctx, rt);
+                lockApply(rdram, "cursor manager 0x999150 (L1)", true);
+            });
+        }
+        std::string list;
+        for (const LockEntry &l : locks())
+            list += " pad" + std::to_string(l.pad) + "->team" + std::to_string(l.team) + " slot" + std::to_string(l.slot) + " (id " + std::to_string(l.id) + ")";
+        std::cerr << "[pes6:lock] players locked (PES6_LOCK):" << list << std::endl;
+    }
+
     void installOverrides(PS2Runtime &runtime)
     {
         g_trace = std::getenv("PES6_TRACE_SDK") != nullptr;

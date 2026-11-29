@@ -38,6 +38,33 @@ Idea: il gioco continua a credere di avere ≤ 8 controller; l'host decide quale
   o lo farà battere all'AI [?]; da provare. Rischio basso sulla stabilità (solo scritture che il gioco fa già).
 - **Lavoro stimato**: 1–2 giorni (override + config + prove con script multi-pad, `mp_exh_8pads.txt` esiste già).
 
+#### Prototipo di A (29/11): `PES6_LOCK` [F]
+
+`PES6_LOCK=<pad>:<squadra>:<posto>[,...]` (pad 0..7 = voce della tabella dei cursori, squadra 0/1, posto 1..11 in
+formazione, 1 = portiere; id del giocatore = posto + 11·squadra), in `recomp/runtime/pes6_overrides.cpp`, agganciato
+all'attivazione di `game.ovl`. Senza la variabile nulla cambia (`OUTHASH`/`heavy` identici).
+- **Come funziona:** prima della decisione per giocatore (`0xAD0A20`) scrive `cursore[pad].+0x10 = id`; dopo
+  `0x9983C0` (cambio per evento) e `0x999150` (L1) rimette il giocatore bloccato e logga il cambio annullato
+  (`[pes6:lock] pad N: switch to player X undone (...)`); `0xAD0720` scrive poi da solo `+0x47 = pad`.
+- **Solo a gioco in corso** (`0x591F24` = 0): sulle palle ferme i blocchi si sciolgono e il gioco sposta i cursori
+  sul battitore; al ritorno in gioco si rimettono (`PES6_LOCK_ALWAYS=1` per bloccare anche lì). Motivo, visto dal
+  vivo: col blocco sempre attivo **il calcio d'inizio aspetta per sempre** (aspetta il tasto dell'umano che ha il
+  cursore sul battitore, e nessuno ce l'ha).
+- **`PES6_LOCK_CLAIM=1`:** se il menu del gioco non ha messo quel pad in partita (voce del cursore libera, 0xFF),
+  l'host crea la voce (pad, squadra, byte di modo copiati da un cursore in uso). Serve perché nelle prove headless il
+  secondo pad non riusciva a spostarsi sulla squadra nella schermata dei controller (`P2:LEFT` ignorato, da capire).
+  Il gioco libera di nuovo la voce sulle palle ferme e l'host la ricrea al ritorno in gioco.
+- **Prova** (deterministica, script `work/native/pads/lock2.txt`, `PES6_LOCK=0:0:9,1:0:10`, `PES6_LOCK_CLAIM=1`,
+  1.700 s): **partita intera** (primo tempo fino a vb53070, intervallo, secondo tempo da vb54429, un gol degli ospiti
+  a vb70200). Nel gioco: `+0x47` del giocatore 9 = 0 (pad 0) e del 10 = 1 (pad 1) in gioco, 8 (CPU) sulle palle ferme
+  come previsto; ~40 cambi annullati (L1 e per evento, motivi 4 e 5). Palle ferme viste e superate: punizioni (1),
+  rimesse laterali (2), corner (3), rimesse dal fondo (6), calci d'inizio e intervallo (7).
+- **Non provati:** portiere bloccato (ha un ramo suo in `0xAD0720`), sostituzioni ed espulsioni (nessuna nella prova:
+  il log dice "player N not on the pitch: left to the game" e il blocco si sospende se il giocatore non è attivo),
+  input reale dal secondo pad (con lo script i pad sono fermi), il lato dopo l'intervallo con più pad su squadre
+  diverse.
+- **Nel pannello:** no, finché la creazione del cursore (`CLAIM`) e il menu dei controller non sono chiariti.
+
 ### B. 11 umani in una squadra o 22 in totale: oltre gli 8
 
 Il gioco non ha posto per più di 8 cursori. Due modi:
