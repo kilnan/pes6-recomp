@@ -488,6 +488,55 @@ fine run; non c'è un'istantanea scritta nei documenti [?]: ottenerla con una ru
 
 ---
 
+## 9b. Chi controlla chi, stato della partita, cronometro (29/11) [F = statico + confermato dal vivo, I = solo statico]
+
+Base per "11 giocatori umani". Solo analisi statica (`work/gen`, `work/dis`) e osservazione della memoria in headless
+(`PS2X_WATCH_CHANGES`, `PS2X_WATCH_RARE`, sotto), nessuna patch al gameplay. Partita di prova: `work/native/pads/
+match_cross_long.txt` (script fino alla partita, poi CROSS ogni 150 vblank), realtime, 1000 s.
+
+### Decisione umano/CPU per giocatore
+- **Giro per tick** [I]: `0x271BA0` (tick di partita) → in gioco `0xAD0A20` scorre i 23 giocatori di `0x58E5B0`
+  (passo 0x240) e per ogni attivo chiama `0xACFAB0(player)`, che chiama **`0xAD0720(player)` → modo 0..15** e
+  smista con la tabella `0xCAB3E0`: modi 1..8 = umano sul pad (modo−1) → `0x99E470` (comandi dal pad) al posto
+  dell'AI `0x96F290`; 9/10/11 = AI (9: compagno di una squadra con umano); 0 = caso portiere; 14 = rete.
+- **Byte di controllo `player+0x47`** [F]: 0..7 = pad che lo comanda, 8 = CPU. Dal vivo: tutti a 8 dal calcio
+  d'inizio (vb4225), il giocatore id 6 (`0x58F374`, byte alto della parola +0x44) passa a 0 (pad 0) quando il
+  cursore del pad 0 va su id 6 (`0x592810` = 6). Il limite 8 è nel codice: `+0x47 < 8` in `0x99E470`, `0xA06F90`,
+  `0xA6FCB0`, `0x9F2940`, `0xB2A080`; tabelle da 8 (`0xCB62B0` pad virtuali 8×0x18, `0x591970`, `0x3AA200`).
+- **Tabella dei cursori `0x592800`**, 8 voci × 0x28, una per pad [F]: +0 pad (0xFF libera), +1 squadra (0 casa,
+  1 ospiti), +3/+4 modi, +0x10 id del giocatore sotto il cursore (0xFF nessuno). Dal vivo: voce 0 = pad 0 casa,
+  `+0x10` cambia a ogni cambio giocatore (0x0a, 0x0b, 6, 3, 4, …); le voci 1..7 a 0xFF dopo l'assegnazione
+  (vb5051). Costruita a inizio partita da `0x24D1B0` dai record dei pad `0x3AA200` (8 × 0x34). `0x592940[squadra]`
+  = primo pad di ogni squadra; `0x591F2C` = maschera dei lati con un umano.
+- **Cambio giocatore** [I]: `0x999150` (per frame: per ogni cursore, tasto `0x400` del pad virtuale = L1 → nuovo
+  bersaglio) e `0x9983C0(player, motivo)` (~52 chiamanti: passaggio, tiro, contrasto, palla ferma) che scrive
+  `+0x10` del cursore. La scelta "il più vicino alla palla" passa da helper non ancora seguiti.
+- **Il cancello di `0xAD0720`**: `0x591F24` (sotto) deve essere < 8; 4 e 7 = nessun umano; `0x591F14 != 0` forza
+  l'AI.
+
+### Stato della partita [F]
+- **Macchina a stati gerarchica `0xCBBDE0`** (10 byte, uno per livello; getter `0x9E1C90`, setter `0x9E1D30`).
+  Livello 0: 0 prepartita, 1 preparazione, 2 init, 3 pre-calcio d'inizio, **4 in partita**. Livello 1 (in partita):
+  **1 = gioco**; a ogni palla ferma la sequenza **10 → 12 → 13 → 14 → 1** (vista dal vivo a ogni interruzione,
+  livelli 2/3 come sottopassi). Altri valori (5, 8, 11, 12 indiretto) dallo statico.
+- **Tipo di palla ferma `0x591F24`**: 0 in gioco, 7 prepartita/fine tempo; valori visti alle interruzioni: 1, 2, 3,
+  5, 6 (scritti da `0xB78E00` con la tabella `{7,2,6,3,1,4}`); attribuzione per tipo (rimessa, fondo, corner,
+  punizione) ancora da fare.
+- **Cronometro**: `0x591F12` = 1 mentre il tempo scorre (si azzera a ogni interruzione); `0x591E0C` = tick che
+  mancano alla fine del tempo, parte da **15.000** (0x3A98) e scende di 1 per vblank (`0x270C50`); `0x591E10`
+  recupero; `0x591DB8` tick per tempo; `0x591DCD` tempo (periodo); `0x591F13` = 1 a tempo scaduto (visto a
+  vb20932, poi recupero fino a vb23442 → `0x591F24` = 7, intervallo). Formula in `0x9A0430`.
+- **Punteggio: non ancora trovato.** `0x591EF8` (creduto punteggio) è il contatore delle sostituzioni (statico:
+  `0x361B80`, `0xBCC570` "sostituzioni rimaste"). Nella partita di prova nessun gol (CPU contro un umano fermo): per
+  trovarlo serve un gol, p. es. CPU contro CPU con `PS2X_WATCH_RARE` sui byte che cambiano una volta sola, incrociati
+  con la sequenza degli stati del gol.
+
+### Strumenti di osservazione (runtime, opt-in)
+- `PS2X_WATCH_CHANGES=<hex>[,…]`: ogni cambio di quelle parole a ogni vblank (`[watch] vbN addr: old -> new`, al
+  massimo `PS2X_WATCH_MAX` righe; attenzione: il cronometro ne produce una per vblank).
+- `PS2X_WATCH_RARE=<hex>:<hexlen>[,…]` (+ `_FROM`, `_MAX`): i byte che cambiano poche volte, con vblank e valori,
+  ogni 5.000 vblank.
+
 ## 10. Cosa manca / prossimi passi (domande aperte)
 
 | # | Domanda | Perché serve | Come scoprirlo |

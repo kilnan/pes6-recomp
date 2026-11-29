@@ -3899,10 +3899,10 @@ index 67c8184..ee9012c 100644
  };
  
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..f8dffc0 100644
+index c5e31c4..c7b4339 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -1,6 +1,16 @@
+@@ -1,6 +1,17 @@
 +#include <atomic>
 +#include <cstdio>
 +#include <cstdlib>
@@ -3912,6 +3912,7 @@ index c5e31c4..f8dffc0 100644
 +#include "ps2_deterministic.h"
 +#include "runtime/ps2_savestate.h"
 +#include <vector>
++#include <array>
  
  #include "ps2_log.h"
 +#include "../ps2_vif1_async.h"
@@ -3919,7 +3920,7 @@ index c5e31c4..f8dffc0 100644
  #include "ps2_runtime_macros.h"
  
  #include <algorithm>
-@@ -9,6 +19,189 @@
+@@ -9,6 +20,299 @@
  #include <limits>
  #include <stdexcept>
  
@@ -4021,6 +4022,116 @@ index c5e31c4..f8dffc0 100644
 +            std::memcpy(&v, g_benchRuntime->memory().getRDRAM() + (watch & 0x1FFFFFCu), 4u);
 +            std::fprintf(stderr, "[watch32] vb%llu 0x%x = 0x%x\n", (unsigned long long)tick, watch, v);
 +        }
++        // pes6-recomp (game internals, 29/11): PS2X_WATCH_CHANGES=<hex>[,<hex>...]: every change of those EE RAM words,
++        // checked at each vblank ([watch] vb old -> new; at most PS2X_WATCH_MAX lines, default 3000).
++        // PS2X_WATCH_RARE=<hex start>:<hex length>[,...]: bytes in those ranges that change rarely; every 5000 vblanks
++        // the bytes that changed 1..PS2X_WATCH_RARE_MAX times (default 3) since PS2X_WATCH_RARE_FROM (vblank), with the
++        // vblank and value of each change (to find counters such as a score against the times of an event)
++        if (g_benchRuntime)
++        {
++            static const std::vector<uint32_t> wl = [] {
++                std::vector<uint32_t> v;
++                if (const char *e = std::getenv("PS2X_WATCH_CHANGES"))
++                    for (const char *p = e; *p;)
++                    {
++                        char *end = nullptr;
++                        v.push_back(static_cast<uint32_t>(std::strtoul(p, &end, 16)) & 0x1FFFFFCu);
++                        p = (end && *end == ',') ? end + 1 : (end ? end : p + 1);
++                        if (!end || end == p)
++                            break;
++                    }
++                return v;
++            }();
++            static std::vector<uint32_t> wlv(wl.size(), 0u);
++            static bool wlInit = false;
++            static uint64_t wlLines = 0;
++            static const uint64_t wlMax = std::getenv("PS2X_WATCH_MAX") ? std::strtoull(std::getenv("PS2X_WATCH_MAX"), nullptr, 10) : 3000u;
++            const uint8_t *ram = g_benchRuntime->memory().getRDRAM();
++            for (size_t i = 0; i < wl.size(); ++i)
++            {
++                uint32_t v = 0;
++                std::memcpy(&v, ram + wl[i], 4u);
++                if (wlInit && v != wlv[i] && wlLines++ < wlMax)
++                    std::fprintf(stderr, "[watch] vb%llu 0x%x: 0x%08x -> 0x%08x\n", (unsigned long long)tick, wl[i], wlv[i], v);
++                wlv[i] = v;
++            }
++            wlInit = true;
++            struct Rare
++            {
++                uint32_t start = 0, len = 0;
++                std::vector<uint8_t> last;
++                std::vector<uint16_t> count;
++                std::vector<std::array<uint32_t, 6>> hist; // up to 3 (vblank, value) pairs
++            };
++            static std::vector<Rare> rare = [] {
++                std::vector<Rare> v;
++                if (const char *e = std::getenv("PS2X_WATCH_RARE"))
++                {
++                    std::string s(e);
++                    size_t pos = 0;
++                    while (pos < s.size())
++                    {
++                        const size_t c = s.find(',', pos);
++                        const std::string it = s.substr(pos, c == std::string::npos ? std::string::npos : c - pos);
++                        const size_t colon = it.find(':');
++                        if (colon != std::string::npos)
++                        {
++                            Rare r;
++                            r.start = static_cast<uint32_t>(std::strtoul(it.substr(0, colon).c_str(), nullptr, 16)) & 0x1FFFFFFu;
++                            r.len = std::min<uint32_t>(static_cast<uint32_t>(std::strtoul(it.substr(colon + 1).c_str(), nullptr, 16)), 0x200000u);
++                            r.last.assign(r.len, 0u);
++                            r.count.assign(r.len, 0u);
++                            r.hist.assign(r.len, {});
++                            v.push_back(std::move(r));
++                        }
++                        if (c == std::string::npos)
++                            break;
++                        pos = c + 1;
++                    }
++                }
++                return v;
++            }();
++            static const uint64_t rareFrom = std::getenv("PS2X_WATCH_RARE_FROM") ? std::strtoull(std::getenv("PS2X_WATCH_RARE_FROM"), nullptr, 10) : 0u;
++            static const uint16_t rareMax = std::getenv("PS2X_WATCH_RARE_MAX") ? uint16_t(std::atoi(std::getenv("PS2X_WATCH_RARE_MAX"))) : 3u;
++            if (!rare.empty() && tick >= rareFrom)
++            {
++                static bool rareInit = false;
++                for (Rare &r : rare)
++                {
++                    const uint8_t *p = ram + r.start;
++                    for (uint32_t i = 0; i < r.len; ++i)
++                        if (p[i] != r.last[i])
++                        {
++                            if (rareInit && r.count[i] < 0xFFFFu)
++                            {
++                                const uint16_t n = r.count[i]++;
++                                if (n < 3u)
++                                {
++                                    r.hist[i][2 * n] = static_cast<uint32_t>(tick);
++                                    r.hist[i][2 * n + 1] = (uint32_t(r.last[i]) << 8) | p[i];
++                                }
++                            }
++                            r.last[i] = p[i];
++                        }
++                }
++                rareInit = true;
++                if (tick % 5000u == 0u)
++                {
++                    int shown = 0;
++                    std::fprintf(stderr, "[watch:rare] vb%llu bytes changed 1..%u times since vb%llu:\n", (unsigned long long)tick, rareMax, (unsigned long long)rareFrom);
++                    for (const Rare &r : rare)
++                        for (uint32_t i = 0; i < r.len && shown < 400; ++i)
++                            if (r.count[i] >= 1u && r.count[i] <= rareMax)
++                            {
++                                ++shown;
++                                std::fprintf(stderr, "[watch:rare]   0x%x x%u:", r.start + i, r.count[i]);
++                                for (uint16_t k = 0; k < std::min<uint16_t>(r.count[i], 3u); ++k)
++                                    std::fprintf(stderr, " vb%u %02x->%02x", r.hist[i][2 * k], r.hist[i][2 * k + 1] >> 8, r.hist[i][2 * k + 1] & 0xFFu);
++                                std::fprintf(stderr, "\n");
++                            }
++                }
++            }
++        }
 +        if (every == 0u || tick % every != 0u || !g_benchRuntime)
 +            return;
 +        PS2Memory &m = g_benchRuntime->memory();
@@ -4109,7 +4220,7 @@ index c5e31c4..f8dffc0 100644
  namespace
  {
      constexpr int KE_OK = 0;
-@@ -31,7 +224,32 @@ namespace
+@@ -31,7 +335,32 @@ namespace
      constexpr uint32_t WEF_OR = 0x01u;
      constexpr uint32_t WEF_CLEAR = 0x10u;
      constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
@@ -4143,7 +4254,7 @@ index c5e31c4..f8dffc0 100644
      constexpr auto kVBlankDuration = std::chrono::microseconds(500);
      constexpr uint64_t kAlarmTickMicroseconds = 64u;
      constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
-@@ -50,7 +268,7 @@ namespace
+@@ -50,7 +379,7 @@ namespace
          return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
      }
  
@@ -4152,7 +4263,7 @@ index c5e31c4..f8dffc0 100644
      constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
      constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
  
-@@ -111,7 +329,23 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+@@ -111,7 +440,23 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      m_timeSliceExpired = false;
      m_insideInterrupt = false;
      m_pendingEeTimerInterrupts = 0u;
@@ -4176,7 +4287,7 @@ index c5e31c4..f8dffc0 100644
      m_sliceEndCycle = kDefaultTimeSliceCycles;
      m_stopRequested.store(false, std::memory_order_release);
      m_checkpointPending.store(false, std::memory_order_release);
-@@ -164,6 +398,112 @@ void EeScheduler::run()
+@@ -164,6 +509,112 @@ void EeScheduler::run()
          {
              break;
          }
@@ -4289,7 +4400,7 @@ index c5e31c4..f8dffc0 100644
  
          if (m_currentThreadId == 0)
          {
-@@ -286,6 +626,34 @@ void EeScheduler::run()
+@@ -286,6 +737,34 @@ void EeScheduler::run()
              continue;
          }
          PS2Runtime::RecompiledFunction function = m_runtime.lookupFunction(context.pc);
@@ -4324,7 +4435,7 @@ index c5e31c4..f8dffc0 100644
  
          if (checkpointDue(kGuestDispatchCycles))
          {
-@@ -314,6 +682,13 @@ void EeScheduler::run()
+@@ -314,6 +793,13 @@ void EeScheduler::run()
          }
  
          processPendingEvents();
@@ -4338,7 +4449,7 @@ index c5e31c4..f8dffc0 100644
          if (m_rescheduleRequested && m_currentThreadId != 0)
          {
              GuestThread *preempted = currentThread();
-@@ -356,44 +731,189 @@ void EeScheduler::postEvent(EeEvent event)
+@@ -356,44 +842,189 @@ void EeScheduler::postEvent(EeEvent event)
  
  bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
  {
@@ -4553,7 +4664,7 @@ index c5e31c4..f8dffc0 100644
      if (m_pendingEeTimerInterrupts != 0u)
      {
          m_checkpointPending.store(true, std::memory_order_release);
-@@ -526,6 +1046,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
+@@ -526,6 +1157,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
          m_runtime.guestFree(ownedStack);
      }
      publishSnapshot();
@@ -4561,7 +4672,7 @@ index c5e31c4..f8dffc0 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -815,6 +1336,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
+@@ -815,6 +1447,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
      m_rescheduleRequested = false;
      m_timeSliceExpired = false;
      publishSnapshot();
@@ -4569,7 +4680,7 @@ index c5e31c4..f8dffc0 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1118,6 +1640,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -1118,6 +1751,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
      invocation.sequence = ++m_invocationSequence;
      owner->invocations.push_back(std::move(invocation));
      publishSnapshot();
@@ -4577,7 +4688,7 @@ index c5e31c4..f8dffc0 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1137,6 +1660,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -1137,6 +1771,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
          owner->invocations.push_back(std::move(*it));
      }
      publishSnapshot();
@@ -4585,7 +4696,7 @@ index c5e31c4..f8dffc0 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1219,7 +1743,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
+@@ -1219,7 +1854,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
      {
          handlers.erase(it);
      }
@@ -4604,7 +4715,7 @@ index c5e31c4..f8dffc0 100644
  }
  
  int EeScheduler::setIrqHandlerEnabled(bool dmac, int id, bool enabled)
-@@ -1240,6 +1774,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1240,6 +1885,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
      if (cause < 32u)
      {
          uint32_t &mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
@@ -4623,7 +4734,7 @@ index c5e31c4..f8dffc0 100644
          if (enabled)
          {
              mask |= 1u << cause;
-@@ -1248,6 +1794,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1248,6 +1905,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
          {
              mask &= ~(1u << cause);
          }
@@ -4631,7 +4742,7 @@ index c5e31c4..f8dffc0 100644
      }
      return KE_OK;
  }
-@@ -1255,7 +1802,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1255,7 +1913,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
  void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
  {
      assertExecutor();
@@ -4646,7 +4757,7 @@ index c5e31c4..f8dffc0 100644
      if (cause < 32u && (mask & (1u << cause)) == 0u)
      {
          return;
-@@ -1476,14 +2029,28 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
+@@ -1476,14 +2140,28 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
      }
  }
  
@@ -4675,7 +4786,7 @@ index c5e31c4..f8dffc0 100644
      EeKernelSnapshot next{};
      next.sequence = ++m_snapshotSequence;
      next.eeCycle = m_eeCycle;
-@@ -1613,6 +2180,25 @@ void EeScheduler::removeReady(GuestThread &item)
+@@ -1613,6 +2291,25 @@ void EeScheduler::removeReady(GuestThread &item)
  
  GuestThread *EeScheduler::selectReady()
  {
@@ -4701,7 +4812,7 @@ index c5e31c4..f8dffc0 100644
      for (auto &queue : m_readyQueues)
      {
          if (queue.empty())
-@@ -1688,6 +2274,7 @@ void EeScheduler::blockCurrent(EeWaitState wait)
+@@ -1688,6 +2385,7 @@ void EeScheduler::blockCurrent(EeWaitState wait)
      self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
      m_currentThreadId = 0;
      publishSnapshot();
@@ -4709,7 +4820,7 @@ index c5e31c4..f8dffc0 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1720,12 +2307,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
+@@ -1720,12 +2418,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
      }
  }
  
@@ -4743,7 +4854,7 @@ index c5e31c4..f8dffc0 100644
      if (m_currentThreadId == 0)
      {
          m_rescheduleRequested = false;
-@@ -1740,9 +2348,16 @@ void EeScheduler::applyPendingPreemption()
+@@ -1740,9 +2459,16 @@ void EeScheduler::applyPendingPreemption()
      m_timeSliceExpired = false;
  }
  
@@ -4760,7 +4871,7 @@ index c5e31c4..f8dffc0 100644
      processDueDeadlines();
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
-@@ -1775,13 +2390,30 @@ void EeScheduler::processPendingEvents()
+@@ -1775,13 +2501,30 @@ void EeScheduler::processPendingEvents()
  
  void EeScheduler::processDueDeadlines()
  {
@@ -4793,7 +4904,7 @@ index c5e31c4..f8dffc0 100644
              for (const ScheduledEvent &item : m_deadlines)
              {
                  if (item.deadlineCycle <= m_eeCycle &&
-@@ -1798,11 +2430,31 @@ void EeScheduler::processDueDeadlines()
+@@ -1798,11 +2541,31 @@ void EeScheduler::processDueDeadlines()
                  return;
              }
  
@@ -4825,7 +4936,7 @@ index c5e31c4..f8dffc0 100644
                  if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
                  {
                      updateNextDeadline();
-@@ -1822,6 +2474,8 @@ void EeScheduler::processDueDeadlines()
+@@ -1822,6 +2585,8 @@ void EeScheduler::processDueDeadlines()
              updateNextDeadline();
          }
  
@@ -4834,7 +4945,7 @@ index c5e31c4..f8dffc0 100644
          std::sort(due.begin(), due.end(), [](const ScheduledEvent &left, const ScheduledEvent &right)
                    {
                        if (left.deadlineCycle != right.deadlineCycle)
-@@ -1843,8 +2497,13 @@ void EeScheduler::processDueDeadlines()
+@@ -1843,8 +2608,13 @@ void EeScheduler::processDueDeadlines()
              return;
          }
  
@@ -4849,7 +4960,7 @@ index c5e31c4..f8dffc0 100644
              if (scheduled.event.type == EeEventType::VBlankStart)
              {
                  scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
-@@ -1854,7 +2513,24 @@ void EeScheduler::processDueDeadlines()
+@@ -1854,7 +2624,24 @@ void EeScheduler::processDueDeadlines()
                                scheduled.hostDeadline + kVBlankPeriod,
                                EeEvent{EeEventType::VBlankStart, 0, 0});
              }
@@ -4875,7 +4986,7 @@ index c5e31c4..f8dffc0 100644
          }
      }
  }
-@@ -1867,7 +2543,13 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1867,7 +2654,13 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
@@ -4889,7 +5000,7 @@ index c5e31c4..f8dffc0 100644
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
          {
-@@ -1906,6 +2588,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1906,6 +2699,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          completeExternalWait(event.id, event.value, KE_OK);
          break;
      case EeEventType::VBlankEnd:
@@ -4897,7 +5008,7 @@ index c5e31c4..f8dffc0 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
-@@ -2144,3 +2827,38 @@ void EeScheduler::publishIdleDebugContext()
+@@ -2144,3 +2938,38 @@ void EeScheduler::publishIdleDebugContext()
          publishDebugContext(selected->activeContext());
      }
  }
