@@ -1771,6 +1771,11 @@ Partita intera con la configurazione completa (`own:players:msaa:scene:grain`, P
   target nostro come run propria (`PES6_OT_NOTRAIL=1` per il vecchio comportamento): in una prova deterministica
   dell'entrata da 93 fallback a 0. Nota: un overlay 2D finito così nel target largo è stretto a 4:3 al centro.
 - `run.sh`: `PES6_SKIP_ENTRANCE=0` ora mostra l'entrata (il gioco guarda solo se la variabile esiste).
+- **Sovrimpressione dell'intro in 16:9 (29/11):** la didascalia dello stadio (striscia in basso con il nome, cappucci
+  alle estremità, riquadro meteo) passa dall'HUD finale, e l'ancoraggio la spezzava: striscia stretta al centro,
+  cappucci spostati ai lati. Ora un triangolo nelle fasce in alto/basso largo almeno metà schermo (una striscia) copre
+  tutto il 16:9 come le dissolvenze; testo, cappucci e riquadro restano gruppi propri (centro / lati). Foglio:
+  `work/native/shots/wide169_intro_caption_sheet.png`. I menu restano 4:3 come prima.
 
 ### 3.11 Costo del target nostro (28/11 notte) [F, misure dal vivo rumorose]
 

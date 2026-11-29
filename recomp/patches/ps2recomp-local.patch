@@ -9679,10 +9679,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..8950f33
+index 0000000..8843cd6
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,1663 @@
+@@ -0,0 +1,1666 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -11225,8 +11225,11 @@ index 0000000..8950f33
 +                const float cx = 0.5f * (g[0] + g[1]);
 +                shift = cx < -0.3f ? -0.25f : cx > 0.3f ? 0.25f : 0.0f;
 +            }
-+            // a full-screen triangle (fades, flashes) covers the whole 16:9 picture
-+            const bool full = b[t][1] - b[t][0] > 1.6f && b[t][3] - b[t][2] > 1.6f;
++            // a full-screen triangle (fades, flashes) covers the whole 16:9 picture; a bar across the top or bottom band
++            // (half the width or more: the pre-match intro's caption strip) spans it too, its text and end caps are
++            // groups of their own (centred / at the sides)
++            const bool full = (b[t][1] - b[t][0] > 1.6f && b[t][3] - b[t][2] > 1.6f) ||
++                              (b[t][1] - b[t][0] >= 1.0f && (b[t][2] > 0.55f || b[t][3] < -0.55f));
 +            for (int k = 0; k < 3; ++k)
 +            {
 +                LeanVertex &lv = f->v[3 * t + k];
