@@ -1792,6 +1792,13 @@ tutte nella prima parte; «draw (GS, 2000–9000 vertici) not in our target: tes
     target nostro lo prende come draw dopo le run (`PES6_HUD_ZALL=1` per il vecchio comportamento). Il log della
     fase HUD (`PES6_HUD_LOG=1`) elenca i test visti: oltre a 0x51001, 0x50003 e 0x5000d.
 - Verifica: run con lo stadio con pioggia, 0 fallback su 2.500.
+- Altri due casi trovati nelle prove: un draw che scrive solo l'alfa del frame (FBMSK 0xFFFFFF, il visore del replay
+  dopo un gol; 36 immagini) non conta più per il fallback (non cambia nulla di visibile); nelle bande laterali il seed
+  della prima run parte dalla profondità più lontana invece di ripetere quella della colonna di bordo del frame GS.
+- **Partita di verifica** (29/11): config esatta dell'utente, intro compresa, uscita a 60 Hz, realtime, 1.400 s
+  (primo tempo intero, un gol, menu di pausa, intervallo e seconda intro): **0 fallback su 62.500 immagini**, 57,9 Hz
+  mostrati su 60, interpolate 97%; foglio `work/native/shots/full_match_60hz_sheet.png`. L'unico passaggio dal GS al
+  target è all'inizio dell'intro (circa 5 s disegnati solo dal GS, prima che parta lo strato nativo: 4:3 con bande).
 - **Registratore dei difetti (`PES6_FLIGHTREC=1`, nel pannello):** le immagini mostrate, una ogni 50 ms, a mezza
   risoluzione, in un anello di 60 sulla GPU (~3 s, ~220 MB a 2560×1440); **F9** le scrive in PNG in
   `work/native/flightrec/<data-ora>/` (o `~/Library/Logs/PES6 Recomp/flightrec`, o `PES6_FLIGHTREC_DIR`) con

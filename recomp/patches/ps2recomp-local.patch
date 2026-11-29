@@ -11748,10 +11748,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..13fea13
+index 0000000..4295da1
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4367 @@
+@@ -0,0 +1,4375 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -15317,6 +15317,14 @@ index 0000000..13fea13
 +                            // a GS lean draw after the runs that no draw of ours follows (the entrance's flashes and
 +                            // overlays, 28/11): drawn into our target where it is, as a run of its own, instead of
 +                            // falling back to the GS picture (which, without our draws, is 4:3 and nearly empty)
++                            // a draw that writes only the frame's alpha (FBMSK 0xFFFFFF: RGB masked) changes nothing
++                            // visible; the replay viewer draws one after the scene, 29/11
++                            {
++                                const uint32_t st0 = o.lean && o.vCount ? m_lean[o.vStart].st
++                                                     : (!o.own && !o.skinOut && o.vStart < m_vertices.size()) ? m_vertices[o.vStart].state : o.ownSt;
++                                if ((m_states[st0 + GSW_FBMSK] & 0xFFFFFFu) == 0xFFFFFFu)
++                                    continue;
++                            }
 +                            static const bool trail = std::getenv("PES6_OT_NOTRAIL") == nullptr;
 +                            if (trail && o.lean && !o.skinOut && !o.own && o.z && o.vCount)
 +                            {
