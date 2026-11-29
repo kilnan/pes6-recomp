@@ -9819,10 +9819,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..8843cd6
+index 0000000..7b7603d
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,1666 @@
+@@ -0,0 +1,1807 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -11065,6 +11065,7 @@ index 0000000..8843cd6
 +        }
 +        finalDrawHud(cmd, dt, r);
 +        finalDumpOutput(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
++        flightRecord(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        if (d)
 +            [cmd presentDrawable:d];
 +        const double encMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
@@ -11443,6 +11444,146 @@ index 0000000..8843cd6
 +    }
 +    [e endEncoding];
 +}
++// ---- flight recorder (PES6_FLIGHTREC=1, 29/11): the pictures shown, one every 50 ms, at half size, in a ring of 60
++// (~3 s) on the GPU; F9 (or PES6_FLIGHTREC_AT=<vblank> once, for tests) writes them as PNG to
++// PES6_FLIGHTREC_DIR/<date-time>/ (default ~/Projects/pes6-recomp/work/native/flightrec if it exists, else
++// ~/Library/Logs/PES6 Recomp/flightrec), with info.txt (vblank and time of each) and the end of play.log.
++// At most 10 captures per session.
++id<MTLComputePipelineState> m_kFlightDown = nil;
++id<MTLTexture> m_frRing[60] = {};
++uint64_t m_frVb[60] = {};
++double m_frT[60] = {};
++int m_frNext = 0, m_frCount = 0, m_frSaved = 0;
++double m_frLast = 0.0;
++void flightRecord(id<MTLCommandBuffer> cmd, id<MTLTexture> dt, uint64_t vb)
++{
++    static const bool on = [] {
++        const char *e = std::getenv("PES6_FLIGHTREC");
++        return e && *e && std::strcmp(e, "0") != 0;
++    }();
++    if (!on || !dt)
++        return;
++    if (!m_kFlightDown)
++    {
++        NSError *err = nil;
++        id<MTLLibrary> lib = [m_dev newLibraryWithSource:[NSString stringWithUTF8String:kInterpOutSrc] options:nil error:&err];
++        id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"flight_down"] : nil;
++        m_kFlightDown = fn ? [m_dev newComputePipelineStateWithFunction:fn error:&err] : nil;
++        std::fprintf(stderr, "[flightrec] recorder (F9 saves the last ~3 s): %s\n", m_kFlightDown ? "on" : "failed");
++        if (!m_kFlightDown)
++            return;
++    }
++    const NSUInteger hw = dt.width / 2, hh = dt.height / 2;
++    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++    if (now - m_frLast >= 0.05)
++    {
++        m_frLast = now;
++        __strong id<MTLTexture> &t = m_frRing[m_frNext];
++        if (!t || t.width != hw || t.height != hh)
++        {
++            MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:hw height:hh mipmapped:NO];
++            d.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
++            d.storageMode = MTLStorageModePrivate;
++            t = [m_dev newTextureWithDescriptor:d];
++        }
++        id<MTLComputeCommandEncoder> ce = [cmd computeCommandEncoder];
++        [ce setComputePipelineState:m_kFlightDown];
++        [ce setTexture:dt atIndex:0];
++        [ce setTexture:t atIndex:1];
++        [ce dispatchThreads:MTLSizeMake(hw, hh, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
++        [ce endEncoding];
++        m_frVb[m_frNext] = vb;
++        m_frT[m_frNext] = now;
++        m_frNext = (m_frNext + 1) % 60;
++        m_frCount = std::min(m_frCount + 1, 60);
++    }
++    static const uint64_t at = std::getenv("PES6_FLIGHTREC_AT") ? std::strtoull(std::getenv("PES6_FLIGHTREC_AT"), nullptr, 10) : 0u;
++    static bool atDone = false;
++    bool want = g_flightRecReq.exchange(0, std::memory_order_acq_rel) != 0;
++    if (at && !atDone && vb >= at)
++    {
++        atDone = true;
++        want = true;
++    }
++    if (!want || m_frCount == 0)
++        return;
++    if (m_frSaved >= 10)
++    {
++        std::fprintf(stderr, "[flightrec] 10 captures already in this session: not saved\n");
++        return;
++    }
++    ++m_frSaved;
++    // the folder
++    std::string base;
++    if (const char *e = std::getenv("PES6_FLIGHTREC_DIR"))
++        base = e;
++    else
++    {
++        const char *home = std::getenv("HOME");
++        const std::string repo = std::string(home ? home : "") + "/Projects/pes6-recomp/work/native";
++        struct stat st;
++        base = (stat(repo.c_str(), &st) == 0) ? repo + "/flightrec" : std::string(home ? home : "") + "/Library/Logs/PES6 Recomp/flightrec";
++    }
++    char stamp[32];
++    const std::time_t tt = std::time(nullptr);
++    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&tt));
++    const std::string dir = base + "/" + stamp;
++    std::string mk = "mkdir -p '" + dir + "'";
++    (void)std::system(mk.c_str());
++    // oldest first: copy each ring texture into a buffer, PNG in the background when the commands are done
++    const int n = m_frCount;
++    std::string info = "picture vblank seconds_before_capture\n";
++    for (int k = 0; k < n; ++k)
++    {
++        const int slot = (m_frNext - n + k + 60) % 60;
++        id<MTLTexture> t = m_frRing[slot];
++        if (!t)
++            continue;
++        const NSUInteger w = t.width, h = t.height;
++        id<MTLBuffer> buf = [m_dev newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
++        id<MTLBlitCommandEncoder> b = [cmd blitCommandEncoder];
++        [b copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:buf
++           destinationOffset:0 destinationBytesPerRow:w * 4 destinationBytesPerImage:w * h * 4];
++        [b endEncoding];
++        char name[64];
++        std::snprintf(name, sizeof(name), "/frame_%02d.png", k);
++        const std::string path = dir + name;
++        char line[96];
++        std::snprintf(line, sizeof(line), "frame_%02d vb%llu %.2f\n", k, (unsigned long long)m_frVb[slot], now - m_frT[slot]);
++        info += line;
++        [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
++          dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++            @autoreleasepool
++            {
++                NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:w pixelsHigh:h bitsPerSample:8
++                                                                            samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
++                                                                                bytesPerRow:w * 3 bitsPerPixel:24];
++                uint8_t *dst = [rep bitmapData];
++                const uint8_t *px = static_cast<const uint8_t *>([buf contents]);
++                for (NSUInteger i = 0; i < w * h; ++i)
++                {
++                    dst[i * 3 + 0] = px[i * 4 + 0]; // (the ring is RGBA: the kernel reads the drawable's colours)
++                    dst[i * 3 + 1] = px[i * 4 + 1];
++                    dst[i * 3 + 2] = px[i * 4 + 2];
++                }
++                NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
++                [png writeToFile:[NSString stringWithUTF8String:path.c_str()] atomically:NO];
++            }
++          });
++        }];
++    }
++    if (FILE *f = std::fopen((dir + "/info.txt").c_str(), "w"))
++    {
++        std::fputs(info.c_str(), f);
++        std::fclose(f);
++    }
++    // the end of the log (the launcher writes it there)
++    const char *home = std::getenv("HOME");
++    const std::string log = std::string(home ? home : "") + "/Library/Logs/PES6 Recomp/play.log";
++    std::string tail = "tail -n 300 '" + log + "' > '" + dir + "/log_tail.txt' 2>/dev/null";
++    (void)std::system(tail.c_str());
++    std::fprintf(stderr, "[flightrec] %d pictures (~%.1f s) -> %s\n", n, n * 0.05, dir.c_str());
++}
 +// test: PES6_FINAL_DUMP=<dir>: once the game reached vblank PES6_FINAL_DUMP_VB, from output picture PES6_FINAL_DUMP_FROM, every PES6_FINAL_DUMP_EVERY-th (default 200)
 +// as final_<n>.png at half resolution; at most 10 files per run (disk)
 +void finalDumpOutput(id<MTLCommandBuffer> cmd, id<MTLTexture> dt, uint64_t vb)
@@ -11491,10 +11632,10 @@ index 0000000..8843cd6
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp_objc.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp_objc.inl
 new file mode 100644
-index 0000000..9e5a977
+index 0000000..449079f
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp_objc.inl
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,103 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP presentation at the display's refresh (file scope part).
 +#import <AppKit/AppKit.h>
 +#import <QuartzCore/QuartzCore.h>
@@ -11588,13 +11729,22 @@ index 0000000..9e5a977
 +    }
 +    dst.write(c, g);
 +}
++// flight recorder (PES6_FLIGHTREC): the shown picture at half size (2x2 average)
++kernel void flight_down(texture2d<float, access::read> src [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]],
++                        uint2 gid [[thread_position_in_grid]])
++{
++    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
++    const uint2 p = gid * 2u;
++    const float4 c = (src.read(p) + src.read(p + uint2(1, 0)) + src.read(p + uint2(0, 1)) + src.read(p + uint2(1, 1))) * 0.25;
++    dst.write(c, gid);
++}
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..b942f50
+index 0000000..13fea13
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4341 @@
+@@ -0,0 +1,4367 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -11633,6 +11783,9 @@ index 0000000..b942f50
 +#include <cstring>
 +#include <deque>
 +#include <map>
++#include <sys/stat.h>
++#include <ctime>
++#include <set>
 +#include <unordered_set>
 +#include <memory>
 +#include <mutex>
@@ -11643,6 +11796,13 @@ index 0000000..b942f50
 +#include <vector>
 +
 +using namespace GSHw;
++
++// pes6-recomp (PES6_FLIGHTREC=1, 29/11): F9 in the window (ps2_pad.cpp) asks the presenter to save the last ~3 s
++std::atomic<int> g_flightRecReq{0};
++extern "C" void ps2xFlightRecRequest()
++{
++    g_flightRecReq.store(1, std::memory_order_release);
++}
 +
 +bool gsFastRendererWanted()
 +{
@@ -12996,7 +13156,9 @@ index 0000000..b942f50
 +                addTexturePages(tp, c.tex0);
 +                // a drawn texture sampled from the planes: the exact path, except a CT32 one with PES6_NATIVE_GPU=all
 +                // (read in place from the pool, no expansion)
-+                ok = !(tp & m_hiDetail).any() || (wide && c.tex0.psm == GS_PSM_CT32 && c.tex0.tw >= 4u);
++                // (with our target, any width: a drawn texture whose rows cannot back a linear texture is copied,
++                // leanTexture; the rain of some stadiums samples a 1-texel-wide one, 29/11)
++                ok = !(tp & m_hiDetail).any() || (wide && c.tex0.psm == GS_PSM_CT32 && (c.tex0.tw >= 4u || ownTargetOn()));
 +                // 3.7 step 4 (PES6_OT_HIDETAIL=1, study): with our target, a paletted texture in drawn pages (the light
 +                // glares) decoded from local memory like any other
 +                static const bool hd = std::getenv("PES6_OT_HIDETAIL") != nullptr;
@@ -15111,7 +15273,21 @@ index 0000000..b942f50
 +                            break;
 +                        }
 +                        if (o.kind == Op::Draw && o.lean && !o.skinOut && !o.own && !o.ownMs && !o.sceneLean && o.vCount)
-+                            o.hudFinal = true;
++                        {
++                            // (a draw tested against the scene's Z with GEQUAL/GREATER is 3D, not HUD: rain over the
++                            // pitch, 29/11; it stays in the scene: our target takes it as a draw after the runs)
++                            const uint32_t t = m_states[m_lean[o.vStart].st + GSW_TEST];
++                            const bool zTested = ((t >> 16u) & 1u) != 0u && ((t >> 17u) & 3u) >= 2u;
++                            static const bool hlog = std::getenv("PES6_HUD_LOG") != nullptr;
++                            if (hlog)
++                            {
++                                static std::set<uint32_t> seen;
++                                if (seen.insert(t & 0x7FFFFu).second && seen.size() < 40)
++                                    std::fprintf(stderr, "[final:hud] HUD-phase draw test 0x%x%s\n", t & 0x7FFFFu, zTested ? " (Z-tested: scene)" : "");
++                            }
++                            if (!zTested || std::getenv("PES6_HUD_ZALL"))
++                                o.hudFinal = true;
++                        }
 +                    }
 +                }
 +                // 3.7 step 4: a frame of our target is shown only if every draw into the frame target between its start
@@ -22825,7 +23001,7 @@ index 0000000..ae08c30
 +const char *ps2NeuralName(int) { return ""; }
 +#endif
 diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
-index 8590f14..9bb4e83 100644
+index 8590f14..34ea1d7 100644
 --- a/ps2xRuntime/src/lib/ps2_pad.cpp
 +++ b/ps2xRuntime/src/lib/ps2_pad.cpp
 @@ -1,11 +1,50 @@
@@ -22880,7 +23056,7 @@ index 8590f14..9bb4e83 100644
  
      constexpr uint16_t PAD_LEFT = 0x0080u;
      constexpr uint16_t PAD_DOWN = 0x0040u;
-@@ -23,103 +62,454 @@ namespace
+@@ -23,103 +62,462 @@ namespace
      constexpr uint16_t PAD_L1 = 0x0400u;
      constexpr uint16_t PAD_R2 = 0x0200u;
      constexpr uint16_t PAD_L2 = 0x0100u;
@@ -23248,6 +23424,7 @@ index 8590f14..9bb4e83 100644
  
 -bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t size)
 +extern "C" void ps2xSaveStateRequest(int op); // Kernel/ps2_savestate.cpp
++extern "C" void ps2xFlightRecRequest();        // gs/hw/gs_fast_metal.mm (PES6_FLIGHTREC)
 +
 +void ps2PadHostSample()
 +{
@@ -23260,6 +23437,13 @@ index 8590f14..9bb4e83 100644
 +        const char *e = std::getenv("PS2X_SAVESTATE");
 +        return e && *e && std::strcmp(e, "0") != 0;
 +    }();
++    // pes6-recomp (PES6_FLIGHTREC=1): F9 saves the last ~3 s of pictures shown (gs_fast_interp.inl, flightRecord)
++    static const bool flightRec = [] {
++        const char *e = std::getenv("PES6_FLIGHTREC");
++        return e && *e && std::strcmp(e, "0") != 0;
++    }();
++    if (flightRec && IsKeyPressed(KEY_F9))
++        ps2xFlightRecRequest();
 +    if (quickSave)
 +    {
 +        if (IsKeyPressed(KEY_F5))

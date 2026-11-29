@@ -1777,6 +1777,27 @@ Partita intera con la configurazione completa (`own:players:msaa:scene:grain`, P
   tutto il 16:9 come le dissolvenze; testo, cappucci e riquadro restano gruppi propri (centro / lati). Foglio:
   `work/native/shots/wide169_intro_caption_sheet.png`. I menu restano 4:3 come prima.
 
+### 3.10b Dopo la seconda partita vera (29/11 mattina) [F]
+
+L'utente ha giocato sullo schermo integrato (2560×1664, 60 Hz) con l'intro: 2.214 immagini ricadute sul GS su ~4.500,
+tutte nella prima parte; «draw (GS, 2000–9000 vertici) not in our target: test=0x51001 alpha=0x44».
+- **Causa: dipende dallo stadio (pioggia), non dalle modifiche della notte.** Il draw è la pioggia: strisce con una
+  texture CT32 disegnata da noi larga 1 texel (`tw=0`), che `leanEligible` escludeva (`tw >= 4`, per l'allineamento
+  delle righe) → draw GS → fallback. Riprodotto in headless (3 run, una con lo stadio con pioggia: 487 fallback).
+- **Correzione:**
+  - con il target nostro una texture CT32 disegnata di qualsiasi larghezza va lean (le righe non allineate sono
+    copiate da `lean_copy`); senza target nostro invariato (`OUTHASH`/`heavy` identici);
+  - la pioggia viene dopo l'ultimo giocatore, quindi la fase HUD la prendeva come HUD (disegnata sopra l'immagine,
+    con l'ancoraggio 16:9). Ora un draw della fase HUD con il test Z GEQUAL/GREATER è 3D e resta nella scena: il
+    target nostro lo prende come draw dopo le run (`PES6_HUD_ZALL=1` per il vecchio comportamento). Il log della
+    fase HUD (`PES6_HUD_LOG=1`) elenca i test visti: oltre a 0x51001, 0x50003 e 0x5000d.
+- Verifica: run con lo stadio con pioggia, 0 fallback su 2.500.
+- **Registratore dei difetti (`PES6_FLIGHTREC=1`, nel pannello):** le immagini mostrate, una ogni 50 ms, a mezza
+  risoluzione, in un anello di 60 sulla GPU (~3 s, ~220 MB a 2560×1440); **F9** le scrive in PNG in
+  `work/native/flightrec/<data-ora>/` (o `~/Library/Logs/PES6 Recomp/flightrec`, o `PES6_FLIGHTREC_DIR`) con
+  `info.txt` (vblank e tempo di ognuna) e le ultime 300 righe di `play.log`; al massimo 10 catture per sessione.
+  `PES6_FLIGHTREC_AT=<vblank>` cattura una volta da solo (prove headless).
+
 ### 3.11 Costo del target nostro (28/11 notte) [F, misure dal vivo rumorose]
 
 Misure: run headless realtime alternate A/B con la configurazione dell'utente (×2, INTERP 144, 2560×1440), solo le
