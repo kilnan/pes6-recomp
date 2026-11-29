@@ -519,23 +519,40 @@ match_cross_long.txt` (script fino alla partita, poi CROSS ogni 150 vblank), rea
   Livello 0: 0 prepartita, 1 preparazione, 2 init, 3 pre-calcio d'inizio, **4 in partita**. Livello 1 (in partita):
   **1 = gioco**; a ogni palla ferma la sequenza **10 → 12 → 13 → 14 → 1** (vista dal vivo a ogni interruzione,
   livelli 2/3 come sottopassi). Altri valori (5, 8, 11, 12 indiretto) dallo statico.
-- **Tipo di palla ferma `0x591F24`**: 0 in gioco, 7 prepartita/fine tempo; valori visti alle interruzioni: 1, 2, 3,
-  5, 6 (scritti da `0xB78E00` con la tabella `{7,2,6,3,1,4}`); attribuzione per tipo (rimessa, fondo, corner,
-  punizione) ancora da fare.
+- **Tipo di palla ferma `0x591F24`** (0 in gioco). Attribuito dal vivo fotografando la palla (`0x5A0BA0` x, `+4` y,
+  `+8` z) quando il byte cambia (`PS2X_WATCH_ALSO`) e dove riparte il gioco; il campo va da x ≈ −13.500 a +13.500
+  (linee di porta) e z ≈ ±8.450 (linee laterali):
+  | Valore | Significato | Prova |
+  |---|---|---|
+  | 1 | **punizione** (fallo) | palla dentro il campo, ripartenza vicino al punto (3 casi) |
+  | 3 | **calcio d'angolo** | palla fuori dalla linea di porta, ripartenza a (−13.433, ±8.457) (4 casi) |
+  | 6 | **rimessa dal fondo** | palla fuori dalla linea di porta, ripartenza a (−12.217, ±2.088), angolo dell'area piccola (7 casi) |
+  | 7 | **calcio d'inizio / gol / fine tempo** | prepartita; gol con la palla in rete (x = −13.549, z = −721, run deterministica, `work/native/shots/gi_goal_deterministic.png`); fine del 1° tempo dopo il recupero |
+  | 2, 5 | visti, non attribuiti (probabili rimessa laterale e fuorigioco/rigore) | nessuna rimessa laterale nelle prove con la CPU contro un umano fermo |
+  | 4 | solo statico (`0xB78E00`, tabella `{7,2,6,3,1,4}`, indice 4 → 1 dal gestore del fallo `0xB28BF8`) | |
+  Gli stessi tempi degli eventi in due run realtime con lo stesso script (`gi3`, `rs1`): il gioco è riproducibile
+  anche in realtime finché lo script è lo stesso.
 - **Cronometro**: `0x591F12` = 1 mentre il tempo scorre (si azzera a ogni interruzione); `0x591E0C` = tick che
   mancano alla fine del tempo, parte da **15.000** (0x3A98) e scende di 1 per vblank (`0x270C50`); `0x591E10`
   recupero; `0x591DB8` tick per tempo; `0x591DCD` tempo (periodo); `0x591F13` = 1 a tempo scaduto (visto a
   vb20932, poi recupero fino a vb23442 → `0x591F24` = 7, intervallo). Formula in `0x9A0430`.
-- **Punteggio: non ancora trovato.** `0x591EF8` (creduto punteggio) è il contatore delle sostituzioni (statico:
-  `0x361B80`, `0xBCC570` "sostituzioni rimaste"). Nella partita di prova nessun gol (CPU contro un umano fermo): per
-  trovarlo serve un gol, p. es. CPU contro CPU con `PS2X_WATCH_RARE` sui byte che cambiano una volta sola, incrociati
-  con la sequenza degli stati del gol.
-
+- **Punteggio: non ancora trovato** (29/11 notte). `0x591EF8` è il contatore delle sostituzioni (statico: `0x361B80`,
+  `0xBCC570` "sostituzioni rimaste"). Un gol vero c'è: script `work/native/pads/shoot_right.txt` (corri a destra e tira),
+  run deterministica (`PS2X_DETERMINISTIC=1`), gol a **vb5565** (stessa vblank a ogni run). Al gol: `0x591F24` → 7,
+  `0x591DD0` impulso 0→1→0, `0x591F12` (cronometro) → 0, poi esultanza e replay; la partita resta nel sottostato
+  `0xCBBDE0` = livello 1 12 / livello 2 2 (replay) e START/CROSS dello script non lo chiudono (da capire: il menu
+  del replay potrebbe leggere il pad per un'altra strada). Nessun byte "0→1 una volta" al gol in `0x591000–0x593400`,
+  `0xCBB000–0xCBD000`, `0x5A0000–0x5A4000`; nella scansione larga (`0x300000–0x500000`, `0x580000–0x600000`,
+  `0x5E0000`, `0xC80000`) il candidato più pulito è **`0x3E7448` 0→1 a vb5566** (nessun riferimento diretto nel
+  disassemblato: si accede per puntatore). Il punteggio potrebbe aggiornarsi solo a replay finito: il passo successivo è
+  uscire dal replay (capire quale input aspetta) e guardare `0x3E7448`/`0x3E7449` e l'HUD.
 ### Strumenti di osservazione (runtime, opt-in)
 - `PS2X_WATCH_CHANGES=<hex>[,…]`: ogni cambio di quelle parole a ogni vblank (`[watch] vbN addr: old -> new`, al
   massimo `PS2X_WATCH_MAX` righe; attenzione: il cronometro ne produce una per vblank).
 - `PS2X_WATCH_RARE=<hex>:<hexlen>[,…]` (+ `_FROM`, `_MAX`): i byte che cambiano poche volte, con vblank e valori,
   ogni 5.000 vblank.
+- `PS2X_WATCH_ALSO=<hex>[,…]`: a ogni cambio della prima parola di `PS2X_WATCH_CHANGES`, anche quelle parole (hex e
+  float): per fotografare la palla all'evento.
 
 ## 10. Cosa manca / prossimi passi (domande aperte)
 
