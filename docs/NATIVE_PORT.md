@@ -1739,6 +1739,14 @@ Opzione separata, attiva solo con il target nostro (`PES6_OWN_TARGET=1`); nel pa
   Misura deterministica a vb6500, scala 0,75: parti di giocatori 337.164 → 517.851, stadio 149.886 → 236.204 (anche
   oggetti dello stadio passano da quel pre-test). Costo dal vivo (144 Hz fuori schermo, 3 coppie alternate, rumorose):
   mediane 60,6/57,8/51,6 Hz con, 66,2/65,9/52,0 senza (circa −10%).
+  **Misura migliore** (29/11 sera, `PES6_WIDE_PLAYERS_AB=<vb>`: largo e 4:3 alternati nella stessa run, confronto fra
+  periodi vicini): con periodi di 750/1000 vb (44 e 32 coppie, 900 s ciascuna) la differenza della GPU delle intermedie è
+  +0,2/+0,4 ms di media (mediana −0,3/+0,6), con periodi di 1500 vb (18 coppie) +1,9 ms: circa 3–5%, Hz invariati.
+  Le parti di giocatori in più (+9–12% per immagine) costano poco: il grosso dei frammenti è dello stadio/campo/folla
+  (tipo 6, >95% dei frammenti dei draw nativi). Il calo visto dall'utente fra due sessioni (85 Hz/15,0 ms alle 16:30,
+  51 Hz/20,6 ms alle 20:14, entrambe in allenamento libero) va con scene diverse (ombre native 42 contro 12,7 per
+  immagine), non con il fix. Strumenti di misura nel runtime privato: `PES6_IB_PROF=<1|2>:<vb>` (salta skin o draw
+  skinnati nelle intermedie a periodi alterni) e `PES6_OT_BLENDLOG` con i draw skinnati marcati `/skin`.
   Dal vivo (card dell'utente, camera modo 3): giocatori visibili e interi fino al bordo del 16:9, nelle immagini
   principali e intermedie (`work/native/shots/players_bands_fix_sheet.png`; prima: `usercard_mode3_sheet.png`).
 - **Misura** (`PES6_WIDE_CULL_LOG=1`: il test `0x1420F0` eseguito con le due scale): in partita, con la camera di
