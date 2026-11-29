@@ -1771,6 +1771,19 @@ accese" (`work/native/shots/fade_black_before_sheet.png`), con la correzione nes
 `PES6_EDGE_WATCH=<dir>` (prova): per ogni immagine d'uscita copia le bande, cerca picchi di una sola immagine (B diverso
 da A e da C, A uguale a C), li logga e salva le prime 10 strisce A B C; un centro nero con le bande accese chiede
 anche un dump completo a `PES6_FINAL_DUMP`.
+**Avanti e indietro del presentatore (29/11, sfarfallio ai lati segnalato dall'utente).** Con `PES6_EDGE_WATCH` in
+partita (config e card dell'utente) molti picchi sono sequenze snapshot → intermedia → snapshot con le due snapshot
+identiche (`h3 h1 h3`, A→C 0): quando il governatore toglie il budget o l'intermedia non si fa, il presentatore mostra la
+snapshot (l'immagine più nuova del gioco, un tick avanti) e poi l'intermedia successiva torna indietro di fino a un tick.
+Sui bordi ad alto contrasto (cartelloni, spalti contro il campo, che ai lati si muovono di più) si vede come sfarfallio.
+`PES6_INTERP_NOBACK=1` (opt-in, voce nel pannello): senza budget dopo un'intermedia lo schermo tiene l'immagine, e
+un'immagine più vecchia dell'ultima mostrata (in tempo di gioco) non si presenta. Prova (750 s ciascuna): picchi
+`h1 tra h3 e h3` 45 → 0, picchi "tra due h3" 106 → 1, picchi totali 200 → 111; però Hz mostrati 65 → 51 (le snapshot
+non riempiono più i buchi del governatore), contenuto più giovane (23,2 → 21,6 ms). Da provare a occhio prima di
+accenderla per default. I picchi rimasti non sono ancora classificati.
+Resta (visto nella partita di controllo del 30/11, `work/native/shots/control_match_144hz_night_sheet.png`): nella scena
+del marcatore la copia sfocata della scena a schermo intero (draw con texture, letta dal target 4:3) resta stretta al
+centro, e le bande mostrano la scena sotto la dissolvenza; allargarla vuole una copia della scena larga.
 
 **Verifiche.** `work/native/shots/wide169_match_sheet.png` (10 immagini d'uscita, 4 minuti di partita): campo e
 giocatori nelle bande laterali, HUD agli angoli, radar al centro; 0 fallback al GS su 4.000 immagini. A opzione spenta

@@ -9839,10 +9839,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..1553d8a
+index 0000000..c03e3e7
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,1973 @@
+@@ -0,0 +1,2020 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -10303,6 +10303,25 @@ index 0000000..1553d8a
 +    alpha = std::min(std::max(alpha, 0.0f), 1.0f);
 +    auto keep = std::make_shared<std::vector<id<MTLBuffer>>>();
 +    auto work = std::make_shared<std::vector<id<MTLTexture>>>();
++    // PES6_IB_PROF=<mode>:<vblanks> (measure, 29/11): in the in-between frames, every other <vblanks> period, 1 skips
++    // the skin dispatches (stale vertices: wrong pictures), 2 skips the skinned draws, 3 both; the state is logged
++    int ibProf = 0;
++    {
++        static const char *e = std::getenv("PES6_IB_PROF");
++        static const int mode = e ? std::atoi(e) : 0;
++        static const uint64_t per = e && std::strchr(e, ':') ? std::strtoull(std::strchr(e, ':') + 1, nullptr, 10) : 1500u;
++        if (mode && per)
++        {
++            const int on = int((t.req.vsyncTick / per) % 2u == 0u);
++            static int last = -1;
++            if (on != last)
++            {
++                std::fprintf(stderr, "[ibprof] mode %d %s from vb %llu\n", mode, on ? "WIDE" : "4:3", (unsigned long long)t.req.vsyncTick);
++                last = on;
++            }
++            ibProf = on ? mode : 0;
++        }
++    }
 +    std::map<Target *, TargetP> remap;
 +    {
 +        id<MTLBlitCommandEncoder> be = [cmd blitCommandEncoder];
@@ -10400,7 +10419,7 @@ index 0000000..1553d8a
 +            id<MTLComputeCommandEncoder> ce = [cmd computeCommandEncoder];
 +            for (const Op &op : s.ops)
 +            {
-+                if (op.kind != Op::Skin)
++                if (op.kind != Op::Skin || (ibProf & 1))
 +                    continue;
 +                struct
 +                {
@@ -10452,10 +10471,17 @@ index 0000000..1553d8a
 +                {
 +                    const Op &o = s.ops[j];
 +                    if (o.kind == Op::Draw && (o.ownMs || o.sceneLean) && o.t == op0.t && o.zTex == op0.zTex)
-+                        run.push_back(j);
++                    {
++                        if (!((ibProf & 2) && o.skinOut))
++                            run.push_back(j);
++                        else
++                            skip[j] = 1u;
++                    }
 +                    else if (o.kind == Op::Draw || o.kind == Op::DecodeRT || o.kind == Op::Load || o.kind == Op::Convert)
 +                        break; // (the rest is not replayed or was done first)
 +                }
++                if (run.empty())
++                    continue;
 +                ownMsaaRun(cmd, s.ops, run, skOut, cst, s.sb, static_cast<const uint32_t *>([s.sb contents]), map(op0.t)->tex, map(op0.z)->tex,
 +                           m_ownMsRep, s.lvb);
 +                for (size_t k : run)
@@ -10716,13 +10742,14 @@ index 0000000..1553d8a
 +uint32_t m_iOutNext = 0;
 +std::atomic<bool> m_iStop{false};
 +std::atomic<int> m_finalDumpReq{0};          // PES6_EDGE_WATCH asks finalDumpOutput for the next picture
++double m_iLastContent = 0.0;                  // game time (tick end, media time) of the last picture shown (no step back)
 +int m_iLastHow = 0;                         // display thread: what the last presented frame was
 +uint64_t m_iLastTick = 0, m_iLastSerial = 0;
 +std::shared_ptr<std::atomic<int>> m_iInflight = std::make_shared<std::atomic<int>>(0);
 +double m_iGovRate = 1000.0, m_iGovTokens = 2.0, m_iGovLast = 0.0; // governor (display link / pacer thread only)
 +struct ILive
 +{
-+    uint64_t frames = 0, interp = 0, asis = 0, snap = 0, none = 0, dropped = 0, kept = 0, low = 0, ageN = 0;
++    uint64_t frames = 0, interp = 0, asis = 0, snap = 0, none = 0, dropped = 0, kept = 0, low = 0, ageN = 0, noBack = 0;
 +    double ageMax = 0.0;
 +    double alphaSum = 0, ageSum = 0, gpuMs = 0, encMs = 0, lastP = 0, intervalSum = 0;
 +    uint64_t gpuN = 0, intervals = 0;
@@ -10955,9 +10982,25 @@ index 0000000..1553d8a
 +        if (replayable && interpCut(*t) && m_iLastHow == 2 && m_iLastTick == t->index)
 +            return keep(); // a cut tick as it is: already on screen
 +        // no budget: the newest normal picture (only the scaling below, ~0.3 ms) instead of an in-between frame
++        // no step back (29/11): the pictures shown must not go back in game time. Snapshots (the newest game frame, a
++        // tick ahead of the in-between frames) mixed with in-between frames made the picture jump back and forth
++        // (h3 h1 h3, seen as flicker on high-contrast edges such as boards and stands): without budget for an
++        // in-between frame after one, the display keeps it (no snapshot ahead), and a picture older than the last one
++        // shown is not presented (opt-in: PES6_INTERP_NOBACK=1)
++        static const bool noBack = std::getenv("PES6_INTERP_NOBACK") && std::strcmp(std::getenv("PES6_INTERP_NOBACK"), "0") != 0;
++        auto heldBack = [&] {
++            std::lock_guard<std::mutex> lock(m_iLiveMutex);
++            ++m_iLive->noBack;
++            ++m_iLive->kept;
++        };
++        const double interpContent = t ? (lag ? t->prevDoneMT + double(alpha) * (t->doneMT - t->prevDoneMT) : t->doneMT) : 0.0;
 +        if (how == 4)
 +        {
 +        }
++        else if (noBack && m_interp && t && lag && m_iLastHow == 1 && !budget)
++            return heldBack();
++        else if (noBack && budget && replayable && !interpCut(*t) && interpContent < m_iLastContent - 1e-4)
++            return heldBack();
 +        else if (budget && replayable && interpRender(t, alpha, cmd, out, w, h))
 +        {
 +            m_iOut[m_iOutNext] = out;
@@ -10977,6 +11020,8 @@ index 0000000..1553d8a
 +                return keep();
 +            if (slot >= 0)
 +                snapEnd = m_snapTickMT[slot];
++            if (noBack && m_interp && slot >= 0 && snapEnd < m_iLastContent - 1e-4)
++                return heldBack();
 +            if (slot >= 0 && m_snapHi[slot] && m_snapHiW[slot])
 +            {
 +                out = m_snapHi[slot];
@@ -10997,6 +11042,7 @@ index 0000000..1553d8a
 +        if (!how || !w || !h)
 +            return keep();
 +        m_iLastHow = how;
++        m_iLastContent = how == 1 ? interpContent : how == 2 ? (t ? t->doneMT : m_iLastContent) : how == 3 ? snapEnd : how == 4 ? llEnd : m_iLastContent;
 +        m_iLastTick = t ? t->index : 0;
 +        m_iLastSerial = how == 4 ? llSerial : serial;
 +        const uint32_t dw = uint32_t(dt.width), dh = uint32_t(dt.height);
@@ -11176,12 +11222,13 @@ index 0000000..1553d8a
 +                std::fprintf(stderr,
 +                             "[interp:live] %llu frames (dropped %llu, kept %llu), %.1f Hz: interpolated %.0f%% (alpha avg %.2f), as is %.0f%%, snapshot %.0f%%; GPU %.2f "
 +                             "ms/frame, encode %.2f ms; content age %.1f ms (max %.1f); tick %.1f ms; governor %.0f/s; low latency %.0f%%; "
-+                             "frame start -> drawn %.1f ms\n",
++                             "frame start -> drawn %.1f ms; held instead of a step back %llu\n",
 +                             (unsigned long long)L.frames, (unsigned long long)L.dropped, (unsigned long long)L.kept, L.intervals ? double(L.intervals) / L.intervalSum : 0.0, 100.0 * L.interp / n,
 +                             L.interp ? L.alphaSum / double(L.interp) : 0.0, 100.0 * L.asis / n, 100.0 * L.snap / n,
 +                             L.gpuN ? L.gpuMs / double(L.gpuN) : 0.0, L.encMs / n, L.ageN ? 1e3 * L.ageSum / double(L.ageN) : 0.0, 1e3 * L.ageMax,
 +                             1e3 * m_iPeriod.load(), m_iGovRate, 100.0 * double(L.low) / n,
-+                             m_latLogicN.load() ? double(m_latLogicUs.exchange(0)) / 1e3 / double(std::max<uint64_t>(m_latLogicN.exchange(0), 1)) : 0.0);
++                             m_latLogicN.load() ? double(m_latLogicUs.exchange(0)) / 1e3 / double(std::max<uint64_t>(m_latLogicN.exchange(0), 1)) : 0.0,
++                             (unsigned long long)L.noBack);
 +                L = ILive{};
 +            }
 +        }
@@ -16894,10 +16941,10 @@ index 0000000..7b47264
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..6ce7582
+index 0000000..3e356ce
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,955 @@
+@@ -0,0 +1,956 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -17536,9 +17583,10 @@ index 0000000..6ce7582
 +        {
 +            static std::map<uint32_t, uint64_t> tri;
 +            static uint64_t total = 0, next = 2000000u;
-+            const uint32_t key = (uint32_t(pipe) << 16) | (w[GSW_ALPHA] & 0xFFu) | (afail ? 0x100u : 0u) | (date ? 0x200u : 0u);
-+            // weight: the screen area (in 1/1000 of the screen) for our lean draws, 0 for the skinned parts (on the GPU)
-+            uint64_t area = 0;
++            const uint32_t key = (uint32_t(pipe) << 16) | (w[GSW_ALPHA] & 0xFFu) | (afail ? 0x100u : 0u) | (date ? 0x200u : 0u) | (o.skinOut ? 0x400u : 0u);
++            // weight: the screen area (in 1/1000 of the screen) for our lean draws, the triangle count for the skinned
++            // parts (their vertices are made on the GPU; marked /skin)
++            uint64_t area = o.skinOut ? o.vCount / 3u : 0u;
 +            if (!o.skinOut)
 +                for (uint32_t t = o.vStart; t + 2 < o.vStart + o.vCount && t + 2 < m_lean.size(); t += 3)
 +                {
@@ -17564,8 +17612,8 @@ index 0000000..6ce7582
 +                for (size_t i = 0; i < v.size() && i < 10; ++i)
 +                {
 +                    char b[96];
-+                    std::snprintf(b, sizeof(b), " pipe%u/a%02x%s%s %.1f%%", v[i].second >> 16, v[i].second & 0xFFu, (v[i].second & 0x100u) ? "/afail" : "",
-+                                  (v[i].second & 0x200u) ? "/date" : "", 100.0 * double(v[i].first) / double(total));
++                    std::snprintf(b, sizeof(b), " pipe%u/a%02x%s%s%s %.1f%%", v[i].second >> 16, v[i].second & 0xFFu, (v[i].second & 0x100u) ? "/afail" : "",
++                                  (v[i].second & 0x200u) ? "/date" : "", (v[i].second & 0x400u) ? "/skin" : "", 100.0 * double(v[i].first) / double(total));
 +                    line += b;
 +                }
 +                std::fprintf(stderr, "[own:blend] screen area (1/1000 screens) %llu:%s\n", (unsigned long long)total, line.c_str());
