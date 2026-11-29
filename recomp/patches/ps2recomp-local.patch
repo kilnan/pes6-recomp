@@ -9839,10 +9839,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..5e2f6dc
+index 0000000..1553d8a
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,1838 @@
+@@ -0,0 +1,1973 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -10715,6 +10715,7 @@ index 0000000..5e2f6dc
 +id<MTLBuffer> m_iOut[3] = {nil, nil, nil};
 +uint32_t m_iOutNext = 0;
 +std::atomic<bool> m_iStop{false};
++std::atomic<int> m_finalDumpReq{0};          // PES6_EDGE_WATCH asks finalDumpOutput for the next picture
 +int m_iLastHow = 0;                         // display thread: what the last presented frame was
 +uint64_t m_iLastTick = 0, m_iLastSerial = 0;
 +std::shared_ptr<std::atomic<int>> m_iInflight = std::make_shared<std::atomic<int>>(0);
@@ -11116,6 +11117,7 @@ index 0000000..5e2f6dc
 +        finalDrawHud(cmd, dt, r);
 +        finalDumpOutput(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        flightRecord(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
++        edgeWatch(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        if (d)
 +            [cmd presentDrawable:d];
 +        const double encMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
@@ -11634,6 +11636,138 @@ index 0000000..5e2f6dc
 +    (void)std::system(tail.c_str());
 +    std::fprintf(stderr, "[flightrec] %d pictures (~%.1f s) -> %s\n", n, n * 0.05, dir.c_str());
 +}
++// test: PES6_EDGE_WATCH=<dir> (29/11): looks for one-picture flicker in the 16:9 side bands. Every output picture
++// from vblank PES6_EDGE_WATCH_VB on, the two bands (W/8 each side, plus 16 px) are copied out and reduced to 8x8 blocks
++// of luma; picture B between A and C is a spike when many blocks change A->B and B->C but few A->C. Each spike is
++// logged ([edgewatch] ...); the first 10 are written as PNG strips (A B C left band | A B C right band, with h tags).
++void edgeWatch(id<MTLCommandBuffer> cmd, id<MTLTexture> dt, uint64_t vb)
++{
++    static const char *dir = std::getenv("PES6_EDGE_WATCH");
++    if (!dir || !*dir || !dt)
++        return;
++    static const uint64_t fromVb = std::getenv("PES6_EDGE_WATCH_VB") ? std::strtoull(std::getenv("PES6_EDGE_WATCH_VB"), nullptr, 10) : 0u;
++    static const int thr = std::getenv("PES6_EDGE_WATCH_THR") ? std::atoi(std::getenv("PES6_EDGE_WATCH_THR")) : 6;
++    if (vb < fromVb)
++        return;
++    struct Pic
++    {
++        std::vector<uint8_t> px; // left band then right band, BGRA
++        std::vector<float> sig;  // 8x8 block luma
++        uint64_t vb = 0;
++        int how = 0;
++    };
++    struct State
++    {
++        std::mutex mu;
++        std::deque<Pic> last;
++        int spikes = 0, written = 0;
++        uint64_t pics = 0;
++    };
++    static State *st = new State();
++    const NSUInteger W = dt.width, H = dt.height, bw = std::min<NSUInteger>(W / 8 + 16, W / 2);
++    const NSUInteger cw = 16; // + a strip in the centre: a black centre with lit bands asks for a full dump
++    id<MTLBuffer> buf = [m_dev newBufferWithLength:(2 * bw + cw) * H * 4 options:MTLResourceStorageModeShared];
++    id<MTLBlitCommandEncoder> b = [cmd blitCommandEncoder];
++    [b copyFromTexture:dt sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(bw, H, 1) toBuffer:buf
++       destinationOffset:0 destinationBytesPerRow:bw * 4 destinationBytesPerImage:bw * H * 4];
++    [b copyFromTexture:dt sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(W - bw, 0, 0) sourceSize:MTLSizeMake(bw, H, 1) toBuffer:buf
++       destinationOffset:bw * H * 4 destinationBytesPerRow:bw * 4 destinationBytesPerImage:bw * H * 4];
++    [b copyFromTexture:dt sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(W / 2 - cw / 2, 0, 0) sourceSize:MTLSizeMake(cw, H, 1) toBuffer:buf
++       destinationOffset:2 * bw * H * 4 destinationBytesPerRow:cw * 4 destinationBytesPerImage:cw * H * 4];
++    [b endEncoding];
++    const int how = m_iLastHow;
++    std::atomic<int> *dumpReq = &m_finalDumpReq;
++    const std::string sdir = dir;
++    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
++      @autoreleasepool
++      {
++          Pic p;
++          p.vb = vb;
++          p.how = how;
++          const uint8_t *src = static_cast<const uint8_t *>([buf contents]);
++          p.px.assign(src, src + 2 * bw * H * 4);
++          {
++              double cl = 0.0, bl = 0.0;
++              const uint8_t *c = src + 2 * bw * H * 4;
++              for (NSUInteger i = 0; i < cw * H; ++i)
++                  cl += 0.114 * c[4 * i] + 0.587 * c[4 * i + 1] + 0.299 * c[4 * i + 2];
++              for (NSUInteger i = 0; i < 2 * bw * H; i += 7)
++                  bl += 7.0 * (0.114 * src[4 * i] + 0.587 * src[4 * i + 1] + 0.299 * src[4 * i + 2]);
++              cl /= double(cw * H);
++              bl /= double(2 * bw * H);
++              static int blackShown = 0;
++              if (cl < 6.0 && bl > 30.0 && blackShown < 20)
++              {
++                  ++blackShown;
++                  std::fprintf(stderr, "[edgewatch] black centre with lit bands (vb %llu, h%d): centre luma %.1f, bands %.1f\n", (unsigned long long)vb, how, cl, bl);
++                  dumpReq->store(1);
++              }
++          }
++          const NSUInteger bx = bw / 8, by = H / 8;
++          p.sig.assign(2 * bx * by, 0.0f);
++          for (NSUInteger s2 = 0; s2 < 2; ++s2)
++              for (NSUInteger y = 0; y < by * 8; ++y)
++                  for (NSUInteger x = 0; x < bx * 8; ++x)
++                  {
++                      const uint8_t *q = src + (s2 * bw * H + y * bw + x) * 4;
++                      p.sig[s2 * bx * by + (y / 8) * bx + x / 8] += (0.114f * q[0] + 0.587f * q[1] + 0.299f * q[2]) / 64.0f;
++                  }
++          std::lock_guard<std::mutex> lk(st->mu);
++          ++st->pics;
++          st->last.push_back(std::move(p));
++          if (st->last.size() > 3)
++              st->last.pop_front();
++          if (st->last.size() < 3)
++              return;
++          const Pic &A = st->last[0], &B = st->last[1], &C = st->last[2];
++          if (A.sig.size() != B.sig.size() || B.sig.size() != C.sig.size())
++              return;
++          auto cnt = [](const std::vector<float> &u, const std::vector<float> &v, size_t lo, size_t hi) {
++              int n = 0;
++              for (size_t i = lo; i < hi; ++i)
++                  n += std::fabs(u[i] - v[i]) > 40.0f;
++              return n;
++          };
++          const size_t half = A.sig.size() / 2;
++          for (int side = 0; side < 2; ++side)
++          {
++              const size_t lo = side * half, hi = lo + half;
++              const int ab = cnt(A.sig, B.sig, lo, hi), bc = cnt(B.sig, C.sig, lo, hi), ac = cnt(A.sig, C.sig, lo, hi);
++              if (ab < thr || bc < thr || ac * 3 >= std::min(ab, bc))
++                  continue;
++              ++st->spikes;
++              std::fprintf(stderr, "[edgewatch] spike %d at picture %llu (vb %llu, h%d between h%d and h%d), %s band: blocks changed %d / %d, A->C %d\n",
++                           st->spikes, (unsigned long long)st->pics, (unsigned long long)B.vb, B.how, A.how, C.how, side ? "right" : "left", ab, bc, ac);
++              if (st->written >= 10)
++                  continue;
++              ++st->written;
++              const NSUInteger ow = 6 * bw + 5 * 4, hh = H;
++              NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:ow pixelsHigh:hh bitsPerSample:8
++                                                                          samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
++                                                                              bytesPerRow:ow * 3 bitsPerPixel:24];
++              uint8_t *dst = [rep bitmapData];
++              std::memset(dst, 255, ow * hh * 3);
++              const Pic *ps[3] = {&A, &B, &C};
++              for (int s2 = 0; s2 < 2; ++s2)
++                  for (int k = 0; k < 3; ++k)
++                  {
++                      const NSUInteger x0 = (s2 * 3 + k) * (bw + 4);
++                      for (NSUInteger y = 0; y < hh; ++y)
++                          for (NSUInteger x = 0; x < bw; ++x)
++                          {
++                              const uint8_t *q = ps[k]->px.data() + (s2 * bw * H + y * bw + x) * 4;
++                              uint8_t *o = dst + (y * ow + x0 + x) * 3;
++                              o[0] = q[2], o[1] = q[1], o[2] = q[0];
++                          }
++                  }
++              char name[160];
++              std::snprintf(name, sizeof(name), "/edge_%02d_vb%llu_%s_h%d%d%d.png", st->spikes, (unsigned long long)B.vb, side ? "R" : "L", A.how, B.how, C.how);
++              NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
++              [png writeToFile:[NSString stringWithUTF8String:(sdir + name).c_str()] atomically:YES];
++          }
++      }
++    }];
++}
 +// test: PES6_FINAL_DUMP=<dir>: once the game reached vblank PES6_FINAL_DUMP_VB, from output picture PES6_FINAL_DUMP_FROM, every PES6_FINAL_DUMP_EVERY-th (default 200)
 +// as final_<n>.png at half resolution; at most 10 files per run (disk)
 +void finalDumpOutput(id<MTLCommandBuffer> cmd, id<MTLTexture> dt, uint64_t vb)
@@ -11647,7 +11781,8 @@ index 0000000..5e2f6dc
 +    static uint64_t n = 0;
 +    static int written = 0;
 +    const uint64_t k = n++;
-+    if (!dir || !dt || written >= 10 || k < from || ((k - from) % every) != 0u)
++    const bool asked = m_finalDumpReq.exchange(0) != 0; // (PES6_EDGE_WATCH: black centre seen)
++    if (!dir || !dt || written >= 10 || (!asked && (k < from || ((k - from) % every) != 0u)))
 +        return;
 +    ++written;
 +    const NSUInteger w = dt.width, h = dt.height;
@@ -11792,10 +11927,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..03653fa
+index 0000000..bf6a08c
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4379 @@
+@@ -0,0 +1,4403 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -13325,6 +13460,30 @@ index 0000000..03653fa
 +        const float sx = 2.0f / float(pr.ft->w), sy = 2.0f / float(pr.ft->h);
 +        const float ofx = float(ctx.xyoffset.ofx >> 4), ofy = float(ctx.xyoffset.ofy >> 4);
 +        const uint32_t vStart = static_cast<uint32_t>(m_lean.size());
++        // 16:9 (29/11): a flat untextured draw over the whole 4:3 screen (a fade to black, a flash: every triangle
++        // at one depth, together covering the scissor) must cover the whole 16:9 picture, not be squeezed into the
++        // 4:3 centre by our target's x * 0.75; its x is pre-divided by that factor (PES6_WIDE_FULLFLAT=0: off)
++        float fullXs = 1.0f;
++        if (wide && !st.prim.tme && int(ux0) <= ctx.scissor.x0 + 2 && int(ux1) + 2 >= ctx.scissor.x1 &&
++            (int(uy1) - int(uy0) + 1) * 10 >= (ctx.scissor.y1 - ctx.scissor.y0 + 1) * 9)
++        {
++            static const bool off = std::getenv("PES6_WIDE_FULLFLAT") && std::strcmp(std::getenv("PES6_WIDE_FULLFLAT"), "0") == 0;
++            static const float wxs = std::getenv("PES6_WIDE_XS") ? float(std::atof(std::getenv("PES6_WIDE_XS"))) : 0.75f;
++            bool flat = !off && wxs > 0.0f;
++            const double z0 = tris[3 * keep[0]].z;
++            for (uint32_t i : keep)
++                for (int k = 0; k < 3 && flat; ++k)
++                    flat = tris[3 * i + k].z == z0;
++            if (flat)
++            {
++                fullXs = 1.0f / wxs;
++                ++m_statWideFull;
++                static int told = 0;
++                if (told++ < 5)
++                    std::fprintf(stderr, "[own:target] full-screen flat draw (%zu triangles, colour %u,%u,%u,%u) widened to 16:9\n", keep.size(),
++                                 unsigned(tris[3 * keep[0]].r), unsigned(tris[3 * keep[0]].g), unsigned(tris[3 * keep[0]].b), unsigned(tris[3 * keep[0]].a));
++            }
++        }
 +        for (uint32_t i : keep)
 +            for (int k = 0; k < 3; ++k)
 +            {
@@ -13333,7 +13492,7 @@ index 0000000..03653fa
 +                const float q = st.prim.fst ? 1.0f : (v.q != 0.0f ? v.q : 1.0f);
 +                const float wv = 1.0f / q;
 +                const float nx = (v.x - ofx) * sx - 1.0f, ny = 1.0f - (v.y - ofy) * sy;
-+                lv.pos[0] = nx * wv;
++                lv.pos[0] = nx * wv * fullXs;
 +                lv.pos[1] = ny * wv;
 +                lv.pos[2] = 0.0f;
 +                lv.pos[3] = wv;
@@ -16735,7 +16894,7 @@ index 0000000..7b47264
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..c2757f8
+index 0000000..6ce7582
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 @@ -0,0 +1,955 @@
@@ -17305,7 +17464,7 @@ index 0000000..c2757f8
 +}
 +// at the frame's copy to the display: the target as it is now becomes the newest published picture
 +bool m_otFrameBad = false, m_otFrameDrewGs = false, m_otHdFrame = false, m_otHdPending = false;
-+uint64_t m_statOtFrames = 0, m_statOtFallback = 0, m_statOtTrail = 0, m_statWideKept = 0;
++uint64_t m_statOtFrames = 0, m_statOtFallback = 0, m_statOtTrail = 0, m_statWideKept = 0, m_statWideFull = 0;
 +void ownTargetPublish(id<MTLCommandBuffer> cmd)
 +{
 +    if (!ownTargetOn() || !m_ot.res || m_otFresh || m_otFrameBad)
@@ -17345,9 +17504,9 @@ index 0000000..c2757f8
 +    }
 +    ++m_statOtFrames;
 +    if ((m_statOtFrames + m_statOtFallback) % 500u == 0u)
-+        std::fprintf(stderr, "[own:target] frames shown from our target %llu, fallen back to the GS picture %llu, draws after the runs taken in %llu, side triangles kept (16:9) %llu\n",
++        std::fprintf(stderr, "[own:target] frames shown from our target %llu, fallen back to the GS picture %llu, draws after the runs taken in %llu, side triangles kept (16:9) %llu, full-screen flat draws widened %llu\n",
 +                     (unsigned long long)m_statOtFrames, (unsigned long long)m_statOtFallback, (unsigned long long)m_statOtTrail,
-+                     (unsigned long long)m_statWideKept);
++                     (unsigned long long)m_statWideKept, (unsigned long long)m_statWideFull);
 +    const int slot = m_otPubNext;
 +    m_otPubNext = (m_otPubNext + 1) % 3;
 +    ownTargetDebugDump(cmd);

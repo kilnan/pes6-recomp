@@ -552,6 +552,24 @@ namespace pes6
                 static PS2Runtime::RecompiledFunction s_testOrig = runtime.lookupFunction(0x00143040u);
                 static PS2Runtime::RecompiledFunction s_clipAcc = runtime.lookupFunction(0x00129B60u);
                 runtime.replaceFunction(0x00143040u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    // PES6_WIDE_PLAYERS_AB=<vblanks> (measure): widened and 4:3 in turn, so many vblanks each, in one run
+                    static const uint64_t ab = std::getenv("PES6_WIDE_PLAYERS_AB") ? std::strtoull(std::getenv("PES6_WIDE_PLAYERS_AB"), nullptr, 10) : 0u;
+                    if (ab)
+                    {
+                        const uint64_t vb = rt->eeScheduler().currentVSyncTick();
+                        const int on = int((vb / ab) % 2u == 0u);
+                        static int last = -1;
+                        if (on != last)
+                        {
+                            std::fprintf(stderr, "[pes6:wideab] players' pre-test %s from vb %llu\n", on ? "WIDE" : "4:3", (unsigned long long)vb);
+                            last = on;
+                        }
+                        if (!on)
+                        {
+                            s_testOrig(rdram, ctx, rt);
+                            return;
+                        }
+                    }
                     if (rdram[0x003FB402u] != 0)
                     {
                         __m128i keep[4];

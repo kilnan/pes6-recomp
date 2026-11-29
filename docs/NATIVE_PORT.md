@@ -1753,6 +1753,16 @@ si raggruppano per scatole che si toccano (pannello, icona e testo insieme); un 
 del 16:9 (orologio in alto a sinistra, punteggio in alto a destra, pannelli dei giocatori agli angoli in basso); radar,
 scritte e indicatori sopra i giocatori restano al centro sulla parte 4:3 della scena; i triangoli a tutto schermo
 (dissolvenze) non si spostano né si stringono, così coprono tutto il 16:9 (non ancora vista una dissolvenza in un dump).
+**Dissolvenze disegnate nella scena** (29/11, segnalata nella partita di controllo: scheda del giocatore con il centro
+nero e il campo nelle bande): il nero a schermo intero arriva prima della fase HUD, dentro il target nostro, e lo
+`x · 0,75` del 16:9 lo stringeva al centro 4:3. Ora un draw senza texture, piatto (tutti i vertici alla stessa Z) e che
+copre lo scissor intero (90% dell'altezza) ha la x divisa prima per 0,75, così copre tutto il 16:9 (`drawLean`,
+`PES6_WIDE_FULLFLAT=0` per spegnere; contatore "full-screen flat draws widened" nella riga delle statistiche).
+Prova (config e card dell'utente, 750 s, `PES6_EDGE_WATCH`): senza la correzione 20 immagini "centro nero con bande
+accese" (`work/native/shots/fade_black_before_sheet.png`), con la correzione nessuna.
+`PES6_EDGE_WATCH=<dir>` (prova): per ogni immagine d'uscita copia le bande, cerca picchi di una sola immagine (B diverso
+da A e da C, A uguale a C), li logga e salva le prime 10 strisce A B C; un centro nero con le bande accese chiede
+anche un dump completo a `PES6_FINAL_DUMP`.
 
 **Verifiche.** `work/native/shots/wide169_match_sheet.png` (10 immagini d'uscita, 4 minuti di partita): campo e
 giocatori nelle bande laterali, HUD agli angoli, radar al centro; 0 fallback al GS su 4.000 immagini. A opzione spenta
