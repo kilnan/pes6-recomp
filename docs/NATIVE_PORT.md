@@ -1725,6 +1725,22 @@ Opzione separata, attiva solo con il target nostro (`PES6_OWN_TARGET=1`); nel pa
 - **Correzione** (`pes6_overrides.cpp`, solo con `PES6_WIDE` e `PES6_OWN_TARGET`): dopo `0x142B80` le due scale x
   (`0x4FDFF0`, `0x4FE030`) si moltiplicano per 0,75. Allarga anche il clipping dei kernel a clipping completo (che usano
   lo stesso frustum "schermo"); proiezione e banda di guardia invariate. `PES6_WIDE_CULL=0` tiene il culling 4:3.
+- **Pre-test dei giocatori** (29/11, segnalazione dell'utente: "nelle bande laterali i giocatori non ci sono mai,
+  compaiono entrando nel 4:3"): la correzione sopra non bastava. I giocatori (e gli altri modelli con scheletro)
+  passano prima da `0x1AFDD0` → `0x1A6B10`, che scorre la lista dei nodi (`gp-23260`) e mette il nodo a nascosto
+  (`+3 = 1`) quando `0x143040` trova la scatola fuori da un piano di `M = nodo+0x50 × [a1+0x1c] × 0x3FB270 (vista) ×
+  0x3FB330`; `0x17B2C0` poi salta il modello (eccezione: entro 100 unità dall'oggetto in `gp-23240`). `0x3FB330` è una
+  matrice di clip (`m00 = 2·[0x3FB0F0]/[0x3FB104]`) costruita da `0x12A110`, anche in ritardo dall'accessore `0x129B60`
+  (byte sporco `0x3FB402`, comune anche a `0x129C60`). **Correzione:** `m00 ×= 0,75` solo mentre gira `0x143040`
+  (prima la matrice si aggiorna chiamando l'accessore con gli argomenti salvati, così dentro nessuno la ricostruisce, e
+  dopo si rimette il valore esatto); `PES6_WIDE_PLAYERS=0` per il test 4:3. Una prima versione allargava la matrice per
+  sempre (hook di `0x12A110`): la leggono anche `0x183BD8`, `0x19A154`, `0x19B1EC` (test di visibilità `|x| ≤ w` via
+  `0x183630`/`0x1838E0`, nessuna proiezione per il disegno) e costava molto di più (una misura: 88 → 48 Hz).
+  Misura deterministica a vb6500, scala 0,75: parti di giocatori 337.164 → 517.851, stadio 149.886 → 236.204 (anche
+  oggetti dello stadio passano da quel pre-test). Costo dal vivo (144 Hz fuori schermo, 3 coppie alternate, rumorose):
+  mediane 60,6/57,8/51,6 Hz con, 66,2/65,9/52,0 senza (circa −10%).
+  Dal vivo (card dell'utente, camera modo 3): giocatori visibili e interi fino al bordo del 16:9, nelle immagini
+  principali e intermedie (`work/native/shots/players_bands_fix_sheet.png`; prima: `usercard_mode3_sheet.png`).
 - **Misura** (`PES6_WIDE_CULL_LOG=1`: il test `0x1420F0` eseguito con le due scale): in partita, con la camera di
   default, 2–7 modelli ogni 5 s che a 4:3 il gioco scartava e nel 16:9 sono visibili (su 6.000–11.000 test); il test
   per parte non è misurato a parte ma usa la stessa correzione.

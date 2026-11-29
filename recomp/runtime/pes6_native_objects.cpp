@@ -1213,11 +1213,16 @@ namespace pes6::native
         runtime.replaceFunction(0x001440E0u, hookRefTag);
         std::cerr << "[native] objects drawn by the host (PES6_NATIVE=" << e << ")" << (g_nativeVerify ? ", verify mode: VU1 still runs" : "")
                   << std::endl;
+        std::atexit([] { finishObjects(); });
         return true;
     }
 
     void finishObjects()
     {
+        static bool done = false; // (also from std::exit, e.g. PS2X_EXIT_AT_VB: registered with atexit below)
+        if (done)
+            return;
+        done = true;
         printCounters("at exit");
         if (g_swapFile)
             std::fflush(g_swapFile);

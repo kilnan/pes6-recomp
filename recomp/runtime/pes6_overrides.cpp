@@ -539,6 +539,61 @@ namespace pes6
                 }
             });
             std::cerr << "[pes6] override 0x142B80: culling frustum widened to 16:9 (PES6_WIDE, x scale " << s_xs << ")" << std::endl;
+            // the players (and other skinned models) have a pre-test of their own (29/11): 0x1AFDD0 -> 0x1A6B10 hides a
+            // node when 0x143040 finds its bounding box outside one plane of node+0x50 x [a1+0x1c] x view 0x3FB270 x
+            // clip 0x3FB330 (|x| <= w); 0x17B2C0 then skips the model. 0x3FB330 (m00 = 2*focal/width) is built by
+            // 0x12A110, lazily through the accessors 0x129B60/0x129C60 (dirty byte 0x3FB402). It is widened only
+            // while 0x143040 runs: widening it for good (also read by 0x183BD8, 0x19A154, 0x19B1EC) cost ~40% of the
+            // frame rate. Before the test the matrix is brought up to date (accessor called with the arguments kept),
+            // so nothing rebuilds it inside and the exact value is put back after. PES6_WIDE_PLAYERS=0: 4:3 test.
+            const char *wp = std::getenv("PES6_WIDE_PLAYERS");
+            if (runtime.hasFunction(0x00143040u) && runtime.hasFunction(0x00129B60u) && !(wp && std::strcmp(wp, "0") == 0))
+            {
+                static PS2Runtime::RecompiledFunction s_testOrig = runtime.lookupFunction(0x00143040u);
+                static PS2Runtime::RecompiledFunction s_clipAcc = runtime.lookupFunction(0x00129B60u);
+                runtime.replaceFunction(0x00143040u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    if (rdram[0x003FB402u] != 0)
+                    {
+                        __m128i keep[4];
+                        for (int k = 0; k < 4; ++k)
+                            keep[k] = ctx->r[4 + k];
+                        const __m128i ra = ctx->r[31];
+                        const uint32_t pc = ctx->pc;
+                        s_clipAcc(rdram, ctx, rt);
+                        for (int k = 0; k < 4; ++k)
+                            ctx->r[4 + k] = keep[k];
+                        ctx->r[31] = ra;
+                        ctx->pc = pc;
+                    }
+                    if (rdram[0x003FB402u] != 0) // (still dirty: test as the game does)
+                    {
+                        s_testOrig(rdram, ctx, rt);
+                        return;
+                    }
+                    float m00 = 0.0f;
+                    std::memcpy(&m00, rdram + 0x003FB330u, 4);
+                    const float wide = m00 * s_xs;
+                    std::memcpy(rdram + 0x003FB330u, &wide, 4);
+                    s_testOrig(rdram, ctx, rt);
+                    std::memcpy(rdram + 0x003FB330u, &m00, 4);
+                });
+                std::cerr << "[pes6] override 0x143040: players' pre-test frustum (0x3FB330) widened to 16:9 (PES6_WIDE)" << std::endl;
+            }
+            // PES6_WIDE_NOCULL=1 (diagnostic): the model and part tests always say "visible" (after running, for their
+            // side effects): shows whether something other than these two tests hides objects at the sides
+            if (std::getenv("PES6_WIDE_NOCULL") && runtime.hasFunction(0x001420F0u) && runtime.hasFunction(0x00142090u))
+            {
+                static PS2Runtime::RecompiledFunction s_m = runtime.lookupFunction(0x001420F0u), s_p = runtime.lookupFunction(0x00142090u);
+                runtime.replaceFunction(0x001420F0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    s_m(rdram, ctx, rt);
+                    SET_GPR_U64(ctx, 2, 0);
+                });
+                runtime.replaceFunction(0x00142090u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    s_p(rdram, ctx, rt);
+                    SET_GPR_U64(ctx, 2, 0);
+                });
+                std::cerr << "[pes6] PES6_WIDE_NOCULL: model/part culling tests disabled (diagnostic)" << std::endl;
+            }
             // PES6_WIDE_CULL_LOG=1 (diagnostic): the model test 0x1420F0 run twice, with the 4:3 and the 16:9 screen x
             // scale (the draw context *(gp-0x5B74) +0xF0, copied from 0x4FDFF0 by 0x142ED0/0x1428B0), counting the
             // models the game culls at 4:3 that are in the 16:9 view

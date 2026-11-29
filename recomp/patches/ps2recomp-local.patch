@@ -3899,7 +3899,7 @@ index 67c8184..ee9012c 100644
  };
  
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..683286c 100644
+index c5e31c4..ba5000f 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,6 +1,17 @@
@@ -3920,7 +3920,7 @@ index c5e31c4..683286c 100644
  #include "ps2_runtime_macros.h"
  
  #include <algorithm>
-@@ -9,6 +20,340 @@
+@@ -9,6 +20,348 @@
  #include <limits>
  #include <stdexcept>
  
@@ -3992,6 +3992,14 @@ index c5e31c4..683286c 100644
 +    }
 +    void stateHashVblank(uint64_t tick)
 +    {
++        // pes6-recomp (tests, 29/11): PS2X_EXIT_AT_VB=<vblank> ends the run there (same game time in every A/B run)
++        static const uint64_t exitAt = std::getenv("PS2X_EXIT_AT_VB") ? std::strtoull(std::getenv("PS2X_EXIT_AT_VB"), nullptr, 10) : 0u;
++        if (exitAt && tick >= exitAt)
++        {
++            std::fprintf(stderr, "[headless] PS2X_EXIT_AT_VB: vblank %llu reached\n", (unsigned long long)tick);
++            std::fflush(stderr);
++            std::exit(0);
++        }
 +        static const uint64_t every = []() -> uint64_t
 +        {
 +            const char *e = std::getenv("PS2X_STATE_HASH_EVERY");
@@ -4261,7 +4269,7 @@ index c5e31c4..683286c 100644
  namespace
  {
      constexpr int KE_OK = 0;
-@@ -31,7 +376,32 @@ namespace
+@@ -31,7 +384,32 @@ namespace
      constexpr uint32_t WEF_OR = 0x01u;
      constexpr uint32_t WEF_CLEAR = 0x10u;
      constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
@@ -4295,7 +4303,7 @@ index c5e31c4..683286c 100644
      constexpr auto kVBlankDuration = std::chrono::microseconds(500);
      constexpr uint64_t kAlarmTickMicroseconds = 64u;
      constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
-@@ -50,7 +420,7 @@ namespace
+@@ -50,7 +428,7 @@ namespace
          return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
      }
  
@@ -4304,7 +4312,7 @@ index c5e31c4..683286c 100644
      constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
      constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
  
-@@ -111,7 +481,23 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+@@ -111,7 +489,23 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      m_timeSliceExpired = false;
      m_insideInterrupt = false;
      m_pendingEeTimerInterrupts = 0u;
@@ -4328,7 +4336,7 @@ index c5e31c4..683286c 100644
      m_sliceEndCycle = kDefaultTimeSliceCycles;
      m_stopRequested.store(false, std::memory_order_release);
      m_checkpointPending.store(false, std::memory_order_release);
-@@ -164,6 +550,112 @@ void EeScheduler::run()
+@@ -164,6 +558,112 @@ void EeScheduler::run()
          {
              break;
          }
@@ -4441,7 +4449,7 @@ index c5e31c4..683286c 100644
  
          if (m_currentThreadId == 0)
          {
-@@ -286,6 +778,34 @@ void EeScheduler::run()
+@@ -286,6 +786,34 @@ void EeScheduler::run()
              continue;
          }
          PS2Runtime::RecompiledFunction function = m_runtime.lookupFunction(context.pc);
@@ -4476,7 +4484,7 @@ index c5e31c4..683286c 100644
  
          if (checkpointDue(kGuestDispatchCycles))
          {
-@@ -314,6 +834,13 @@ void EeScheduler::run()
+@@ -314,6 +842,13 @@ void EeScheduler::run()
          }
  
          processPendingEvents();
@@ -4490,7 +4498,7 @@ index c5e31c4..683286c 100644
          if (m_rescheduleRequested && m_currentThreadId != 0)
          {
              GuestThread *preempted = currentThread();
-@@ -356,44 +883,189 @@ void EeScheduler::postEvent(EeEvent event)
+@@ -356,44 +891,189 @@ void EeScheduler::postEvent(EeEvent event)
  
  bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
  {
@@ -4705,7 +4713,7 @@ index c5e31c4..683286c 100644
      if (m_pendingEeTimerInterrupts != 0u)
      {
          m_checkpointPending.store(true, std::memory_order_release);
-@@ -526,6 +1198,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
+@@ -526,6 +1206,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
          m_runtime.guestFree(ownedStack);
      }
      publishSnapshot();
@@ -4713,7 +4721,7 @@ index c5e31c4..683286c 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -815,6 +1488,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
+@@ -815,6 +1496,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
      m_rescheduleRequested = false;
      m_timeSliceExpired = false;
      publishSnapshot();
@@ -4721,7 +4729,7 @@ index c5e31c4..683286c 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1118,6 +1792,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -1118,6 +1800,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
      invocation.sequence = ++m_invocationSequence;
      owner->invocations.push_back(std::move(invocation));
      publishSnapshot();
@@ -4729,7 +4737,7 @@ index c5e31c4..683286c 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1137,6 +1812,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -1137,6 +1820,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
          owner->invocations.push_back(std::move(*it));
      }
      publishSnapshot();
@@ -4737,7 +4745,7 @@ index c5e31c4..683286c 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1219,7 +1895,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
+@@ -1219,7 +1903,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
      {
          handlers.erase(it);
      }
@@ -4756,7 +4764,7 @@ index c5e31c4..683286c 100644
  }
  
  int EeScheduler::setIrqHandlerEnabled(bool dmac, int id, bool enabled)
-@@ -1240,6 +1926,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1240,6 +1934,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
      if (cause < 32u)
      {
          uint32_t &mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
@@ -4775,7 +4783,7 @@ index c5e31c4..683286c 100644
          if (enabled)
          {
              mask |= 1u << cause;
-@@ -1248,6 +1946,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1248,6 +1954,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
          {
              mask &= ~(1u << cause);
          }
@@ -4783,7 +4791,7 @@ index c5e31c4..683286c 100644
      }
      return KE_OK;
  }
-@@ -1255,7 +1954,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1255,7 +1962,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
  void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
  {
      assertExecutor();
@@ -4798,7 +4806,7 @@ index c5e31c4..683286c 100644
      if (cause < 32u && (mask & (1u << cause)) == 0u)
      {
          return;
-@@ -1476,14 +2181,28 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
+@@ -1476,14 +2189,28 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
      }
  }
  
@@ -4827,7 +4835,7 @@ index c5e31c4..683286c 100644
      EeKernelSnapshot next{};
      next.sequence = ++m_snapshotSequence;
      next.eeCycle = m_eeCycle;
-@@ -1613,6 +2332,25 @@ void EeScheduler::removeReady(GuestThread &item)
+@@ -1613,6 +2340,25 @@ void EeScheduler::removeReady(GuestThread &item)
  
  GuestThread *EeScheduler::selectReady()
  {
@@ -4853,7 +4861,7 @@ index c5e31c4..683286c 100644
      for (auto &queue : m_readyQueues)
      {
          if (queue.empty())
-@@ -1688,6 +2426,7 @@ void EeScheduler::blockCurrent(EeWaitState wait)
+@@ -1688,6 +2434,7 @@ void EeScheduler::blockCurrent(EeWaitState wait)
      self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
      m_currentThreadId = 0;
      publishSnapshot();
@@ -4861,7 +4869,7 @@ index c5e31c4..683286c 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1720,12 +2459,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
+@@ -1720,12 +2467,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
      }
  }
  
@@ -4895,7 +4903,7 @@ index c5e31c4..683286c 100644
      if (m_currentThreadId == 0)
      {
          m_rescheduleRequested = false;
-@@ -1740,9 +2500,16 @@ void EeScheduler::applyPendingPreemption()
+@@ -1740,9 +2508,16 @@ void EeScheduler::applyPendingPreemption()
      m_timeSliceExpired = false;
  }
  
@@ -4912,7 +4920,7 @@ index c5e31c4..683286c 100644
      processDueDeadlines();
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
-@@ -1775,13 +2542,30 @@ void EeScheduler::processPendingEvents()
+@@ -1775,13 +2550,30 @@ void EeScheduler::processPendingEvents()
  
  void EeScheduler::processDueDeadlines()
  {
@@ -4945,7 +4953,7 @@ index c5e31c4..683286c 100644
              for (const ScheduledEvent &item : m_deadlines)
              {
                  if (item.deadlineCycle <= m_eeCycle &&
-@@ -1798,11 +2582,31 @@ void EeScheduler::processDueDeadlines()
+@@ -1798,11 +2590,31 @@ void EeScheduler::processDueDeadlines()
                  return;
              }
  
@@ -4977,7 +4985,7 @@ index c5e31c4..683286c 100644
                  if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
                  {
                      updateNextDeadline();
-@@ -1822,6 +2626,8 @@ void EeScheduler::processDueDeadlines()
+@@ -1822,6 +2634,8 @@ void EeScheduler::processDueDeadlines()
              updateNextDeadline();
          }
  
@@ -4986,7 +4994,7 @@ index c5e31c4..683286c 100644
          std::sort(due.begin(), due.end(), [](const ScheduledEvent &left, const ScheduledEvent &right)
                    {
                        if (left.deadlineCycle != right.deadlineCycle)
-@@ -1843,8 +2649,13 @@ void EeScheduler::processDueDeadlines()
+@@ -1843,8 +2657,13 @@ void EeScheduler::processDueDeadlines()
              return;
          }
  
@@ -5001,7 +5009,7 @@ index c5e31c4..683286c 100644
              if (scheduled.event.type == EeEventType::VBlankStart)
              {
                  scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
-@@ -1854,7 +2665,24 @@ void EeScheduler::processDueDeadlines()
+@@ -1854,7 +2673,24 @@ void EeScheduler::processDueDeadlines()
                                scheduled.hostDeadline + kVBlankPeriod,
                                EeEvent{EeEventType::VBlankStart, 0, 0});
              }
@@ -5027,7 +5035,7 @@ index c5e31c4..683286c 100644
          }
      }
  }
-@@ -1867,7 +2695,13 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1867,7 +2703,13 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
@@ -5041,7 +5049,7 @@ index c5e31c4..683286c 100644
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
          {
-@@ -1906,6 +2740,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1906,6 +2748,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          completeExternalWait(event.id, event.value, KE_OK);
          break;
      case EeEventType::VBlankEnd:
@@ -5049,7 +5057,7 @@ index c5e31c4..683286c 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
-@@ -2144,3 +2979,38 @@ void EeScheduler::publishIdleDebugContext()
+@@ -2144,3 +2987,38 @@ void EeScheduler::publishIdleDebugContext()
          publishDebugContext(selected->activeContext());
      }
  }
@@ -9831,10 +9839,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..b19b42e
+index 0000000..5e2f6dc
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,1837 @@
+@@ -0,0 +1,1838 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -11648,7 +11656,8 @@ index 0000000..b19b42e
 +    [b copyFromTexture:dt sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:buf
 +       destinationOffset:0 destinationBytesPerRow:w * 4 destinationBytesPerImage:w * h * 4];
 +    [b endEncoding];
-+    const std::string path = std::string(dir) + "/final_" + std::to_string(k) + ".png";
++    // (the name says what the picture is: h1 in-between frame rebuilt, h2 a tick as it is, h3 snapshot, h4 low latency)
++    const std::string path = std::string(dir) + "/final_" + std::to_string(k) + "_h" + std::to_string(m_iLastHow) + ".png";
 +    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
 +      @autoreleasepool
 +      {
@@ -11783,10 +11792,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..4295da1
+index 0000000..03653fa
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4375 @@
+@@ -0,0 +1,4379 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -13216,8 +13225,12 @@ index 0000000..4295da1
 +        static const bool why = std::getenv("PES6_LEAN_WHY") != nullptr;
 +        if (!ok && why)
 +        {
-+            static int told = 0;
-+            if (told++ < 6)
++            // (each different combination once, at most 40)
++            static std::set<std::string> seen;
++            char key[160];
++            std::snprintf(key, sizeof(key), "%u %u %llx %u %u %llx %u %u", unsigned(st.prim.type), unsigned(st.prim.fst), (unsigned long long)c.test,
++                          unsigned(c.frame.psm), unsigned(st.prim.tme), (unsigned long long)c.clamp, unsigned(c.tex0.psm), unsigned(c.tex0.tw));
++            if (seen.size() < 40 && seen.insert(key).second)
 +                std::fprintf(stderr, "[lean:why] prim %u fst %u test 0x%llx frame psm %u tme %u clamp 0x%llx tex psm %u tw %u\n", unsigned(st.prim.type),
 +                             unsigned(st.prim.fst), (unsigned long long)c.test, unsigned(c.frame.psm), unsigned(st.prim.tme),
 +                             (unsigned long long)c.clamp, unsigned(c.tex0.psm), unsigned(c.tex0.tw));
