@@ -65,6 +65,14 @@ PES6_LOCK	prova	spento	`=<pad>:<squadra>:<posto>[,...]`: blocca il cursore di un
 PES6_LOCK_ALWAYS	prova	spento	Con PES6_LOCK: blocca anche durante i calci piazzati.
 PES6_LOCK_CLAIM	prova	spento	Con PES6_LOCK: crea il cursore per un pad che il menu del gioco non ha messo in partita.
 PES6_LOWLAT	utente	spento	Bassa latenza: ogni immagine va sullo schermo appena disegnata, alla frequenza dello schermo.
+PES6_MENUS	utente	spento (prova: own)	`=own` (settings.txt): menu e schermate 2D (title, memory card, selezione squadre, formazione, opzioni) disegnati nel nostro target in formato largo, ogni oggetto 2D ancorato dal gioco (sfondi allargati, pannelli ai lati o al centro); richiede PES6_OWN_TARGET (docs/GAME_MENUS.md §9).
+PES6_MENUS_CHECK	diagnostica	spento	`=<n>`: ogni n immagini 2D, nostro target contro immagine GS pixel per pixel (4:3, PES6_OT_MAXH = altezza del frame, PS2X_GS_SCALE=1): righe `[own:menus] check`.
+PES6_MENUS_CHECK_DUMP	diagnostica	spento	`=<dir>`: con PES6_MENUS_CHECK, le prime 3 immagini con più dell'1% di pixel diversi (nostra, GS, differenza ×4; mezza risoluzione).
+PES6_MENUS_CHECK_DUMP_FROM	diagnostica	0	Con PES6_MENUS_CHECK_DUMP: prima immagine 2D da considerare.
+PES6_MENUS_DUMP	diagnostica	spento	`=<dir>`: immagini 2D del nostro target menu_<n>_vb<vb>.png a mezza risoluzione (max 10; profilo `menus` di port_check).
+PES6_MENUS_DUMP_EVERY	diagnostica	500	Con PES6_MENUS_DUMP: una ogni n immagini 2D.
+PES6_MENUS_DUMP_FROM	diagnostica	0	Con PES6_MENUS_DUMP: prima immagine 2D da salvare.
+PES6_MENUS_LOG	diagnostica	spento	`=<vb>`: ogni <vb> vblank gli oggetti 2D di un'immagine con riquadro e ancora ([pes6:menus]); nel renderer anche i draw 2D rifiutati ([own:menus]).
 PES6_MENU_PROBE	diagnostica	spento	`=<vblank>`: verifica dal vivo dei dati dei menu (sprite di layout, testi, font, banche caricate; pes6_menu_types.h, docs/GAME_MENUS.md §6), un resoconto ogni n vblank.
 PES6_NATIVE	utente	spento (app: all)	Rendering nativo di palla, ombre, giocatori, stadio (lista o `all`); `off` = tutto emulato.
 PES6_NATIVE_GPU	utente	spento	Disegno diretto su GPU degli oggetti nativi: `1` oggetti nativi, `all` anche i triangoli emulati.
@@ -80,6 +88,7 @@ PES6_OT_DUMP	diagnostica	spento	`=<dir>`: salva coppie nostro target / target GS
 PES6_OT_DUMP_EVERY	diagnostica	250	Con PES6_OT_DUMP: una ogni n immagini.
 PES6_OT_DUMP_FROM	diagnostica	400	Con PES6_OT_DUMP: prima immagine da salvare.
 PES6_OT_DUMP_HD	diagnostica	spento	Con PES6_OT_DUMP: solo i frame con riflessi di luce da pagine disegnate.
+PES6_OT_DUMP_MAX	diagnostica	4	Con PES6_OT_DUMP: numero massimo di coppie di immagini.
 PES6_OT_HIDETAIL	prova	spento	Studio: col nostro target, texture a palette in pagine disegnate (riflessi) decodificate dalla memoria locale.
 PES6_OT_KEEPGS	prova	spento	Col nostro target disegna sempre anche la copia GS della scena.
 PES6_OT_MAXH	utente	1440	Righe massime della scena col nostro target (es. `1080`).

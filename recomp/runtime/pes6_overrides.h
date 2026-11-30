@@ -60,4 +60,7 @@ namespace pes6
     // pes6_hud.cpp
     void installHud(PS2Runtime &runtime);            // PES6_HUD=own, PES6_HUD_CHECK, PES6_HUD_DUMP
     SceneHandler hudHandler();                       // ... its snapshot at the start of each match frame (nullptr when off)
+
+    // pes6_menus.cpp
+    void installMenus(PS2Runtime &runtime);          // PES6_MENUS=own: anchors of the menus' 2D objects (phase 2c)
 }

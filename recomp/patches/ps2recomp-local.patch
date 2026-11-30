@@ -9897,10 +9897,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..ced8484
+index 0000000..bd4b31b
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2081 @@
+@@ -0,0 +1,2082 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -11574,8 +11574,9 @@ index 0000000..ced8484
 +            // a full-screen triangle (fades, flashes) covers the whole 16:9 picture; a bar across the top or bottom band
 +            // (half the width or more: the pre-match intro's caption strip) spans it too, its text and end caps are
 +            // groups of their own (centred / at the sides)
-+            const bool full = tg[t] == 0u && ((b[t][1] - b[t][0] > 1.6f && b[t][3] - b[t][2] > 1.6f) ||
-+                                              (b[t][1] - b[t][0] >= 1.0f && (b[t][2] > 0.55f || b[t][3] < -0.55f)));
++            // (phase 2c: a menu object tagged "stretched", anchor 5, in a frame with 3D: the same)
++            const bool full = (tg[t] & 7u) == 5u || (tg[t] == 0u && ((b[t][1] - b[t][0] > 1.6f && b[t][3] - b[t][2] > 1.6f) ||
++                                              (b[t][1] - b[t][0] >= 1.0f && (b[t][2] > 0.55f || b[t][3] < -0.55f))));
 +            const unsigned anchor = tg[t] & 7u;
 +            if (anchor == 1u || anchor == 2u)
 +                shift = anchor == 1u ? -(1.0f - pes6WideXs()) : 1.0f - pes6WideXs();
@@ -12093,10 +12094,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..5766e06
+index 0000000..96379e7
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4548 @@
+@@ -0,0 +1,4622 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -12113,6 +12114,7 @@ index 0000000..5766e06
 +#import <Metal/Metal.h>
 +#import <Foundation/Foundation.h>
 +#include <CoreGraphics/CoreGraphics.h>
++#include <array>
 +#include "gs_fast_interp_objc.inl" // PES6_INTERP presentation (2.19)
 +#include "gs_fast_own.inl"         // PES6_RENDERER=own (3.1)
 +
@@ -12200,6 +12202,13 @@ index 0000000..5766e06
 +    const float old = g_pes6WideSourceK.exchange(k);
 +    if (old != k)
 +        std::fprintf(stderr, "[gs:fast] wide picture from the game's projection %s (k %.4f)\n", k > 0.0f ? "on" : "off", k);
++}
++// pes6-recomp (phase 2c): set by the renderer at each copy to the display (FastRenderer::menuMark), read by the game
++// side (recomp/runtime/pes6_menus.cpp) to anchor the 2D objects of the scenes that mix 2D and 3D frames only in 2D ones
++static std::atomic<bool> g_pes6LastFrame2D{false};
++bool gsHwLastFrame2D()
++{
++    return g_pes6LastFrame2D.load(std::memory_order_relaxed);
 +}
 +static bool pes6WideSource()
 +{
@@ -13057,6 +13066,11 @@ index 0000000..5766e06
 +    uint64_t texHash = 0; // lean Draw (texture pack on): the texture's pack key
 +    bool sceneLean = false; // phase C, piece 2 (3.3): a GS draw inside the scene (background quad), drawn in the MSAA pass
 +    bool hudFinal = false;  // 3.3 piece 3 (PES6_FINAL): a HUD draw, not drawn into the GS target but over the output picture
++    // phase 2c (PES6_MENUS=own): a draw of a 2D frame (no draw of ours in the frame: menus, title, logos). menuFrame: the
++    // draw belongs to such a frame; menuLean: it is also drawn into our target (vertices copied into sub-draws, each triangle's
++    // state carrying its anchor), besides its usual draw into the GS target, which stays exact
++    bool menuFrame = false, menuLean = false;
++    uint32_t menuSub0 = 0, menuSubN = 0; // its sub-draws (FastRenderer::m_menuSubs), one pipeline each
 +    float sk[4] = {0, 0, 0, 0}; // Skin: ofx, ofy, sx, sy
 +    bool lean = false;   // Draw: a native strip with the lean pipeline (vStart/vCount in m_lean); Expand: k.off = state
 +    id<MTLTexture> ltex = nil;
@@ -15537,6 +15551,7 @@ index 0000000..5766e06
 +        {
 +            @autoreleasepool
 +            {
++                menuMark(); // (phase 2c: before the vertex and state buffers are made, it adds to both)
 +                // session 48: per-submit data in pooled shared buffers (back to the pool when the GPU is done) instead
 +                // of four new buffers per submit (newBufferWithBytes: allocation + copy, ~2% of the VU1/GS thread)
 +                auto buf = [&](const void *p, size_t n) -> id<MTLBuffer> {
@@ -15718,7 +15733,7 @@ index 0000000..5766e06
 +                // targets; only Store changes local memory inside a command buffer, and every decode gets its own pool
 +                // range), so the decodes of a run of draws into the same targets are encoded before its render pass
 +                // instead of splitting it (each pass loads and stores its whole attachments). PS2X_GS_FAST_HOIST=0: off.
-+                std::vector<char> done(m_ops.size(), 0);
++                std::vector<char> done(m_ops.size(), 0), menuDone(m_ops.size(), 0);
 +                // 3.3 piece 2 (PES6_RENDERER=...:scene): the GS draws between the scene's own draws (sky and crowd bands,
 +                // the clear) go into its MSAA pass too, when the pass reproduces them (one state shape per draw)
 +                if (m_ownScene && m_ownSceneLean)
@@ -15754,6 +15769,12 @@ index 0000000..5766e06
 +                        Op &o = m_ops[i];
 +                        if (o.kind != Op::Draw)
 +                            continue;
++                        if (o.menuFrame) // (phase 2c: a 2D frame has its own way into our target)
++                        {
++                            pending.clear();
++                            lastOwn = nullptr;
++                            continue;
++                        }
 +                        if (o.ownMs)
 +                        {
 +                            const bool lead = leading && !sawOwn && !pending.empty() && m_ops[pending[0]].t == o.t && m_ops[pending[0]].zTex == o.zTex;
@@ -15797,7 +15818,7 @@ index 0000000..5766e06
 +                            m_finalPhase = false;
 +                            break;
 +                        }
-+                        if (o.kind == Op::Draw && o.lean && !o.skinOut && !o.own && !o.ownMs && !o.sceneLean && o.vCount)
++                        if (o.kind == Op::Draw && o.lean && !o.skinOut && !o.own && !o.ownMs && !o.sceneLean && !o.menuFrame && o.vCount)
 +                        {
 +                            // (a draw tested against the scene's Z with GEQUAL/GREATER is 3D, not HUD: rain over the
 +                            // pitch, 29/11; it stays in the scene: our target takes it as a draw after the runs)
@@ -15825,9 +15846,9 @@ index 0000000..5766e06
 +                        const Op &o = m_ops[i];
 +                        if (o.kind == Op::DecodeRT)
 +                            break;
-+                        if (o.kind == Op::Draw && (o.ownMs || o.sceneLean))
++                        if (o.kind == Op::Draw && (o.ownMs || o.sceneLean || o.menuLean))
 +                            seenRun = true;
-+                        if (o.kind != Op::Draw || o.ownMs || o.sceneLean || o.hudFinal || (m_otGsFrame && o.t != m_otGsFrame))
++                        if (o.kind != Op::Draw || o.ownMs || o.sceneLean || o.hudFinal || o.menuLean || (m_otGsFrame && o.t != m_otGsFrame))
 +                            continue;
 +                        // (a draw before the frame's first run is in the target's seed; after its runs it is the HUD)
 +                        if (seenRun)
@@ -15844,7 +15865,7 @@ index 0000000..5766e06
 +                                    continue;
 +                            }
 +                            static const bool trail = std::getenv("PES6_OT_NOTRAIL") == nullptr;
-+                            if (trail && o.lean && !o.skinOut && !o.own && o.z && o.vCount)
++                            if (trail && !o.menuFrame && o.lean && !o.skinOut && !o.own && o.z && o.vCount)
 +                            {
 +                                bool ok = true;
 +                                const uint32_t s0 = m_lean[o.vStart].st;
@@ -16023,6 +16044,60 @@ index 0000000..5766e06
 +                    if (done[oi])
 +                        continue;
 +                    const Op &op = m_ops[oi];
++                    if (op.kind == Op::Draw && op.menuLean && !menuDone[oi])
++                    {
++                        // phase 2c: the run of a 2D frame's draws into our target (their copies, anchored), the producers
++                        // in between first; the draws themselves then go on into the GS target as usual
++                        endRender();
++                        std::vector<Op> mops;
++                        std::vector<size_t> idx;
++                        for (size_t j = oi; j < m_ops.size(); ++j)
++                        {
++                            const Op &o = m_ops[j];
++                            if (o.kind == Op::Draw && o.menuLean && o.t == op.t && o.zTex == op.zTex)
++                            {
++                                for (uint32_t q = 0; q < o.menuSubN; ++q)
++                                {
++                                    Op c = o;
++                                    c.vStart = m_menuSubs[o.menuSub0 + q].first;
++                                    c.vCount = m_menuSubs[o.menuSub0 + q].second;
++                                    c.ownSt = m_lean[c.vStart].st;
++                                    c.skinOut = false;
++                                    idx.push_back(mops.size());
++                                    mops.push_back(c);
++                                }
++                                menuDone[j] = 1;
++                            }
++                            else if (done[j])
++                                continue;
++                            else if (o.kind == Op::Skin || o.kind == Op::Expand || o.kind == Op::Decode || o.kind == Op::Mirror)
++                            {
++                                encodeCompute(o);
++                                done[j] = 1;
++                            }
++                            else if (o.kind == Op::MipGen)
++                            {
++                                endCompute();
++                                ownEncodeMipGen(cmd, o);
++                                done[j] = 1;
++                            }
++                            else
++                                break;
++                        }
++                        endCompute();
++                        const uint32_t *w0 = &m_states[mops[0].ownSt];
++                        const uint32_t fpsm = (w0[GSW_FRAME] >> 15u) & 63u, zpsm = (w0[GSW_ZBUF] >> 9u) & 63u;
++                        const float zdiv = (zpsm == 50u || zpsm == 58u) ? 65536.0f : 16777216.0f;
++                        const uint32_t zmask = (zpsm == 50u || zpsm == 58u) ? 0xFFFFu : 0xFFFFFFu;
++                        m_otGsFrame = op.t;
++                        if (!m_menuCst)
++                            m_menuCst = [m_dev newBufferWithLength:kSkinConstBytes options:MTLResourceStorageModePrivate];
++                        ownTargetRun(cmd, mops, idx, skOut, skCst ? skCst : m_menuCst, sb, m_states.data(), op.t->tex, op.zTex, lvb, fpsm, zmask, zdiv,
++                                     m_ot, m_otFresh, true, true);
++                        m_otFrameDrewGs = true; // (the GS target is drawn as usual: a frame that does not fit shows it)
++                        m_otFrameMenu = true;
++                        ++m_statMenuRuns;
++                    }
 +                    if (op.kind == Op::Draw && (op.ownMs || op.sceneLean) && op.z && skOut && skCst)
 +                    {
 +                        // phase 1b (3.1): the run of our draws into this target in an MSAA pass of its own; the producers
@@ -16647,10 +16722,10 @@ index 0000000..5766e06
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
 new file mode 100644
-index 0000000..c586783
+index 0000000..5311647
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
-@@ -0,0 +1,552 @@
+@@ -0,0 +1,581 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1, PES6_RENDERER=own:players): our shading for the lit model parts the GPU
 +// transforms (native_skin): light per pixel with the game's formula and the interpolated normal, float colour, mipmapped
 +// trilinear/anisotropic texture; then the same GS pixel pipeline as lean_fs (alpha test, emulated Z, GS blend) on the
@@ -16793,6 +16868,8 @@ index 0000000..c586783
 +    float z [[center_no_perspective]];
 +    uint st [[flat]];
 +    float3 n;
++    float gx [[center_no_perspective]]; // phase 2c (PES6_MENUS): the GS window x before the anchoring (scissor), else -1e9
++    float gw [[flat]];                  // ... and the GS frame's width (the frame's own edge clips too); 0: not a menu run
 +};
 +// depth(less): the depth written (the GS's integer Z, floor) is never above the interpolated one (the vertex Z carries one
 +// GS unit more), so with the GS's GEQUAL/GREATER tests the hardware may reject hidden fragments before shading them
@@ -16802,13 +16879,34 @@ index 0000000..c586783
 +    float4 c [[color(0)]];
 +    float d [[depth(less)]];
 +};
++// xs: x = the clip x factor; y = 1: a 2D frame of the menus in our wide target (phase 2c, PES6_MENUS=own), each
++// triangle placed by the anchor of its state's host tag (GSW_FOGCOL bits 24..26: 1 left side, 2 right side, 5 stretched
++// over the whole wide picture, 6 the centred 4:3 layout as it is (texts), else the centred 4:3 layout with the vertices on
++// its edges taken to the wide edges); z = the GS frame's width in pixels (for gx)
 +vertex OwnMsOut own_ms_vs(uint vid [[vertex_id]], const device LeanVertex *v [[buffer(0)]], constant float &zdiv [[buffer(1)]],
-+                          constant float &xs [[buffer(2)]])
++                          constant float4 &xs [[buffer(2)]], const device uint *st [[buffer(6)]])
 +{
 +    LeanVertex i = v[vid];
 +    OwnMsOut o;
 +    o.pos = i.pos;
-+    o.pos.x *= xs; // 3.7 16:9 (PES6_WIDE): the horizontal field of view widened in clip space (1 = as the game draws)
++    o.pos.x *= xs.x; // 3.7 16:9 (PES6_WIDE): the horizontal field of view widened in clip space (1 = as the game draws)
++    o.gx = -1e9;
++    o.gw = xs.w > 0.5 ? xs.z : 0.0; // (> 0: a menu run)
++    if (xs.y > 0.5)
++    {
++        const uint a = (st[i.st + GSW_FOGCOL] >> 24u) & 7u;
++        const float w = i.pos.w;
++        if (a == 5u)
++            o.pos.x = i.pos.x;
++        else if (a == 1u)
++            o.pos.x -= (1.0 - xs.x) * w;
++        else if (a == 2u)
++            o.pos.x += (1.0 - xs.x) * w;
++        else if (a != 6u && abs(i.pos.x / w) >= 0.995)
++            o.pos.x = i.pos.x; // (centred: a vertex on the 4:3 frame's edge goes to the wide picture's edge, so a bar or
++                               // panel that starts at the edge of the screen still does)
++        o.gx = (i.pos.x / w + 1.0) * 0.5 * xs.z;
++    }
 +    o.pos.z = clamp((i.z + 1.0) / zdiv, 0.0, 1.0) * i.pos.w; // after the divide: z / zdiv, linear in screen space as the GS's
 +                                                            // (+1: never below the depth written, see OwnMsFrag)
 +    o.col = i.col; o.uv = i.uv; o.fog = i.fog; o.st = i.st; o.z = i.z;
@@ -16956,9 +17054,13 @@ index 0000000..c586783
 +    // the GS scissor (the background quads reach past the frame)
 +    // (pxs: output pixels per GS pixel: the GS target's scale, or our own target's, 3.7)
 +    // (pxs < 0: our widened target, 16:9: no horizontal scissor, the frame's sides are outside the game's 512 columns)
-+    const int sx0 = pxs < 0.0 ? int(st[sti + GSW_SCISSORX] & 0xFFFFu) : int(in.pos.x / pxs), sy0 = int(in.pos.y / abs(pxs));
++    // (phase 2c: a menu triangle placed by its anchor is clipped where the GS draws it, gx)
++    const int sx0 = pxs < 0.0 ? (in.gx > -1e8 ? int(floor(in.gx)) : int(st[sti + GSW_SCISSORX] & 0xFFFFu)) : int(in.pos.x / pxs),
++              sy0 = int(in.pos.y / abs(pxs));
 +    const uint scx = st[sti + GSW_SCISSORX], scy = st[sti + GSW_SCISSORY];
 +    if (sx0 < int(scx & 0xFFFFu) || sx0 > int(scx >> 16u) || sy0 < int(scy & 0xFFFFu) || sy0 > int(scy >> 16u))
++        return 0;
++    if (in.gx > -1e8 && (in.gx < 0.0 || in.gx >= in.gw))
 +        return 0;
 +    float4 col = in.col;
 +    const float nl = length(in.n);
@@ -16972,7 +17074,9 @@ index 0000000..c586783
 +        col.xyz = c.vf9.xyz + c5 * c.vf8.xyz;
 +        col.w = c.type == 3u ? c.vf9.w + ap.w : c.vf1y;
 +    }
-+    col = clamp(col, float4(0.0), float4(128.0, 128.0, 128.0, 255.0));
++    // (a GS draw of the menus keeps its vertex colour up to 255 as the GS does: a white fade is 255, not 128)
++    const float cmax = in.gw > 0.0 ? 255.0 : 128.0;
++    col = clamp(col, float4(0.0), float4(cmax, cmax, cmax, 255.0));
 +    o = col;
 +    if ((flags & GSF_TME) != 0u)
 +    {
@@ -17205,10 +17309,10 @@ index 0000000..c586783
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..3b0a8e3
+index 0000000..170ed39
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,976 @@
+@@ -0,0 +1,1251 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -17715,7 +17819,7 @@ index 0000000..3b0a8e3
 +}
 +void ownTargetRun(id<MTLCommandBuffer> cmd, const std::vector<Op> &ops, const std::vector<size_t> &run, id<MTLBuffer> skOut, id<MTLBuffer> skCst,
 +                  id<MTLBuffer> sb, const uint32_t *states, id<MTLTexture> ftex, id<MTLTexture> ztex, id<MTLBuffer> lvb, uint32_t fpsm,
-+                  uint32_t zmask, float zdiv, OwnTarget &m_ot, bool &m_otFresh, bool pub)
++                  uint32_t zmask, float zdiv, OwnTarget &m_ot, bool &m_otFresh, bool pub, bool menu = false)
 +{
 +    // the output picture's height, at most PES6_OT_MAXH (default 1440: the presenter scales up to a larger window)
 +    // (empty or not a number, e.g. the panel's default written as an empty value: 1440)
@@ -17780,8 +17884,10 @@ index 0000000..3b0a8e3
 +    // (wide: 4:3 / the wide aspect, 0.75 at 16:9; PES6_WIDE_XS=<f>: another factor, for tests; wide from the game's
 +    // projection, phase 2a: 1, the game already drew the wide view into its columns and our target stretches it)
 +    static const float wxs = pes6WideXs();
-+    const float xs = ownWide() && !pes6WideSource() ? wxs : 1.0f;
-+    [e setVertexBytes:&xs length:sizeof(xs) atIndex:2];
++    // (phase 2c, PES6_MENUS=own: a 2D frame of the menus, each triangle placed by its anchor in the wide picture)
++    const float xs4[4] = {ownWide() && !pes6WideSource() ? wxs : 1.0f, menu && ownWide() ? 1.0f : 0.0f, float(ftex.width) / float(m_scale), menu ? 1.0f : 0.0f};
++    [e setVertexBytes:xs4 length:sizeof(xs4) atIndex:2];
++    [e setVertexBuffer:sb offset:0 atIndex:6];
 +    [e setFragmentBytes:&zdiv length:sizeof(zdiv) atIndex:1];
 +    [e setFragmentBuffer:sb offset:0 atIndex:6];
 +    { const float g = grainNow(); [e setFragmentBytes:&g length:sizeof(g) atIndex:2]; }
@@ -17793,6 +17899,260 @@ index 0000000..3b0a8e3
 +    if (pub)
 +        ++m_statOwnTargetRuns; // (the frame's runs, not the in-between frames')
 +}
++// ---- phase 2c (PES6_MENUS=own, docs/GAME_MENUS.md §9): the 2D frames (menus, title, logos, team selection: frames
++// without any draw of ours) drawn into our target too, so they are shown from it in the wide picture instead of the
++// GS picture in 4:3. Each lean GS draw into the frame target of such a frame is drawn as usual into the GS target (which
++// stays exact: the game may read it back) and again into our target from a copy of its vertices, whose states carry
++// the anchor of each triangle (the game side's host tag, recomp/runtime/pes6_menus.cpp; untagged: a triangle across the
++// whole width is stretched over the wide picture, the rest is the centred 4:3 layout). A frame with a draw that cannot
++// go there falls back to the GS picture.
++static bool menusOn()
++{
++    static const bool on = [] {
++        const char *e = std::getenv("PES6_MENUS");
++        return e && std::strcmp(e, "own") == 0;
++    }();
++    return on;
++}
++bool m_menuFrameOwn = false; // the current frame has a draw of ours (3D): not a 2D frame
++TargetP m_menuFrameT;        // the frame target (the source of the last copy to the display)
++bool m_otFrameMenu = false;
++id<MTLBuffer> m_menuCst = nil;
++std::vector<std::pair<uint32_t, uint32_t>> m_menuSubs; // this submit's sub-draws into our target: {first vertex, count}
++uint64_t m_statMenuRuns = 0, m_statMenuFrames = 0, m_statMenuFallback = 0, m_statMenuDraws = 0, m_statMenuRefused = 0, m_statMenuTris[6] = {};
++void menuMark()
++{
++    if (!menusOn() || !ownTargetOn())
++        return;
++    std::unordered_map<uint64_t, uint32_t> retag; // (state << 3 | anchor) -> the state's copy with that anchor
++    m_menuSubs.clear();
++    size_t seg = 0;
++    for (size_t i = 0; i <= m_ops.size(); ++i)
++    {
++        const bool end = i == m_ops.size() || m_ops[i].kind == Op::DecodeRT;
++        if (!end)
++            continue;
++        bool own = m_menuFrameOwn;
++        for (size_t k = seg; k < i && !own; ++k)
++            own = m_ops[k].kind == Op::Draw && (m_ops[k].ownMs || m_ops[k].skinOut || m_ops[k].own || m_ops[k].sceneLean);
++        if (!own && m_menuFrameT)
++        {
++            if (!m_otGsFrame)
++                m_otGsFrame = m_menuFrameT;
++            for (size_t k = seg; k < i; ++k)
++            {
++                Op &o = m_ops[k];
++                if (o.kind != Op::Draw || o.t != m_menuFrameT)
++                    continue;
++                o.menuFrame = true;
++                if (!o.lean || o.vCount == 0u || o.vCount % 3u != 0u)
++                {
++                    ++m_statMenuRefused;
++                    continue;
++                }
++                // every state of the draw reproducible by the pass; the draw's copy is cut into sub-draws of triangles
++                // whose states pick the same pipeline (test, Z, blend, frame)
++                bool ok = true;
++                for (uint32_t v = o.vStart; ok && v < o.vStart + o.vCount; ++v)
++                    ok = ownSceneOk(m_lean[v].st);
++                if (!ok)
++                {
++                    ++m_statMenuRefused;
++                    static const bool why = std::getenv("PES6_MENUS_LOG") != nullptr;
++                    static int told = 0;
++                    if (why && told++ < 20)
++                    {
++                        const uint32_t *w = &m_states[m_lean[o.vStart].st];
++                        std::fprintf(stderr, "[own:menus] draw not taken: %u vertices, test=0x%x alpha=0x%x flags=0x%x zbuf=0x%x fbmsk=0x%x frame=0x%x\n",
++                                     o.vCount, w[GSW_TEST], w[GSW_ALPHA], w[GSW_FLAGS], w[GSW_ZBUF], w[GSW_FBMSK], w[GSW_FRAME]);
++                    }
++                    continue;
++                }
++                o.menuLean = true;
++                o.menuSub0 = uint32_t(m_menuSubs.size());
++                ++m_statMenuDraws;
++                // (untagged: decided for the whole draw, a full-screen picture may come as strips)
++                float x0 = 1e9f, x1 = -1e9f;
++                for (uint32_t v = o.vStart; v < o.vStart + o.vCount; ++v)
++                {
++                    const LeanVertex &lv = m_lean[v];
++                    const float w = lv.pos[3] != 0.0f ? lv.pos[3] : 1.0f;
++                    x0 = std::min(x0, lv.pos[0] / w);
++                    x1 = std::max(x1, lv.pos[0] / w);
++                }
++                auto pipeKey = [&](uint32_t st) {
++                    const uint32_t *w = &m_states[st];
++                    return std::array<uint32_t, 5>{w[GSW_TEST], w[GSW_ZBUF], w[GSW_ALPHA], w[GSW_FLAGS] & GSF_ABE, w[GSW_FRAME]};
++                };
++                std::array<uint32_t, 5> cur{};
++                for (uint32_t t = o.vStart; t + 2u < o.vStart + o.vCount; t += 3u)
++                {
++                    const std::array<uint32_t, 5> k5 = pipeKey(m_lean[t].st);
++                    if (t == o.vStart || k5 != cur)
++                    {
++                        m_menuSubs.push_back({uint32_t(m_lean.size()), 0u});
++                        cur = k5;
++                    }
++                    for (uint32_t k3 = 0; k3 < 3u; ++k3)
++                    {
++                        LeanVertex lv = m_lean[t + k3];
++                        const uint32_t tagged = (m_states[lv.st + GSW_FOGCOL] >> 24u) & 7u;
++                        // (untagged: the draw across the whole width -> stretched, else centred)
++                        const uint32_t a = tagged ? tagged : (x0 <= -0.98f && x1 >= 0.98f) ? 5u : 3u;
++                        if (k3 == 0u)
++                            ++m_statMenuTris[a == 6u ? 3u : std::min<uint32_t>(a, 5u)];
++                        const uint64_t key = (uint64_t(lv.st) << 3) | a;
++                        auto it = retag.find(key);
++                        if (it == retag.end())
++                        {
++                            const uint32_t ns = uint32_t(m_states.size());
++                            m_states.insert(m_states.end(), m_states.begin() + lv.st, m_states.begin() + lv.st + kFastStateWords);
++                            m_states[ns + GSW_FOGCOL] = (m_states[ns + GSW_FOGCOL] & 0xF8FFFFFFu) | (a << 24u);
++                            it = retag.emplace(key, ns).first;
++                        }
++                        lv.st = it->second;
++                        m_lean.push_back(lv);
++                    }
++                    m_menuSubs.back().second += 3u;
++                }
++                o.menuSubN = uint32_t(m_menuSubs.size()) - o.menuSub0;
++            }
++        }
++        m_menuFrameOwn = own;
++        if (i < m_ops.size())
++        {
++            // the copy to the display: the frame is over; its source is the frame target of the next frames
++            const Op &d = m_ops[i];
++            if (d.t && d.t->w >= 256u && d.t->h >= 192u)
++                m_menuFrameT = d.t;
++            g_pes6LastFrame2D.store(!own, std::memory_order_relaxed);
++            m_menuFrameOwn = false;
++        }
++        seg = i + 1;
++    }
++}
++
++// PES6_MENUS_CHECK=<n> (diagnostics): every n-th 2D frame shown from our target, when our target has the GS frame's
++// size (4:3, PES6_OT_MAXH = the frame's height, PS2X_GS_SCALE=1), the two pictures compared pixel for pixel (RGB):
++// "[own:menus] check" lines with the mean difference and the share of pixels off by more than 16 and 48 levels
++// PES6_MENUS_DUMP=<dir> (diagnostics): 2D frames of our target as menu_<n>_vb<vb>.png, half size, from the 2D frame
++// PES6_MENUS_DUMP_FROM (default 0), every PES6_MENUS_DUMP_EVERY-th (default 500), at most 10
++void menuDump(id<MTLCommandBuffer> cmd)
++{
++    static const char *dir = std::getenv("PES6_MENUS_DUMP");
++    static const uint64_t from = std::getenv("PES6_MENUS_DUMP_FROM") ? std::strtoull(std::getenv("PES6_MENUS_DUMP_FROM"), nullptr, 10) : 0u;
++    static const uint64_t every = std::getenv("PES6_MENUS_DUMP_EVERY") ? std::max<uint64_t>(1, std::strtoull(std::getenv("PES6_MENUS_DUMP_EVERY"), nullptr, 10)) : 500u;
++    static int written = 0;
++    const uint64_t k = m_statMenuFrames;
++    if (!dir || written >= 10 || k < from || (k - from) % every != 0u || !m_ot.res)
++        return;
++    ++written;
++    id<MTLTexture> t = m_ot.res;
++    const NSUInteger w = t.width, h = t.height;
++    id<MTLBuffer> buf = [m_dev newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
++    id<MTLBlitCommandEncoder> b = [cmd blitCommandEncoder];
++    [b copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:buf
++       destinationOffset:0 destinationBytesPerRow:w * 4 destinationBytesPerImage:w * h * 4];
++    [b endEncoding];
++    const std::string path = std::string(dir) + "/menu_" + std::to_string(k) + "_vb" + std::to_string(m_lastFrameVb.load()) + ".png";
++    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
++      @autoreleasepool
++      {
++          const NSUInteger hw = w / 2, hh = h / 2;
++          NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:hw pixelsHigh:hh bitsPerSample:8
++                                                                      samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
++                                                                          bytesPerRow:hw * 3 bitsPerPixel:24];
++          uint8_t *dst = [rep bitmapData];
++          const uint8_t *px = static_cast<const uint8_t *>([buf contents]);
++          for (NSUInteger y = 0; y < hh; ++y)
++              for (NSUInteger x = 0; x < hw; ++x)
++                  for (int c = 0; c < 3; ++c)
++                  {
++                      const size_t a0 = ((2 * y) * w + 2 * x) * 4 + c, b0 = a0 + w * 4;
++                      dst[(y * hw + x) * 3 + c] = uint8_t((px[a0] + px[a0 + 4] + px[b0] + px[b0 + 4] + 2) / 4);
++                  }
++          [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithUTF8String:path.c_str()] atomically:YES];
++      }
++    }];
++}
++void menuCheck(id<MTLCommandBuffer> cmd)
++{
++    static const uint64_t every = std::getenv("PES6_MENUS_CHECK") ? std::strtoull(std::getenv("PES6_MENUS_CHECK"), nullptr, 10) : 0u;
++    if (!every || m_statMenuFrames % every != 0u || !m_otGsFrame)
++        return;
++    id<MTLTexture> a = m_ot.res, b = m_otGsFrame->tex;
++    if (!a || !b || a.width != b.width || a.height != b.height)
++    {
++        static int told = 0;
++        if (told++ < 3)
++            std::fprintf(stderr, "[own:menus] check: our target %lux%lu, GS frame %lux%lu: not the same size, no comparison\n", (unsigned long)a.width,
++                         (unsigned long)a.height, (unsigned long)b.width, (unsigned long)b.height);
++        return;
++    }
++    const NSUInteger w = a.width, h = a.height;
++    id<MTLBuffer> ba = [m_dev newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
++    id<MTLBuffer> bb = [m_dev newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
++    id<MTLBlitCommandEncoder> e = [cmd blitCommandEncoder];
++    [e copyFromTexture:a sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:ba
++       destinationOffset:0 destinationBytesPerRow:w * 4 destinationBytesPerImage:w * h * 4];
++    [e copyFromTexture:b sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:bb
++       destinationOffset:0 destinationBytesPerRow:w * 4 destinationBytesPerImage:w * h * 4];
++    [e endEncoding];
++    const uint64_t k = m_statMenuFrames;
++    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
++      const uint8_t *pa = static_cast<const uint8_t *>([ba contents]), *pb = static_cast<const uint8_t *>([bb contents]);
++      uint64_t sum = 0, over16 = 0, over48 = 0;
++      for (NSUInteger i = 0; i < w * h; ++i)
++      {
++          int m = 0;
++          for (int c = 0; c < 3; ++c)
++          {
++              const int d = std::abs(int(pa[4 * i + c]) - int(pb[4 * i + c]));
++              sum += uint64_t(d);
++              m = std::max(m, d);
++          }
++          over16 += m > 16;
++          over48 += m > 48;
++      }
++      const double n = double(w * h);
++      // (PES6_MENUS_CHECK_DUMP=<dir>: the first 3 frames from PES6_MENUS_CHECK_DUMP_FROM with more than 1% of pixels off
++      // by >16: ours, the GS's and the difference x4, half size)
++      static const char *dd = std::getenv("PES6_MENUS_CHECK_DUMP");
++      static std::atomic<int> dumped{0};
++      static const uint64_t ddFrom = std::getenv("PES6_MENUS_CHECK_DUMP_FROM") ? std::strtoull(std::getenv("PES6_MENUS_CHECK_DUMP_FROM"), nullptr, 10) : 0u;
++      if (dd && k >= ddFrom && double(over16) > 0.01 * n && dumped.fetch_add(1) < 3)
++          @autoreleasepool
++          {
++              for (int which = 0; which < 3; ++which)
++              {
++                  const NSUInteger hw = w / 2, hh = h / 2;
++                  NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:hw pixelsHigh:hh bitsPerSample:8
++                                                                              samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
++                                                                                  bytesPerRow:hw * 3 bitsPerPixel:24];
++                  uint8_t *dst = [rep bitmapData];
++                  for (NSUInteger y = 0; y < hh; ++y)
++                      for (NSUInteger x = 0; x < hw; ++x)
++                          for (int c = 0; c < 3; ++c)
++                          {
++                              int acc = 0;
++                              for (int q = 0; q < 4; ++q)
++                              {
++                                  const size_t i = ((2 * y + (q >> 1)) * w + 2 * x + (q & 1)) * 4 + c;
++                                  acc += which == 0 ? pa[i] : which == 1 ? pb[i] : std::min(255, 4 * std::abs(int(pa[i]) - int(pb[i])));
++                              }
++                              dst[(y * hw + x) * 3 + c] = uint8_t((acc + 2) / 4);
++                          }
++                  static const char *nm[3] = {"ours", "gs", "diff"};
++                  NSString *path = [NSString stringWithFormat:@"%s/check_%llu_%s.png", dd, (unsigned long long)k, nm[which]];
++                  [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
++              }
++          }
++      std::fprintf(stderr, "[own:menus] check 2D frame %llu (%lux%lu): mean difference %.3f levels, pixels off by >16 %.3f%%, by >48 %.3f%%\n",
++                   (unsigned long long)k, (unsigned long)w, (unsigned long)h, double(sum) / (3.0 * n), 100.0 * double(over16) / n,
++                   100.0 * double(over48) / n);
++    }];
++}
++
 +// at the frame's copy to the display: the target as it is now becomes the newest published picture
 +bool m_otFrameBad = false, m_otFrameDrewGs = false, m_otHdFrame = false, m_otHdPending = false;
 +uint64_t m_statOtFrames = 0, m_statOtFallback = 0, m_statOtTrail = 0, m_statWideKept = 0, m_statWideFull = 0, m_statWideFullTex = 0;
@@ -17807,6 +18167,8 @@ index 0000000..3b0a8e3
 +            if (m_otFrameDrewGs)
 +                m_otPubLatest.store(-1, std::memory_order_release);
 +            ++m_statOtFallback;
++            if (m_otFrameMenu)
++                ++m_statMenuFallback;
 +        }
 +        else if (ownTargetOn())
 +            m_otPubLatest.store(-1, std::memory_order_release); // a frame without our scene (menus...): the GS picture
@@ -17814,6 +18176,7 @@ index 0000000..3b0a8e3
 +        m_otFresh = true;
 +        m_otFrameBad = false;
 +        m_otFrameDrewGs = false;
++        m_otFrameMenu = false;
 +        if (m_otHdFrame)
 +        {
 +            static int told = 0;
@@ -17825,6 +18188,19 @@ index 0000000..3b0a8e3
 +    }
 +    m_otLastBad.store(false);
 +    m_otFrameDrewGs = false;
++    if (m_otFrameMenu)
++    {
++        menuCheck(cmd);
++        menuDump(cmd);
++        ++m_statMenuFrames;
++        m_otFrameMenu = false;
++        if ((m_statMenuFrames + m_statMenuFallback) % 250u == 0u)
++            std::fprintf(stderr, "[own:menus] 2D frames shown from our target %llu, fallen back to the GS picture %llu, runs %llu, draws taken %llu, "
++                                 "refused %llu; triangles left %llu right %llu centre %llu stretched %llu\n",
++                         (unsigned long long)m_statMenuFrames, (unsigned long long)m_statMenuFallback, (unsigned long long)m_statMenuRuns,
++                         (unsigned long long)m_statMenuDraws, (unsigned long long)m_statMenuRefused, (unsigned long long)m_statMenuTris[1],
++                         (unsigned long long)m_statMenuTris[2], (unsigned long long)m_statMenuTris[3], (unsigned long long)m_statMenuTris[5]);
++    }
 +    m_otHdPending = m_otHdFrame;
 +    m_otHdFrame = false;
 +    if (m_otHdPending)
@@ -17956,7 +18332,8 @@ index 0000000..3b0a8e3
 +    if (onlyHd && !m_otHdPending)
 +        return;
 +    const uint64_t k = n++;
-+    if (!dir || pairs >= 4 || k < from || (k - from) % every != 0u || !m_otGsFrame)
++    static const int maxPairs = std::getenv("PES6_OT_DUMP_MAX") ? std::max(1, std::atoi(std::getenv("PES6_OT_DUMP_MAX"))) : 4;
++    if (!dir || pairs >= maxPairs || k < from || (k - from) % every != 0u || !m_otGsFrame)
 +        return;
 +    ++pairs;
 +    auto grab = [&](id<MTLTexture> t, bool packed, const std::string &name) {
@@ -18048,8 +18425,9 @@ index 0000000..3b0a8e3
 +    id<MTLBuffer> curVb = skOut;
 +    [e setVertexBuffer:skOut offset:0 atIndex:0];
 +    [e setVertexBytes:&zdiv length:sizeof(zdiv) atIndex:1];
-+    const float xs = 1.0f;
-+    [e setVertexBytes:&xs length:sizeof(xs) atIndex:2];
++    const float xs4[4] = {1.0f, 0.0f, 0.0f, 0.0f};
++    [e setVertexBytes:xs4 length:sizeof(xs4) atIndex:2];
++    [e setVertexBuffer:sb offset:0 atIndex:6];
 +    [e setFragmentBytes:&zdiv length:sizeof(zdiv) atIndex:1];
 +    [e setFragmentBuffer:sb offset:0 atIndex:6];
 +    { const float g = grainNow(); [e setFragmentBytes:&g length:sizeof(g) atIndex:2]; }
@@ -18140,8 +18518,9 @@ index 0000000..3b0a8e3
 +    int curBlend = -1;
 +    [e setVertexBuffer:skOut offset:0 atIndex:0];
 +    [e setVertexBytes:&zdiv length:sizeof(zdiv) atIndex:1];
-+    const float xs = 1.0f;
-+    [e setVertexBytes:&xs length:sizeof(xs) atIndex:2];
++    const float xs4[4] = {1.0f, 0.0f, 0.0f, 0.0f};
++    [e setVertexBytes:xs4 length:sizeof(xs4) atIndex:2];
++    [e setVertexBuffer:sb offset:0 atIndex:6];
 +    [e setFragmentBytes:&zdiv length:sizeof(zdiv) atIndex:1];
 +    [e setFragmentBuffer:sb offset:0 atIndex:6];
 +    for (size_t k : run)
@@ -18337,10 +18716,10 @@ index 0000000..5c28cd8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
 new file mode 100644
-index 0000000..b145291
+index 0000000..ca5a54e
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,52 @@
 +// pes6-recomp patch (session 37): presentation that does not wait for the GPU. Private to the runtime (not seen by
 +// the generated code).
 +#pragma once
@@ -18391,6 +18770,8 @@ index 0000000..b145291
 +// pes6-recomp phase 2a (gs_fast_metal.mm): the game layer says the game's projection is widened at the source by k
 +// (4/3 / aspect; 0 = not now), so our wide target stretches the 3D instead of widening it (docs/GAME_CAMERA.md §5)
 +void gsHwSetWideSource(float k);
++// pes6-recomp (phase 2c, PES6_MENUS): whether the newest game frame was a 2D frame (no draw of ours: menus, results)
++bool gsHwLastFrame2D();
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp b/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp
 new file mode 100644
 index 0000000..0f4411d

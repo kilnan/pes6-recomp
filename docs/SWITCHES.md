@@ -12,9 +12,9 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 307: utente 51, prova 58, diagnostica 177, interno 10, da rimuovere 11.
+Totale 316: utente 52, prova 58, diagnostica 185, interno 10, da rimuovere 11.
 
-## utente (51)
+## utente (52)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -31,6 +31,7 @@ Totale 307: utente 51, prova 58, diagnostica 177, interno 10, da rimuovere 11.
 | `PES6_LANG` | lingua del sistema | Lingua del pannello delle impostazioni: `it` o `en`. | `recomp/app/config_panel.swift` |
 | `PES6_LOAD_TURBO` | spento | Caricamenti veloci: avvio e caricamento della partita accelerati, audio muto. | `recomp/runtime/pes6_pacing.cpp` (+1) |
 | `PES6_LOWLAT` | spento | Bassa latenza: ogni immagine va sullo schermo appena disegnata, alla frequenza dello schermo. | `rt/gs/hw/gs_fast_interp.inl` (+2) |
+| `PES6_MENUS` | spento (prova: own) | `=own` (settings.txt): menu e schermate 2D (title, memory card, selezione squadre, formazione, opzioni) disegnati nel nostro target in formato largo, ogni oggetto 2D ancorato dal gioco (sfondi allargati, pannelli ai lati o al centro); richiede PES6_OWN_TARGET (docs/GAME_MENUS.md §9). | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
 | `PES6_NATIVE` | spento (app: all) | Rendering nativo di palla, ombre, giocatori, stadio (lista o `all`); `off` = tutto emulato. | `recomp/runtime/pes6_native_objects.cpp` (+3) |
 | `PES6_NATIVE_GPU` | spento | Disegno diretto su GPU degli oggetti nativi: `1` oggetti nativi, `all` anche i triangoli emulati. | `rt/gs/hw/gs_fast_metal.mm` (+4) |
 | `PES6_NEURAL_SIZE` | medium | Modello del filtro neurale x2: `small`, `medium`, `large` (launcher e play.sh scelgono il file). | `recomp/app/launcher.sh` (+2) |
@@ -133,7 +134,7 @@ Totale 307: utente 51, prova 58, diagnostica 177, interno 10, da rimuovere 11.
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (177)
+## diagnostica (185)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -176,6 +177,13 @@ Totale 307: utente 51, prova 58, diagnostica 177, interno 10, da rimuovere 11.
 | `PES6_LEAN_LINES_AB` | spento | `=<vblank>`: linee lean accese e spente a turno, per confrontare le due resa in una run. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_WHY` | spento | Logga perché un draw non passa sul percorso lean. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_ZSTATS` | spento | Contatori dei frammenti lean con test Z (shader compilato con LEAN_ZSTATS). | `rt/gs/hw/gs_fast_metal.mm` |
+| `PES6_MENUS_CHECK` | spento | `=<n>`: ogni n immagini 2D, nostro target contro immagine GS pixel per pixel (4:3, PES6_OT_MAXH = altezza del frame, PS2X_GS_SCALE=1): righe `[own:menus] check`. | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_MENUS_CHECK_DUMP` | spento | `=<dir>`: con PES6_MENUS_CHECK, le prime 3 immagini con più dell'1% di pixel diversi (nostra, GS, differenza ×4; mezza risoluzione). | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_MENUS_CHECK_DUMP_FROM` | 0 | Con PES6_MENUS_CHECK_DUMP: prima immagine 2D da considerare. | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_MENUS_DUMP` | spento | `=<dir>`: immagini 2D del nostro target menu_<n>_vb<vb>.png a mezza risoluzione (max 10; profilo `menus` di port_check). | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_MENUS_DUMP_EVERY` | 500 | Con PES6_MENUS_DUMP: una ogni n immagini 2D. | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_MENUS_DUMP_FROM` | 0 | Con PES6_MENUS_DUMP: prima immagine 2D da salvare. | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_MENUS_LOG` | spento | `=<vb>`: ogni <vb> vblank gli oggetti 2D di un'immagine con riquadro e ancora ([pes6:menus]); nel renderer anche i draw 2D rifiutati ([own:menus]). | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
 | `PES6_MENU_PROBE` | spento | `=<vblank>`: verifica dal vivo dei dati dei menu (sprite di layout, testi, font, banche caricate; pes6_menu_types.h, docs/GAME_MENUS.md §6), un resoconto ogni n vblank. | `recomp/runtime/pes6_menuprobe.cpp` |
 | `PES6_NATIVE_OUTHASH` | spento | `=<file>`: una riga per parte preparata con l'hash FNV-1a dei vertici emessi. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_NATIVE_SWAP` | spento | `=<file>`: con PES6_NATIVE=...,verify scrive il sidecar per native_trace_swap.py. | `recomp/runtime/pes6_native_objects.cpp` |
@@ -185,6 +193,7 @@ Totale 307: utente 51, prova 58, diagnostica 177, interno 10, da rimuovere 11.
 | `PES6_OT_DUMP_EVERY` | 250 | Con PES6_OT_DUMP: una ogni n immagini. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_OT_DUMP_FROM` | 400 | Con PES6_OT_DUMP: prima immagine da salvare. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_OT_DUMP_HD` | spento | Con PES6_OT_DUMP: solo i frame con riflessi di luce da pagine disegnate. | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_OT_DUMP_MAX` | 4 | Con PES6_OT_DUMP: numero massimo di coppie di immagini. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_OWN_OPLOG` | spento | `=<n>`: sequenza dei draw di ogni n-esimo submit, una lettera per draw. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_PROBE` | spento | `=<addr>[,...]`: sonde che loggano argomenti e registri alle chiamate di funzioni del gioco. | `recomp/runtime/pes6_probes.cpp` |
 | `PES6_PROBE_ABI` | spento | Con PES6_PROBE: controlla che la funzione preservi i registri callee-saved. | `recomp/runtime/pes6_probes.cpp` |

@@ -13,6 +13,7 @@ namespace pes6
         installWideSource(runtime);    // pes6_camera.cpp: 0x12A110 (PES6_WIDE: projection widened at the source)
         installGameProbe(runtime);     // pes6_gameprobe.cpp: wraps 0x12A110, clip readers, 0x1EC140, 2D submitters
         installHud(runtime);           // pes6_hud.cpp: 0x1ECAA0, the other 2D draw functions, 0x1F5040 (PES6_HUD)
+        installMenus(runtime);         // pes6_menus.cpp: the 2D draw functions, 0x1F5040 (PES6_MENUS)
         installSceneEvents(runtime);   // pes6_scene.cpp: 0x17A3C0
         installSdkBindings(runtime);   // pes6_hle.cpp: SDK bindings, sceCdSearchFile, libmtap
     }

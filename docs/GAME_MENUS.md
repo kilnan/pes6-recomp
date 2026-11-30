@@ -288,3 +288,70 @@ pacchetti compresi tranne i bit che il GS ignora.
 - Indice della lingua (`D_00529AA0[1]`), controllo 0x0D nei testi.
 - Scrittori di `0x52B100..0x52B10C` (z) e di `0x52AB68` (CLAMP); campi `LayoutSprite` +0x6C, +0xAA..; parte u8+0.
 - Nodo generico tipo 11; ordine esatto dei task 2D rispetto alla dissolvenza.
+
+## 9. Fase 2c fatta (30/11): `PES6_MENUS=own`, le immagini 2D nel nostro target in formato largo [F]
+
+Codice: `recomp/runtime/pes6_menus.cpp` (gioco: ancore), `menuMark`/`menuCheck`/`menuDump` in
+`gs_fast_own_class.inl`, il giro dei draw in `gs_fast_metal.mm` (`menuLean`), `own_ms_vs`/`own_scene_colour` in
+`gs_fast_own.inl` (renderer, ext). Interruttori: `PES6_MENUS=own` (opt-in), `PES6_MENUS_LOG`, `PES6_MENUS_CHECK`,
+`PES6_MENUS_CHECK_DUMP`, `PES6_MENUS_DUMP` (`SWITCHES.md`). Profilo `menus` di `tools/port_check.sh`.
+
+### 9.1 Come
+
+- **Immagine 2D** = un'immagine del gioco senza draw nostri (nessuna parte nativa, nessuna corsa MSAA): menu, title,
+  loghi, memory card, selezione squadre, formazione, opzioni, caricamenti. Il renderer la riconosce da solo
+  (`menuMark`, all'inizio di ogni submit): i draw fra una copia al display e la successiva, se nessuno è nostro.
+  Bersaglio dell'immagine = la sorgente dell'ultima copia al display (DecodeRT di un target ≥ 256×192).
+- **Ogni draw GS lean** dell'immagine nel bersaglio va **due volte**: nel target GS come sempre (che resta esatto: il
+  gioco può rileggerlo, e un'immagine che non entra si mostra da lì) e nel nostro target da una copia dei vertici. La
+  copia è tagliata in sotto-draw con la stessa pipeline (test, Z, blend, frame), quindi nessun draw rifiutato per stati
+  misti; restano rifiutati solo gli stati che il passaggio non sa fare (`ownSceneOk`). Un draw non preso dopo la prima
+  corsa dell'immagine la fa ricadere sull'immagine GS (contatore).
+- **Le corse** usano `ownTargetRun` come la partita (seme dal target GS alla prima corsa, MSAA, risoluzione d'uscita),
+  con un parametro in più per `own_ms_vs`: la x di ogni triangolo segue l'**ancora** nel tag del suo stato
+  (`GSW_FOGCOL` bit 24..26, lo stesso canale `'HUD6'` della 2b): 1 lato sinistro, 2 lato destro, 3 4:3 centrato (un
+  vertice sul bordo del 4:3 va al bordo largo: una barra che parte dal bordo dello schermo continua a farlo), 5
+  allargato su tutto il quadro, 6 4:3 centrato così com'è (testi). Lo scissor GS si valuta sulla x GS originale
+  (`gx`), più il bordo del frame (una scritta che scorre resta tagliata dove il gioco la taglia).
+- **Senza tag** (dissolvenza `0x13B0D0`, oggetti fuori dalle funzioni avvolte): un draw che copre tutta la larghezza
+  è allargato, il resto centrato.
+- **4:3** (`PES6_WIDE=0`): ancore ignorate; il nostro target è l'immagine GS ridisegnata alla risoluzione d'uscita.
+
+### 9.2 Le ancore dal gioco (`pes6_menus.cpp`)
+
+Le funzioni di disegno degli oggetti 2D (sprite `0x1D8750`, testo `0x1DEA50`, `PrimList` `0x1ECAA0`, stato GS
+`0x1E5970`, icone `0x1DB050`, nodi `0x1F2110`/`0x1F0C50`) e l'invio `0x1F5040` sono avvolti; il blocco di pacchetto di
+un oggetto è [cursore all'ingresso, cursore all'ingresso della draw successiva o dell'invio) (cursore = `DrawItem`
++0x1C; l'item sta a +0x34 sprite e stato GS, +0x58 testo, +0x0C `PrimList`, +0x20 icone, +0x1C nodi [F codice]). Il
+tag va in **ogni qword A+D** del blocco (bit 72..127, ignorati dal GS): la RAM del gioco cambia solo lì.
+Regola, sul riquadro dei vertici visibili dell'oggetto (XYZ2/XYZ3 del blocco; parti oltre ±300 px, es. righe di una
+lista scorse via, ignorate):
+1. tutta la larghezza (x0 ≤ −250 e x1 ≥ 250): allargato;
+2. tabella di eccezioni (banca + layout): oggi solo il menu principale (banca `0x0C010392`) centrato;
+3. dentro un riquadro già disegnato nell'immagine (il più piccolo, non allargato, < 85% dello schermo): la sua ancora
+   (testi, icone, cursori di un pannello);
+4. tocca solo il bordo sinistro (x0 ≤ −224) → sinistra; solo il destro (x1 ≥ 224) → destra;
+5. altrimenti centrato (testi: ancora 6).
+Nelle scene 5 (pre-partita), 8 (partita) e 9 (ingresso), che alternano immagini 2D (formazione del pre-partita,
+schermate di fine partita) e immagini con il 3D, il tag si mette solo mentre l'ultima immagine del renderer era 2D
+(`gsHwLastFrame2D`, scritto da `menuMark` a ogni copia al display): il 2D sopra il 3D resta del presentatore
+(`finalPublishHud`, che ora tratta anche l'ancora 5 come tutto schermo) e l'HUD della partita della 2b.
+Nel nostro target un draw dei menu tiene il colore dei vertici fino a 255 come il GS (le parti nostre illuminate lo
+limitano a 128): senza, la dissolvenza dal bianco dei loghi era grigia.
+
+### 9.3 Verifiche
+
+- `tools/port_check.sh` con l'interruttore spento: base, user, wide, hud, native, replay IDENTICO (prima del commit).
+- **4:3 contro il GS a 1×** (`PES6_MENUS_CHECK=1`, `PES6_WIDE=0 PS2X_GS_SCALE=1 PES6_OT_MAXH=512`, run
+  `mc_to_match_noentrance` fino a vb4400, ogni immagine 2D): 3.717 immagini; **901 identiche** (dialogo PAL, memory
+  card, loghi, title, nere), 2.486 con meno dell'1% di pixel oltre 16 livelli, 899 fra 1 e 3%, 332 oltre il 3%
+  (massimo 8%: "Player Settings", impostazioni squadra, formazione: griglie fitte di celle). Le immagini delle
+  differenze mostrano **solo i contorni** di pannelli, celle e glifi: MSAA ×4 del nostro target contro il GS senza
+  antialias. Un'immagine isolata (2D frame 3708, passaggio al pre-partita) tutta diversa in una run e non nella
+  ripetizione: [?].
+- **0 immagini 2D ricadute sul GS** su 3.500 (run `mc_to_match_noentrance`), 0 draw rifiutati dopo i sotto-draw.
+- Immagini d'uscita a mezza risoluzione, 16:9 (nostro target): dialogo PAL e memory card (centrati), loghi KONAMI
+  (fondo bianco allargato), title, menu principale (lista centrata, barra della categoria fino al bordo), "Player
+  Settings" (tabella centrata, "OK" a sinistra), selezione squadre (colonne ai lati, radar e bandiera al centro),
+  divise, formazione (pannelli delle due squadre ai lati), opzioni ("MODE SELECT", lista a sinistra), copia su memory
+  card, dissolvenze su tutto il quadro.

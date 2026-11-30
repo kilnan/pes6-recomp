@@ -17,6 +17,10 @@
 #   hud     the wide profile with our HUD (PES6_HUD=own, phase 2b, docs/GAME_HUD.md §9) and its checker: 4 pictures of
 #           our target (half size, hashed then deleted) + the checker's counters (elements drawn by us identical to the
 #           game's, by role; fallbacks; lists left alone). The game state is not compared (the HUD packets differ)
+#   menus   the wide profile with the menus drawn into our target (PES6_MENUS=own, phase 2c, docs/GAME_MENUS.md §9): 10
+#           pictures of the 2D frames of our target (PES6_MENUS_DUMP, half size, hashed then deleted) + the counters
+#           (2D frames shown from our target / fallen back, draws taken / refused, triangles by anchor) and the
+#           objects anchored by the game side. The game state is not compared (the packets carry the anchors)
 #   native  native layer on the host (PES6_NATIVE=all, no GPU transform) and PES6_LOCK=0:0:9: statehash + scenes +
 #           PES6_NATIVE_OUTHASH (one hash per part the native layer emitted)
 #   replay  gs_replay of the recorded GS trace work/native/runs/heavy.trace.gz (fast renderer, x1): hash of every picture
@@ -28,7 +32,7 @@
 # Exit code: 0 = identical, 1 = different, 2 = could not run.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODE="${1:-check}"; [ $# -gt 0 ] && shift
-PROFILES="${*:-base user wide hud native replay patch}"
+PROFILES="${*:-base user wide hud menus native replay patch}"
 BIN="${BIN:-$ROOT/work/harness-build/pes6_headless}"
 REPLAY="${REPLAY:-$ROOT/work/harness-build/gs_replay}"
 TRACE="${TRACE:-$ROOT/work/native/runs/heavy.trace.gz}"
@@ -40,7 +44,7 @@ case "$MODE" in
 ref) OUT="$PC/ref" ;;
 check) OUT="$PC/run" ;;
 list) sed -n '/^# Profiles/,/^# Binary/p' "$0" | sed '$d'; exit 0 ;;
-*) echo "usage: $0 ref|check|list [base user wide hud native replay patch]"; exit 2 ;;
+*) echo "usage: $0 ref|check|list [base user wide hud menus native replay patch]"; exit 2 ;;
 esac
 
 mkdir -p "$PC"
@@ -125,6 +129,23 @@ profile_hud() {
      [ -s "$D/counters.txt" ] || { echo "  no [pes6:hud] check lines"; exit 1; }
      rm -f "$D/statehash.txt")
 }
+profile_menus() {
+    (game_env
+     export PES6_NATIVE=all PES6_NATIVE_SKIN=all PES6_NATIVE_GPU=all PES6_RENDERER=own:players:msaa:scene:grain
+     export PES6_OWN_TARGET=1 PES6_WIDE=1 PES6_FINAL=1 PES6_PRESENT_FRAME=1 PES6_INTERP=1 PES6_INTERP_NOBACK=1
+     export PS2X_GS_SCALE=2 PS2X_VU1_THREAD=1 PS2X_VU1_MODE=fast PS2X_MULTITAP=both PS2X_AA=off PS2X_DEINTERLACE=off
+     export PES6_MENUS=own PES6_MENUS_LOG=1000
+     mkdir -p "$D/mn"; export PES6_MENUS_DUMP="$D/mn" PES6_MENUS_DUMP_FROM=200 PES6_MENUS_DUMP_EVERY=350
+     run_game || exit 1
+     (cd "$D/mn" && for f in $(ls menu_* | sort -t_ -k2 -n); do printf '%s %s\n' "$f" "$(shasum "$f" | cut -c1-16)"; done) > "$D/pictures.txt"
+     rm -rf "$D/mn"
+     [ -s "$D/pictures.txt" ] || { echo "  no pictures of the 2D frames (PES6_MENUS_DUMP)"; exit 1; }
+     { grep -a '^\[own:menus\] 2D frames' "$D/log.txt"
+       grep -a '^\[pes6:menus\] vb[0-9]* scene' "$D/log.txt"
+     } > "$D/counters.txt"
+     [ -s "$D/counters.txt" ] || { echo "  no [own:menus] lines"; exit 1; }
+     rm -f "$D/statehash.txt")
+}
 profile_native() {
     (game_env
      # native layer on the host (PES6_NATIVE_SKIN off: the parts are transformed by the host and hashed) + one locked pad
@@ -176,7 +197,7 @@ for p in $PROFILES; do
     echo "[$p] $(date +%H:%M:%S) $MODE"
     start=$(date +%s)
     case "$p" in
-    base) profile_base ;; user) profile_user ;; wide) profile_wide ;; hud) profile_hud ;; native) profile_native ;; replay) profile_replay ;; patch) profile_patch ;;
+    base) profile_base ;; user) profile_user ;; wide) profile_wide ;; hud) profile_hud ;; menus) profile_menus ;; native) profile_native ;; replay) profile_replay ;; patch) profile_patch ;;
     *) echo "  unknown profile $p"; verdict=2; continue ;;
     esac
     rc=$?
