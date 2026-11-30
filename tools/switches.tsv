@@ -1,0 +1,300 @@
+# Catalogo degli switch d'ambiente PS2X_*/PES6_*: NAME<TAB>stato<TAB>default<TAB>scopo, ordinato per nome.
+# tools/env_switches.py --check lo confronta con il codice; --write-doc genera docs/SWITCHES.md da questo file.
+# stato: utente (scelta del giocatore: pannello, launcher, play.sh, settings.txt), prova (sperimentale o ritorno a un percorso vecchio), diagnostica (log, dump, misure, strumenti di test), interno (impostato dal programma o dagli script), da rimuovere (morto o superato).
+PES6_AFAIL_RED	diagnostica	spento	Debug della scena nostra: i frammenti che falliscono il test alfa (passaggio AFAIL) disegnati in rosso.
+PES6_ATTRIB	diagnostica	spento	`=<file>`: attribuzione dei draw del layer nativo per immagine (tools/native_attrib.py).
+PES6_ATTRIB_DUMP	diagnostica	spento	`=<file>`: con PES6_ATTRIB, dump dei dettagli delle parti disegnate vicino alla palla.
+PES6_ATTRIB_DUMP_ANY	diagnostica	spento	Con PES6_ATTRIB_DUMP: registra le parti a qualsiasi distanza dalla palla, non solo entro 12.
+PES6_ATTRIB_DUMP_RA	diagnostica	spento	`=<ra hex>`: con PES6_ATTRIB_DUMP, solo i draw con quell'indirizzo di ritorno.
+PES6_ATTRIB_SCENE	diagnostica	8+600	`=<scena>+<ritardo>`: con PES6_ATTRIB, la scena e i vblank di attesa da cui parte l'attribuzione.
+PES6_ATTRIB_VBLANKS	diagnostica	250	Con PES6_ATTRIB: quanti vblank registrare.
+PES6_CONFIG_PANEL	utente	acceso	In settings.txt: `=0` non mostra il pannello delle impostazioni all'avvio (Option lo riapre).
+PES6_EDGE_WATCH	diagnostica	spento	`=<dir>`: cerca picchi di sfarfallio sui bordi laterali dell'immagine, li logga e salva i primi come PNG.
+PES6_EDGE_WATCH_THR	diagnostica	6	Con PES6_EDGE_WATCH: soglia di blocchi cambiati per dichiarare un picco.
+PES6_EDGE_WATCH_VB	diagnostica	0	Con PES6_EDGE_WATCH: vblank da cui iniziare a guardare.
+PES6_FINAL	utente	spento	HUD della partita disegnato da noi alla risoluzione della finestra, immagine ingrandita con bicubico.
+PES6_FINAL_DUMP	diagnostica	spento	`=<dir>`: salva immagini di uscita final_<n>.png a mezza risoluzione (max 10 per run).
+PES6_FINAL_DUMP_EVERY	diagnostica	200	Con PES6_FINAL_DUMP: una ogni n immagini di uscita.
+PES6_FINAL_DUMP_FROM	diagnostica	0	Con PES6_FINAL_DUMP: prima immagine di uscita da salvare.
+PES6_FINAL_DUMP_VB	diagnostica	0	Con PES6_FINAL_DUMP: vblank del gioco da cui iniziare.
+PES6_FLIGHTREC	utente	spento	Registratore dei difetti: tiene le ultime ~3 s di immagini, F9 le salva come PNG con un estratto del log.
+PES6_FLIGHTREC_AT	diagnostica	spento	`=<vblank>`: con PES6_FLIGHTREC, salva da solo la registrazione a quel vblank.
+PES6_FLIGHTREC_DIR	diagnostica	work/native/flightrec	Cartella dove PES6_FLIGHTREC salva (default: progetto, altrimenti ~/Library/Logs/PES6 Recomp).
+PES6_FRAME_INTERVAL_LOG	diagnostica	spento	Logga soltanto l'intervallo di frame del main loop (vedi PES6_FRAME_INTERVAL_MAX).
+PES6_FRAME_INTERVAL_MAX	utente	spento	`=1`: partita disegnata a ogni vblank (50/60 immagini/s, stessa velocità); solo se il Mac regge.
+PES6_FULLTEX_LOG	diagnostica	spento	In 16:9: logga una volta ogni combinazione di draw texturizzati che coprono tutto lo schermo 4:3.
+PES6_GRAIN_AB	diagnostica	spento	`=<vblank>`: misura A/B, grana dell'erba accesa e spenta a turno.
+PES6_GS_RECORD_SCENE	diagnostica	spento	`=<scena>[.<liv1>][+<vblank>]`: con PS2X_GS_RECORD_START=armed avvia la registrazione GS a quella scena.
+PES6_GS_RENDERER	utente	exact (app: fast)	Renderer GS: `fast` (stile PCSX2, buffer in texture GPU) o `exact` (riferimento, più lento).
+PES6_HARNESS_BUILD	prova	work/harness-build	play.sh: cartella di build dell'harness da usare (es. una build di prova).
+PES6_HUD_LOG	diagnostica	spento	Log dei draw della fase HUD e di quale immagine mostra il presentatore.
+PES6_HUD_ZALL	prova	spento	Anche i draw della fase HUD testati contro la Z della scena vanno nell'HUD finale.
+PES6_IB_PROF	diagnostica	spento	`=<modo>:<vblank>`: misura nelle immagini intermedie, salta a periodi alterni skin (1), draw (2) o entrambi (3).
+PES6_INTERP	utente	spento	Immagini intermedie alla frequenza dello schermo (es. 144 Hz) interpolando giocatori, palla e camera.
+PES6_INTERP_DUMP	diagnostica	spento	`=<dir>`: scrive le immagini intermedie e i tick (PPM a mezza misura) per un tratto di partita.
+PES6_INTERP_DUMP_FROM	diagnostica	4500	Con PES6_INTERP_DUMP: vblank da cui iniziare.
+PES6_INTERP_DUMP_N	diagnostica	50	Con PES6_INTERP_DUMP: quanti tick salvare.
+PES6_INTERP_GOVERNOR	prova	acceso	`=0` spegne il regolatore che riduce le immagini intermedie quando il gioco arriva in ritardo.
+PES6_INTERP_HZ	prova	frequenza dello schermo	Forza la frequenza delle immagini intermedie (e quella simulata da PES6_INTERP_DUMP, 144).
+PES6_INTERP_LAG	prova	acceso	`=0` (confronto): sempre il tick più nuovo così com'è, senza un tick di ritardo per interpolare.
+PES6_INTERP_MATCH	prova	per ancora	`=order` (confronto): abbina le parti tra tick per ordine di disegno, come la prima versione.
+PES6_INTERP_MATCHLOG	diagnostica	spento	`=<vblank>`: logga l'abbinamento delle parti per 3 vblank da lì.
+PES6_INTERP_NOBACK	utente	spento	Immagini intermedie: mai mostrare un'immagine più vecchia dell'ultima (niente avanti e indietro).
+PES6_INTERP_OFFSCREEN	diagnostica	spento	`=<hz>`: per misure senza schermo, disegna le immagini intermedie in una texture fuori schermo.
+PES6_INTERP_OFFSCREEN_SIZE	diagnostica	2560x1440	`=<w>x<h>`: dimensione della texture di PES6_INTERP_OFFSCREEN.
+PES6_INTERP_SCREEN	diagnostica	spento	`=fastest` (test): sposta la finestra sullo schermo con la frequenza più alta.
+PES6_ISO	utente	primo .iso in disc/	Immagine del disco da usare (setup.sh, play.sh, build_app.py).
+PES6_JOBS	utente	3	Thread per ogni passo di build di setup.sh (build_app.py lo passa).
+PES6_LANG	utente	lingua del sistema	Lingua del pannello delle impostazioni: `it` o `en`.
+PES6_LEAN_DISCARD_ALL	diagnostica	spento	Solo misura: scarta ogni frammento lean all'ingresso (immagini sbagliate).
+PES6_LEAN_EARLYZ	prova	acceso	`=0` spegne il test Z anticipato nello shader lean.
+PES6_LEAN_LINES	prova	acceso	`=0`: linee e punti non texturizzati (pioggia) non diventano triangoli lean nel nostro target.
+PES6_LEAN_LINES_AB	diagnostica	spento	`=<vblank>`: linee lean accese e spente a turno, per confrontare le due resa in una run.
+PES6_LEAN_SPRITE_SHIFT	prova	-0.5	Spostamento delle coordinate texture degli sprite lean (in texel).
+PES6_LEAN_WHY	diagnostica	spento	Logga perché un draw non passa sul percorso lean.
+PES6_LEAN_ZSTATS	diagnostica	spento	Contatori dei frammenti lean con test Z (shader compilato con LEAN_ZSTATS).
+PES6_LOAD_TURBO	utente	spento	Caricamenti veloci: avvio e caricamento della partita accelerati, audio muto.
+PES6_LOCK	prova	spento	`=<pad>:<squadra>:<posto>[,...]`: blocca il cursore di un pad umano su un giocatore (prototipo undici umani).
+PES6_LOCK_ALWAYS	prova	spento	Con PES6_LOCK: blocca anche durante i calci piazzati.
+PES6_LOCK_CLAIM	prova	spento	Con PES6_LOCK: crea il cursore per un pad che il menu del gioco non ha messo in partita.
+PES6_LOWLAT	utente	spento	Bassa latenza: ogni immagine va sullo schermo appena disegnata, alla frequenza dello schermo.
+PES6_NATIVE	utente	spento (app: all)	Rendering nativo di palla, ombre, giocatori, stadio (lista o `all`); `off` = tutto emulato.
+PES6_NATIVE_GPU	utente	spento	Disegno diretto su GPU degli oggetti nativi: `1` oggetti nativi, `all` anche i triangoli emulati.
+PES6_NATIVE_OUTHASH	diagnostica	spento	`=<file>`: una riga per parte preparata con l'hash FNV-1a dei vertici emessi.
+PES6_NATIVE_SKIN	interno	spento	Parti trasformate su GPU (ball, players, stadium, all); lo impostano launcher e play.sh con INTERP o RENDERER.
+PES6_NATIVE_STRIP	prova	acceso	`=0`: col renderer fast manda tutto il pacchetto GIF invece della strip diretta al GS.
+PES6_NATIVE_SWAP	diagnostica	spento	`=<file>`: con PES6_NATIVE=...,verify scrive il sidecar per native_trace_swap.py.
+PES6_NATIVE_SWAP_FROM	diagnostica	0	Con PES6_NATIVE_SWAP: vblank da cui scrivere.
+PES6_NATIVE_UNPACK_CACHE	prova	acceso	`=0` spegne la cache degli unpack dei blocchi di vertici del layer nativo.
+PES6_NEURAL_SIZE	utente	medium	Modello del filtro neurale x2: `small`, `medium`, `large` (launcher e play.sh scelgono il file).
+PES6_OT_BLENDLOG	diagnostica	spento	Conta i triangoli per pipeline e ALPHA GS nel nostro target (ogni 20 milioni).
+PES6_OT_DUMP	diagnostica	spento	`=<dir>`: salva coppie nostro target / target GS dello stesso frame (max 4).
+PES6_OT_DUMP_EVERY	diagnostica	250	Con PES6_OT_DUMP: una ogni n immagini.
+PES6_OT_DUMP_FROM	diagnostica	400	Con PES6_OT_DUMP: prima immagine da salvare.
+PES6_OT_DUMP_HD	diagnostica	spento	Con PES6_OT_DUMP: solo i frame con riflessi di luce da pagine disegnate.
+PES6_OT_HIDETAIL	prova	spento	Studio: col nostro target, texture a palette in pagine disegnate (riflessi) decodificate dalla memoria locale.
+PES6_OT_KEEPGS	prova	spento	Col nostro target disegna sempre anche la copia GS della scena.
+PES6_OT_MAXH	utente	1440	Righe massime della scena col nostro target (es. `1080`).
+PES6_OT_MSAA	utente	4	Campioni MSAA della scena nostra: `2` costa circa metà.
+PES6_OT_NOFADE	prova	spento	Niente dissolvenza di 0,4 s quando si passa dall'immagine GS al nostro target in 16:9.
+PES6_OT_NOLEAD	prova	spento	I draw GS che aprono il frame (clear, sfondi) non entrano nella prima run del nostro target.
+PES6_OT_NOTRAIL	prova	spento	Spegne il trattamento dei draw lean in coda dopo l'HUD nel nostro target.
+PES6_OWN_OPLOG	diagnostica	spento	`=<n>`: sequenza dei draw di ogni n-esimo submit, una lettera per draw.
+PES6_OWN_TARGET	utente	spento	Partita disegnata direttamente alla risoluzione della finestra (max 1440 righe) con antialiasing.
+PES6_PERF	utente	acceso	play.sh: `=0` spegne il tracciamento prestazioni (stats nel log e perf_monitor.py).
+PES6_PLAY_MOVIES	utente	spento	`=1` prova a riprodurre i filmati (di default sono saltati).
+PES6_PRESENT_FORCE	prova	spento	`=snapshot`: in bassa latenza mostra sempre lo snapshot invece dell'immagine appena composta.
+PES6_PRESENT_FRAME	utente	spento	Mostra direttamente l'immagine a 32 bit della partita, senza buffer a 16 bit e filtro antisfarfallio.
+PES6_PROBE	diagnostica	spento	`=<addr>[,...]`: sonde che loggano argomenti e registri alle chiamate di funzioni del gioco.
+PES6_PROBE_ABI	diagnostica	spento	Con PES6_PROBE: controlla che la funzione preservi i registri callee-saved.
+PES6_PROBE_EVERY	diagnostica	spento	Con PES6_PROBE: ogni n chiamate stampa anche f12/f13 e i float dietro a0..a3 e t0.
+PES6_PROBE_MAX	diagnostica	6	Con PES6_PROBE: numero massimo di chiamate loggate.
+PES6_RANGE_TRACE	diagnostica	spento	`=<lo>-<hi>` (hex): conta ogni dispatch in quell'intervallo di indirizzi.
+PES6_RENDERER	utente	spento	`own:players[:msaa][:shadows][:stadium][:scene][:grain]`: giocatori e scena dal nostro renderer.
+PES6_RT_BUILD	prova	work/ps2runtime-build	play.sh: cartella di build del runtime da usare (es. una build di prova).
+PES6_SCENE	diagnostica	spento	`=<file>`: inventario per immagine di cosa il gioco disegna in 3D (tools/scene_report.py).
+PES6_SCENE_FETCHALL	diagnostica	spento	Debug: ogni blend della scena nostra passa dalla lettura dell'attachment.
+PES6_SCENE_LEAN	prova	acceso	`=0`: i draw lean non entrano nel passaggio scena del nostro renderer.
+PES6_SCENE_LOG	diagnostica	spento	Logga i cambi dello stack delle scene del gioco.
+PES6_SCENE_NOAFAIL	prova	spento	Niente pipeline per i frammenti che falliscono il test alfa nella scena nostra.
+PES6_SCENE_ONLY	diagnostica	spento	Debug: solo alcune classi nel passaggio scena: `l` illuminati, `h` ombre, `s` stadio.
+PES6_SCENE_SCENE	diagnostica	8+600	`=<scena>+<ritardo>`: con PES6_SCENE, da dove parte l'inventario.
+PES6_SCENE_VBLANKS	diagnostica	250	Con PES6_SCENE: quanti vblank registrare.
+PES6_SKIN_DBG	diagnostica	spento	A fine run stampa le parti trasformate su GPU per tipo, kernel e formato.
+PES6_SKIP_ENTRANCE	diagnostica	spento	Salta l'ingresso in campo come se si premesse Croce (usato con gli script pad).
+PES6_SKIP_INTRO	utente	spento	`1` risponde al dialogo PAL e accorcia i loghi fino al titolo; `title` arriva al menu.
+PES6_STATE_ALL	diagnostica	spento	Con PES6_STATE_DUMP: anche fuori dalla scena di partita.
+PES6_STATE_DUMP	diagnostica	spento	`=<file>`: una riga JSON per frame con scena, punteggio, giocatori, palla, camera.
+PES6_STATE_EVERY	diagnostica	1	Con PES6_STATE_DUMP: solo un frame ogni n.
+PES6_STATE_LOG	diagnostica	spento	`=<da>,<a>`: una riga di log per inizio frame in quella finestra.
+PES6_STATE_MATCHREL	diagnostica	spento	Le finestre di PES6_STATE_* contano i frame dall'inizio della partita invece dei vblank.
+PES6_STATE_POKE	diagnostica	spento	`=<da>:<a>:<addr>:<1/2/4/f>:<valore>[;...]`: scrive un valore a ogni inizio frame (esperimenti).
+PES6_STATE_RAMDUMP	diagnostica	spento	`=<dir>,<da>,<a>,<ogni>[,<burst>]`: immagini gzip della RAM agli inizi frame.
+PES6_TEX_DUMP	diagnostica	spento	`=<dir>`: salva una volta ogni texture usata dal nostro renderer come <hash>.png (texture pack).
+PES6_TEX_REPLACE	utente	spento	`=<dir>`: texture pack, <hash>.png in quella cartella sostituisce la texture del gioco.
+PES6_TRACE_SDK	diagnostica	spento	Logga le chiamate degli handler SDK collegati.
+PES6_WATCH_MEM	diagnostica	spento	`=<addr hex>`: riporta tra quali dispatch cambia quella parola (serve PES6_RANGE_TRACE).
+PES6_WIDE	utente	spento	Partita in 16:9: visuale allargata ai lati (richiede PES6_OWN_TARGET).
+PES6_WIDE_ASPECT	utente	16:9	Formato della partita larga: `16:9` (default), `16:10`, `auto`, `<w>:<h>` o un rapporto.
+PES6_WIDE_CULL	prova	acceso	`=0` tiene il culling 4:3 del gioco in 16:9 (per confronto).
+PES6_WIDE_CULL_LOG	diagnostica	spento	Conta i modelli che il gioco scarta in 4:3 ma che sono nella vista 16:9.
+PES6_WIDE_CULL_MARGIN	prova	0.15	Margine di culling oltre i lati dell'immagine larga (frazione di mezza larghezza).
+PES6_WIDE_CULL_MARGIN_AB	diagnostica	spento	`=<vblank>`: misura A/B, margine di culling e nessun margine a turno.
+PES6_WIDE_FULLFLAT	prova	acceso	`=0`: i draw piatti a tutto schermo (dissolvenze, lampi) non vengono allargati al 16:9.
+PES6_WIDE_FULLTEX	prova	spento	Allarga al 16:9 anche i draw texturizzati a tutto schermo (sfondo sfocato dei primi piani).
+PES6_WIDE_FULLTEX_DUMP	diagnostica	spento	Test: salva un'immagine dei primi draw allargati da PES6_WIDE_FULLTEX.
+PES6_WIDE_NOCULL	diagnostica	spento	Test di modello e parte dicono sempre "visibile": mostra se altro nasconde oggetti ai lati.
+PES6_WIDE_PLAYERS	prova	acceso	`=0`: il pre-test di visibilità dei giocatori resta in 4:3.
+PES6_WIDE_PLAYERS_AB	diagnostica	spento	`=<vblank>`: misura A/B, pre-test giocatori allargato e 4:3 a turno.
+PES6_WIDE_XS	prova	dal formato (0.75 a 16:9)	Fattore x di allargamento della vista (test: guardare oltre i lati).
+PES6_WINDOWED	interno	spento (app: 1)	Impostato da launcher e play.sh: finestra raylib con pad reali invece del ciclo headless.
+PS2X_AA	utente	off	Antialiasing della presentazione: `off` o `fxaa` (F2 in gioco).
+PS2X_ASPECT_43	utente	spento (app: 1)	Mostra il frame in 4:3 (aspetto TV della PS2) invece che a pixel quadrati.
+PS2X_AUDIO	utente	acceso	`=0` niente emulazione SPU2, nessun suono.
+PS2X_AUDIO_LATENCY_MS	utente	100 ms	Buffer audio in ms (20..1000).
+PS2X_AUDIO_VOLUME	utente	1	Volume del gioco da 0 a 1.
+PS2X_BENCH	diagnostica	spento	`=<da>:<a>`: lavoro del processo (cicli, istruzioni, energia) per vblank in quella finestra, poi esce.
+PS2X_DEINTERLACE	utente	off	`off` (frame progressivo intero), `bob`, `adaptive`, `blend`, `double` (vecchi modi a semiquadri).
+PS2X_DETERMINISTIC	diagnostica	spento	Modalità deterministica per run ripetibili (test A/B, hash di stato).
+PS2X_EE_FAST_CHECK	diagnostica	spento	Verifica: confronta a ogni chiamata il percorso veloce dei checkpoint EE con un modello del vecchio.
+PS2X_EE_SLOW_CHECKPOINT	prova	spento	Torna al vecchio percorso lento dei checkpoint EE.
+PS2X_EE_STARVATION_RELIEF	prova	spento	Esperimento: a fine time slice fa girare il miglior thread EE pronto di priorità più bassa.
+PS2X_EE_TIMER_CHECK	diagnostica	spento	Verifica: copia ombra dei timer EE aggiornata a ogni chiamata e confrontata.
+PS2X_EE_TIMER_EAGER	prova	spento	Torna all'aggiornamento dei timer EE a ogni chiamata.
+PS2X_EXIT_AT_VB	diagnostica	spento	`=<vblank>`: termina la run a quel vblank (stesso tempo di gioco nelle run A/B).
+PS2X_FRAMESKIP	utente	spento	`1` o `2`: salta al massimo tanti fotogrammi di fila quando la grafica è in ritardo.
+PS2X_FRAMESKIP_LOG	diagnostica	spento	Logga le decisioni del salto fotogrammi.
+PS2X_FRAME_END_LOG	diagnostica	spento	Una riga di log per ogni fine frame del gioco.
+PS2X_GAMEPAD_MAPPINGS	interno	spento	Percorso del file di mappature SDL dei pad; lo impostano launcher e play.sh se il file esiste.
+PS2X_GS_BACKEND	utente	software (app: metal)	Renderer GS: `metal`/`hw` su GPU, altro = renderer software.
+PS2X_GS_BANDS	utente	1 (app: 3)	Thread di rasterizzazione del renderer software con PS2X_GS_THREAD.
+PS2X_GS_DISPLOG	diagnostica	spento	Logga i registri di display a ogni cambio.
+PS2X_GS_FASTSTATS	diagnostica	spento	Statistiche del renderer fast nel log.
+PS2X_GS_FAST_AREALOG	diagnostica	spento	Area disegnata per texture/stato, stampata con le stats (`2` anche gli sprite).
+PS2X_GS_FAST_CONVERT	prova	acceso	`=0` spegne la conversione diretta tra layout a 16 bit (torna a store + load).
+PS2X_GS_FAST_DECLOG	diagnostica	spento	Logga le decodifiche di texture del renderer fast.
+PS2X_GS_FAST_FBTEX	prova	acceso	`=0` spegne la lettura diretta dal target degli sprite che campionano il framebuffer.
+PS2X_GS_FAST_GPUPRESENT	prova	acceso	`=0` torna alla composizione dell'immagine presentata sulla CPU.
+PS2X_GS_FAST_HOIST	da rimuovere	acceso	`=0` torna al percorso della sessione 45 (decodifiche non anticipate); superato.
+PS2X_GS_FAST_HOIST_RT	prova	acceso	`=0` non anticipa prima della passata le decodifiche da un altro target.
+PS2X_GS_FAST_LABELS	diagnostica	spento	Etichette sugli encoder Metal per Instruments (`2` anche sui compute).
+PS2X_GS_FAST_MIRROR_GPU	prova	acceso	`=0` torna alle copie ombra xN fatte come prima invece che sulla GPU.
+PS2X_GS_FAST_PLANLOG	diagnostica	spento	Logga i piani degli snapshot del renderer fast.
+PS2X_GS_FAST_PRESENT_TARGET	prova	spento	`=1` presenta direttamente dal target (misurato più lento, immagini identiche).
+PS2X_GS_FAST_RASTER	da rimuovere	triangoli	`=box` rasterizza il riquadro di ogni triangolo come l'esatto; superato.
+PS2X_GS_FAST_RTT	da rimuovere	diretto	`=store`: texture su un target vivo via write-back + decodifica (sessione 45); superato.
+PS2X_GS_FAST_RT_REUSE	prova	acceso	`=0` spegne il riuso dei target tra immagini.
+PS2X_GS_FAST_SHADOW	prova	acceso	`=0` torna a prima della copia ombra per le decodifiche del renderer fast.
+PS2X_GS_FAST_SNAP_WAIT	diagnostica	spento	Test: aspetta ogni immagine, così un replay presenta tutte le immagini (confronti).
+PS2X_GS_FAST_TGTLOG	diagnostica	spento	Logga le sovrapposizioni tra target del renderer fast.
+PS2X_GS_FAST_UPLOAD_MIRROR	prova	acceso	`=0` spegne la copia sulla GPU degli upload nei piani ad alta risoluzione.
+PS2X_GS_FAST_UPLSTATS	diagnostica	spento	Quanti byte caricati ripetono l'upload precedente nello stesso posto.
+PS2X_GS_FBSTATS	diagnostica	spento	Conta le primitive per FBP/FBW/PSM/tipo e stampa la tabella all'uscita.
+PS2X_GS_FILL_RULE	prova	spento	`=top-left`: regola di riempimento top-left, niente pixel doppi sui bordi condivisi.
+PS2X_GS_HIRES_EXP	diagnostica	spento	`=sameplane`: solo misura (immagine sbagliata), tutti i campioni nel piano 0.
+PS2X_GS_HIRES_PRESENT	prova	gpu	`=cpu` vecchia presentazione ad alta risoluzione; `=check` entrambe, confrontate nel log.
+PS2X_GS_HWSTATS	diagnostica	spento	Primitive, submit, barriere, attese e CLUT ogni 200k primitive del renderer hw.
+PS2X_GS_KICKSTATS	diagnostica	spento	Conta i kick di vertici (disegno o ADC) per tipo di primitiva.
+PS2X_GS_METAL_EXP	diagnostica	spento	Solo misura (immagine sbagliata): `noop` shader vuoto, `cover` fermo dopo la copertura.
+PS2X_GS_METAL_FULLRT	prova	spento	Ogni passata copre tutta l'area 2048x2048 come nella sessione 35.
+PS2X_GS_METAL_INFLIGHT	prova	3	Command buffer Metal in volo (1..64).
+PS2X_GS_METAL_INPASS_BARRIER	prova	spento	Esperimento: barriere dentro la passata invece di dividerla (sbagliato su GPU Apple).
+PS2X_GS_METAL_REF	prova	spento	Usa lo shader della sessione 35 come renderer principale (interruttore di ripiego).
+PS2X_GS_METAL_TIMING	diagnostica	spento	Tempi per command buffer (coda, GPU, completamento, attese) ogni 2 s.
+PS2X_GS_NODRAIN_FINISH	prova	spento	Renderer software: FINISH non aspetta il rasterizzatore (cambiava alcuni frame).
+PS2X_GS_OPSTATS	diagnostica	spento (play.sh: fps)	Statistiche del GS (immagini/s, primitive); `fps` solo frame e primitive senza costo.
+PS2X_GS_PASSLOG	diagnostica	spento	`=<ogni>`: logga le primitive grandi verso FBP 0 in un frame ogni n (epoca schermo nero).
+PS2X_GS_RECORD	diagnostica	spento	`=<file>`: registra i comandi GS in una traccia per il replay (gs_replay).
+PS2X_GS_RECORD_CHECK	diagnostica	0	`=<n>`: nella traccia anche un hash della memoria locale ogni n chiamate (lento).
+PS2X_GS_RECORD_DUMP_AT	diagnostica	spento	`=<chiamata>` o `all`: scrive la memoria locale dopo quella chiamata in <trace>.call<N>.vram.
+PS2X_GS_RECORD_HZ	diagnostica	50	Frequenza dei vblank con cui PS2X_GS_RECORD_SECONDS diventa vblank.
+PS2X_GS_RECORD_ON_ALIAS	diagnostica	spento	Con START=armed: arma al primo draw in un frame a 16 bit che è anche il suo Z16S.
+PS2X_GS_RECORD_ON_FEEDBACK	diagnostica	spento	Con START=armed: arma al primo sprite texturizzato che legge il frame in cui disegna.
+PS2X_GS_RECORD_SECONDS	diagnostica	10	Durata della registrazione GS in secondi.
+PS2X_GS_RECORD_START	diagnostica	0	Vblank d'inizio della registrazione GS, o `armed` (avviata da un evento).
+PS2X_GS_RENDERER	prova	spento	Vecchio nome di PES6_GS_RENDERER, letto solo se quello è vuoto (`fast`).
+PS2X_GS_RTT	prova	spento	Renderer software: invalida la cache texture per il render-to-texture (cambiava la dissolvenza del titolo).
+PS2X_GS_RTTLOG	diagnostica	spento	Studio upscaler: primitive che leggono pagine disegnate, aggregate ogni 10 s.
+PS2X_GS_SCALE	utente	1	Risoluzione interna N volte quella del GS (2..8; 2 il massimo per la partita su M3).
+PS2X_GS_SNAP	diagnostica	spento	`=<dir>,<fbp>,<src fbp>,<fbw>,<ogni>`: salva il frame finito in RGBA prima della copia al display.
+PS2X_GS_SPIKES	diagnostica	spento	`=<max>`: logga i triangoli lunghi e sottili verso FBP 0 (spike dei giocatori).
+PS2X_GS_TEXDUMP	diagnostica	spento	`=<dir>`: scrive ogni texture indicizzata una volta in RGBA più una riga per sprite.
+PS2X_GS_TEX_FILTER	prova	spento	`=force-bilinear`: forza il filtro bilineare sulle texture (F3 in gioco).
+PS2X_GS_THREAD	utente	spento (app: 1)	Renderer software su un thread a parte (vale solo per il renderer software).
+PS2X_GS_TRACE_TRI	diagnostica	spento	Logga i triangoli grandi (vertici, Z, TEST, ZBUF).
+PS2X_GS_UPLOAD_SLOW	prova	spento	Torna al vecchio ciclo di upload del renderer CPU.
+PS2X_GS_VERIFY	diagnostica	spento	Renderer ombra sulla CPU (o `gpu`: shader di riferimento) per confrontare gli snapshot.
+PS2X_HEADLESS	interno	spento	Senza finestra né audio; lo imposta recomp/harness/main.cpp fuori da PES6_WINDOWED.
+PS2X_HEADLESS_DRAWBUF	diagnostica	spento	`=<fbp>,<fbw>,<psm>,<w>,<h>`: in headless salva anche quel buffer come draw_<tick>.png.
+PS2X_HEADLESS_FRAME_DIR	diagnostica	spento	`=<dir>`: in headless salva il frame presentato come PNG.
+PS2X_HEADLESS_FRAME_EVERY	diagnostica	50	Con PS2X_HEADLESS_FRAME_DIR: un PNG ogni n vblank.
+PS2X_HEADLESS_FRAME_FROM	diagnostica	0	Con PS2X_HEADLESS_FRAME_DIR: primo vblank della finestra di cattura.
+PS2X_HEADLESS_FRAME_ON_CHANGE	diagnostica	spento	Con PS2X_HEADLESS_FRAME_DIR: salva anche quando l'immagine cambia di più del 2%.
+PS2X_HEADLESS_FRAME_TO	diagnostica	nessun limite	Con PS2X_HEADLESS_FRAME_DIR: ultimo vblank della finestra di cattura.
+PS2X_HEADLESS_PRESENT	diagnostica	spento	In headless fa la presentazione come la finestra, per misurarne il costo.
+PS2X_HEADLESS_RAMDUMP	diagnostica	spento	`=<file>`: a fine run headless scrive la RAM EE.
+PS2X_HEADLESS_SECONDS	interno	20	Durata della run headless; la imposta main.cpp dal terzo argomento.
+PS2X_HEADLESS_VRAM	diagnostica	spento	In headless logga se c'è qualcosa nella memoria GS e dove legge il display.
+PS2X_IOP_BREAK	diagnostica	spento	`=<pc>[,...]`: breakpoint IOP che loggano quando vengono raggiunti.
+PS2X_IOP_BREAK_MAX	diagnostica	20	Con PS2X_IOP_BREAK: colpi massimi loggati per indirizzo.
+PS2X_IOP_CHECK	diagnostica	spento	Verifica a ogni istruzione il ciclo minimo in cache dell'IOP contro la mappa.
+PS2X_IOP_EAGER_CYCLES	prova	spento	Torna a passare i cicli all'IOP a ogni checkpoint (vecchio percorso).
+PS2X_IOP_PROF	diagnostica	spento	Conta istruzioni IOP per pc e per thread, cicli idle e lavoro host.
+PS2X_IOP_STARVATION_RELIEF	prova	spento	Un thread IOP pronto senza CPU per 300k cicli ottiene un quanto anche contro priorità più alte.
+PS2X_IOP_TRACE	diagnostica	spento	Tabella dei thread IOP, registrazioni RPC, interrupt e DMA SPU2.
+PS2X_IOP_TRACE_HW	diagnostica	spento	Logga le scritture ai canali DMA e ai registri di trasferimento SPU2.
+PS2X_IOP_TRACE_HW_CORE1	diagnostica	spento	Con PS2X_IOP_TRACE_HW: anche il core 1 della SPU2.
+PS2X_IOP_TRACE_WAKE	diagnostica	spento	Logga le chiamate di risveglio dei thread IOP.
+PS2X_KEYMAP	utente	standard (app: pes)	`pes`: Z/X/A/S = Croce/Cerchio/Quadrato/Triangolo, Q/W = L1/R1.
+PS2X_MC_ROOT	utente	<cartella ELF>/mc0 (app: Application Support)	Cartella della memory card 1 (la 2 è la sorella mc1).
+PS2X_MULTITAP	utente	both	Multitap emulati: `both`, `1`, `2`, `none`.
+PS2X_NEURAL4_MODEL	interno	spento	Percorso del modello x4 del filtro `neural4`; lo impostano launcher e play.sh.
+PS2X_NEURAL_MODEL	interno	spento	Percorso del modello x2 del filtro `neural`; lo impostano launcher e play.sh da PES6_NEURAL_SIZE.
+PS2X_NEURAL_UNITS	prova	ane	Unità Core ML per il filtro neurale: `ane`, `all`, `gpu`, `cpu`.
+PS2X_PACING_STATS	diagnostica	spento	Ogni 2 s quanto tempo dorme lo scheduler perché il gioco è avanti sull'orologio.
+PS2X_PAD_CONNECT	diagnostica	spento	`=<pos>[,...]`: in headless, posizioni pad collegate oltre a quelle dello script.
+PS2X_PAD_DEADZONE	utente	0.12	Zona morta delle levette.
+PS2X_PAD_KEYBOARD	utente	shared	Tastiera: `shared` (col controller 1), `<1-8>` controller a sé, `off`.
+PS2X_PAD_LOG	diagnostica	spento	Logga ogni cambio di quello che il gioco legge dal pad.
+PS2X_PAD_SCRIPT	diagnostica	spento	`=<file>`: script pad con pressioni a vblank fissi (headless o nella finestra).
+PS2X_PAD_SCRIPT_RELEASE	diagnostica	100	Vblank dopo l'ultima pressione dello script in cui pad e tastiera reali riprendono il controllo.
+PS2X_PAD_SOURCE	utente	glfw	`gc`: legge i pad con GameController.framework di Apple invece di GLFW.
+PS2X_PRESENT_FILTER	utente	nearest a 1x, bilinear da 2x	`nearest`, `bilinear`, `sharp`, `bicubic`, `metalfx`, `neural`, `neural4` (F1 in gioco).
+PS2X_PRESENT_STATS	diagnostica	spento (play.sh: 1)	Tempi della presentazione nel log.
+PS2X_PRESENT_SYNC	prova	spento	`=1` torna alla presentazione sincrona (aspetta la GPU).
+PS2X_QUIESCE_TEST	diagnostica	spento	`=<vblank>`: misura quanto costerebbe un salvataggio (drain, write-back, copie), 10 volte.
+PS2X_REALTIME	utente	spento (app: 1)	Gioco al ritmo dell'orologio reale; spento = più veloce possibile.
+PS2X_SAVESTATE	utente	spento	Salvataggio rapido in memoria: F5 salva, F8 carica (Select+L3/R3 sul controller 1).
+PS2X_SAVESTATE_SCRIPT	diagnostica	spento	`=<vb>:save,<vb>:load,...`: salvataggi e caricamenti a vblank fissi (test headless).
+PS2X_SCHED_TRACE_AFTER	diagnostica	spento	`=<vblank>`: logga i 300 dispatch successivi a quel vblank.
+PS2X_SCHED_TRACE_LIVELOCK	diagnostica	spento	Logga fino a 300 dispatch quando lo stesso dispatch si ripete 2000 volte (livelock).
+PS2X_SNAP_TEST	diagnostica	spento	`=<N>:<K>[:<giri>]`: salva al vblank N e ricarica a N+K (test dei save state).
+PS2X_SPU2_ADMA_DUMP	diagnostica	spento	`=<file>`: scrive l'ingresso AutoDMA grezzo della SPU2.
+PS2X_SPU2_NOREVERB	prova	spento	Spegne il riverbero della SPU2.
+PS2X_SPU2_TRACE	diagnostica	spento	Traccia della SPU2.
+PS2X_SPU2_TRACE_REGS	diagnostica	spento	Traccia degli accessi ai registri SPU2.
+PS2X_STATE_DUMP_AT	diagnostica	spento	`=<vblank>[,...]`: scrive ee_ram_<vblank>.bin nella cartella di lavoro.
+PS2X_STATE_HASH_EVERY	diagnostica	spento	`=<n>`: una riga statehash ogni n vblank (confronto tra run).
+PS2X_VBLANK_HZ	utente	60 (app: 50; play.sh: auto)	Frequenza dei vblank: numero 10..120 o `auto` (segue PAL 50 / NTSC 59,94 del gioco).
+PS2X_VIF_LOG	diagnostica	spento	`=<da>,<a>`: logga ogni UNPACK VIF1 nella finestra di vblank.
+PS2X_VIF_TRACE_DIRECT	diagnostica	spento	Traccia dei trasferimenti DIRECT del VIF1 (epoca schermo nero).
+PS2X_VIF_TRACE_ITOP	diagnostica	spento	Traccia di ITOP/ITOPS del VIF1 (epoca schermo nero).
+PS2X_VIF_TRACE_MPG	diagnostica	spento	Traccia di MPG e MSCAL del VIF1 (epoca schermo nero).
+PS2X_VIF_TRACE_UNPACK	diagnostica	spento	Traccia degli UNPACK del VIF1 (epoca schermo nero).
+PS2X_VIF_V3_FILLW	da rimuovere	spento	Gli UNPACK V3 scrivono anche W; ipotesi smentita (sessione 25).
+PS2X_VIF_WATCH_QW	diagnostica	spento	`=<qword hex>[,<max>]`: logga gli UNPACK che coprono quella qword VU1.
+PS2X_VU1_AOT	interno	spento	Percorso di vu1_aot.dylib (microcodice compilato in anticipo); lo impostano launcher e play.sh.
+PS2X_VU1_AOT_EMIT	interno	spento	`=<file.cpp>`: scrive il C++ dei microprogrammi eseguiti; usato da recomp/vu1_aot.sh.
+PS2X_VU1_AOT_FROM	interno	spento	Con PS2X_VU1_AOT_EMIT: rigenera da un modulo precedente senza giocare, poi esce (vu1_aot.sh).
+PS2X_VU1_BUDGET_CUT	da rimuovere	spento	Ripristina il vecchio taglio dei programmi VU1 a budget di cicli; bug chiuso.
+PS2X_VU1_DUMP_PROG	diagnostica	spento	`=<pc>,<skip>,<ogni>`: dump di 64 qword dati VU1 da TOP agli avvii di quel programma.
+PS2X_VU1_FAST	da rimuovere	acceso	`=0` vecchio spegnimento dell'esecutore veloce; superato da PS2X_VU1_MODE.
+PS2X_VU1_FASTSTATS	diagnostica	spento	`=<n>`: statistiche dell'esecutore VU1 veloce ogni n run.
+PS2X_VU1_JR_HAZARD	da rimuovere	spento	JR/JALR rileggono il VI vecchio come i branch condizionali; bug chiuso.
+PS2X_VU1_KICKDUMP	diagnostica	spento	Dump dei pacchetti XGKICK del VU1 (epoca schermo nero; forza l'interprete originale).
+PS2X_VU1_MODE	utente	accurate (app: fast)	`fast` stesso risultato con meno lavoro, `accurate`, `ab` alterna i due e misura.
+PS2X_VU1_NO_BRANCH_HAZARD	da rimuovere	spento	I branch condizionali leggono il VI corrente (esperimento); bug chiuso.
+PS2X_VU1_PROGDUMP	diagnostica	spento	`=<file>,<da>,<a>[,<pc>...]`: registra stato e memoria VU1 prima e dopo ogni programma.
+PS2X_VU1_PROGSTATS	diagnostica	spento	`=<ogni>`: conta i run VU1 per pc d'ingresso e MSCAL/MSCNT, stampa ogni n.
+PS2X_VU1_THREAD	utente	spento (app: 1)	VIF1/VU1/GS su un secondo thread (risultato identico).
+PS2X_VU1_THREAD_CHECKM3P	diagnostica	spento	Con PS2X_VU1_THREAD: controlla le previsioni M3P del thread VU1 e conta le differenze.
+PS2X_VU1_THREAD_STATS	diagnostica	spento	Statistiche del thread VIF1/VU1/GS.
+PS2X_VU1_TRACE	diagnostica	spento	Traccia delle coppie VU1 eseguite (forza l'interprete originale).
+PS2X_VU1_TRACE_CLIP	diagnostica	spento	`=<skip>,<n>`: logga ingressi e flag di CLIP (epoca schermo nero).
+PS2X_VU1_TRACE_HAZARD	diagnostica	spento	Logga quando un branch VU1 legge un VI diverso da quello corrente (epoca schermo nero).
+PS2X_VU1_TRACE_HUGE	diagnostica	spento	`=<skip>`: con PS2X_VU1_TRACE, dump quando un VF raggiunge 1e30 (epoca schermo nero).
+PS2X_VU1_TRACE_PREV	da rimuovere	spento	Dump del run prima del primo MSCAL 0xA00 in partita (indirizzo fisso, epoca schermo nero).
+PS2X_VU1_VERIFY	diagnostica	spento	Ogni programma VU gira su entrambi gli esecutori e i risultati sono confrontati.
+PS2X_VU1_WATCH	diagnostica	spento	`=<addr hex>`: guarda una qword della memoria dati VU1 (forza l'interprete originale).
+PS2X_VU1_XGKICK_ABORT	da rimuovere	spento	Un pacchetto GIF sbagliato ferma il programma VU1 come prima; bug chiuso.
+PS2X_WATCH32	diagnostica	spento	`=<addr hex>`: quella parola della RAM EE a ogni riga statehash (debug save state).
+PS2X_WATCH_ALSO	diagnostica	spento	`=<hex>[,...]`: al cambio della prima parola di PS2X_WATCH_CHANGES logga anche queste.
+PS2X_WATCH_CHANGES	diagnostica	spento	`=<hex>[,...]`: logga i cambi di quelle parole della RAM EE a ogni vblank.
+PS2X_WATCH_DMA	diagnostica	spento	`=lo-hi` (hex): logga le scritture DMA del runtime in quell'intervallo di RAM.
+PS2X_WATCH_MAX	diagnostica	3000	Con PS2X_WATCH_CHANGES: righe massime di log.
+PS2X_WATCH_RARE	diagnostica	spento	Cerca i byte della RAM che cambiano raramente (1..n volte) e li elenca ogni 5000 vblank.
+PS2X_WATCH_RARE_FROM	diagnostica	0	Con PS2X_WATCH_RARE: vblank da cui contare.
+PS2X_WATCH_RARE_MAX	diagnostica	3	Con PS2X_WATCH_RARE: cambi massimi per considerare un byte raro.
+PS2X_WATCH_RARE_SHOW	diagnostica	400	Con PS2X_WATCH_RARE: righe massime per elenco.
+PS2X_WAV_OUT	utente	spento	`=<file>`: registra anche in WAV quello che il gioco suona.
+PS2X_WINDOW_PAD_SCRIPT	da rimuovere	spento	Alias di PS2X_PAD_SCRIPT nella finestra.
