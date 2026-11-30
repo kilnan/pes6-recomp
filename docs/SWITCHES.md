@@ -49,7 +49,7 @@ Totale 327: utente 52, prova 65, diagnostica 189, interno 10, da rimuovere 11.
 | `PS2X_AA` | off | Antialiasing della presentazione: `off` o `fxaa` (F2 in gioco). | `rt/ps2_present_post.inl` (+1) |
 | `PS2X_ASPECT_43` | spento (app: 1) | Mostra il frame in 4:3 (aspetto TV della PS2) invece che a pixel quadrati. | `rt/ps2_runtime.cpp` (+3) |
 | `PS2X_AUDIO` | acceso | `=0` niente emulazione SPU2, nessun suono. | `ps2xIOP/src/emulator/spu2/spu2.cpp` (+3) |
-| `PS2X_AUDIO_LATENCY_MS` | 100 ms | Buffer audio in ms (20..1000). | `recomp/runtime/pes6_audio.cpp` (+1) |
+| `PS2X_AUDIO_LATENCY_MS` | 100 ms | Buffer audio in ms (20..1000). | `recomp/runtime/pes6_audio.cpp` (+2) |
 | `PS2X_AUDIO_VOLUME` | 1 | Volume del gioco da 0 a 1. | `recomp/runtime/pes6_audio.cpp` (+3) |
 | `PS2X_DEINTERLACE` | off | `off` (frame progressivo intero), `bob`, `adaptive`, `blend`, `double` (vecchi modi a semiquadri). | `rt/gs/gs_cpu_backend.cpp` (+2) |
 | `PS2X_FRAMESKIP` | spento | `1` o `2`: salta al massimo tanti fotogrammi di fila quando la grafica è in ritardo. | `rt/gs/gs_frontend.cpp` (+1) |
@@ -92,7 +92,7 @@ Totale 327: utente 52, prova 65, diagnostica 189, interno 10, da rimuovere 11.
 | `PES6_LOCK` | spento | `=<pad>:<squadra>:<posto>[,...]`: blocca il cursore di un pad umano su un giocatore (prototipo undici umani). | `recomp/runtime/pes6_input.cpp` |
 | `PES6_LOCK_ALWAYS` | spento | Con PES6_LOCK: blocca anche durante i calci piazzati. | `recomp/runtime/pes6_input.cpp` |
 | `PES6_LOCK_CLAIM` | spento | Con PES6_LOCK: crea il cursore per un pad che il menu del gioco non ha messo in partita. | `recomp/runtime/pes6_input.cpp` |
-| `PES6_MOVIES` | spento | `=mac` (prototipo, fase 2d): il filmato introduttivo decodificato dal Mac (AVFoundation) e mostrato dal presentatore in 16:9, con il suo audio; il gioco aspetta, un tasto lo salta (docs/GAME_MOVIES.md). | `recomp/runtime/pes6_movies.cpp` |
+| `PES6_MOVIES` | spento | `=mac` (prototipo, fase 2d): il filmato introduttivo decodificato dal Mac (AVFoundation) e mostrato dal presentatore in 16:9, con il suo audio sullo stesso orologio; il gioco aspetta, un tasto lo salta, poi il ritmo riparte senza rincorsa (docs/GAME_MOVIES.md). | `recomp/runtime/pes6_movies.cpp` |
 | `PES6_MOVIE_CACHE` | ~/Library/Caches/PES6 Recomp | Con PES6_MOVIES=mac: cartella dove si copia una volta il filmato dall'immagine del disco. | `recomp/runtime/pes6_movies.cpp` |
 | `PES6_NATIVE_STRIP` | acceso | `=0`: col renderer fast manda tutto il pacchetto GIF invece della strip diretta al GS. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_NATIVE_UNPACK_CACHE` | acceso | `=0` spegne la cache degli unpack dei blocchi di vertici del layer nativo. | `recomp/runtime/pes6_native_objects.cpp` |
@@ -293,7 +293,7 @@ Totale 327: utente 52, prova 65, diagnostica 189, interno 10, da rimuovere 11.
 | `PS2X_PACING_STATS` | spento | Ogni 2 s quanto tempo dorme lo scheduler perché il gioco è avanti sull'orologio. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_PAD_CONNECT` | spento | `=<pos>[,...]`: in headless, posizioni pad collegate oltre a quelle dello script. | `rt/ps2_runtime.cpp` |
 | `PS2X_PAD_LOG` | spento | Logga ogni cambio di quello che il gioco legge dal pad. | `rt/Kernel/Stubs/Pad.cpp` (+1) |
-| `PS2X_PAD_SCRIPT` | spento | `=<file>`: script pad con pressioni a vblank fissi (headless o nella finestra). | `rt/ps2_runtime.cpp` (+2) |
+| `PS2X_PAD_SCRIPT` | spento | `=<file>`: script pad con pressioni a vblank fissi (headless o nella finestra); una riga `t<ms> <ms> TASTO` preme sull'orologio dell'host (arriva anche col gioco fermo in un filmato; non con PS2X_DETERMINISTIC). | `rt/ps2_runtime.cpp` (+2) |
 | `PS2X_PAD_SCRIPT_RELEASE` | 100 | Vblank dopo l'ultima pressione dello script in cui pad e tastiera reali riprendono il controllo. | `rt/ps2_runtime.cpp` (+1) |
 | `PS2X_PRESENT_STATS` | spento (play.sh: 1) | Tempi della presentazione nel log. | `rt/ps2_runtime.cpp` (+1) |
 | `PS2X_QUIESCE_TEST` | spento | `=<vblank>`: misura quanto costerebbe un salvataggio (drain, write-back, copie), 10 volte. | `rt/Kernel/EeScheduler.cpp` |
@@ -342,7 +342,7 @@ Totale 327: utente 52, prova 65, diagnostica 189, interno 10, da rimuovere 11.
 | `PES6_NATIVE_SKIN` | spento | Parti trasformate su GPU (ball, players, stadium, all); lo impostano launcher e play.sh con INTERP o RENDERER. | `recomp/runtime/pes6_native_objects.cpp` (+2) |
 | `PES6_WINDOWED` | spento (app: 1) | Impostato da launcher e play.sh: finestra raylib con pad reali invece del ciclo headless. | `recomp/harness/main.cpp` (+2) |
 | `PS2X_GAMEPAD_MAPPINGS` | spento | Percorso del file di mappature SDL dei pad; lo impostano launcher e play.sh se il file esiste. | `rt/ps2_pad.cpp` (+3) |
-| `PS2X_HEADLESS` | spento | Senza finestra né audio; lo imposta recomp/harness/main.cpp fuori da PES6_WINDOWED. | `rt/ps2_runtime.cpp` (+2) |
+| `PS2X_HEADLESS` | spento | Senza finestra né audio; lo imposta recomp/harness/main.cpp fuori da PES6_WINDOWED. | `rt/ps2_runtime.cpp` (+3) |
 | `PS2X_HEADLESS_SECONDS` | 20 | Durata della run headless; la imposta main.cpp dal terzo argomento. | `rt/ps2_runtime.cpp` (+1) |
 | `PS2X_NEURAL4_MODEL` | spento | Percorso del modello x4 del filtro `neural4`; lo impostano launcher e play.sh. | `rt/ps2_neural.mm` (+2) |
 | `PS2X_NEURAL_MODEL` | spento | Percorso del modello x2 del filtro `neural`; lo impostano launcher e play.sh da PES6_NEURAL_SIZE. | `rt/ps2_neural.mm` (+2) |

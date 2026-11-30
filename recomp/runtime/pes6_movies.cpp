@@ -3,9 +3,14 @@
 //   PES6_MOVIES=mac   the game's movie call 0x135C40(file) is answered on the host: the PSS file is copied once from the
 //                     disc image into a cache folder (PES6_MOVIE_CACHE, default ~/Library/Caches/PES6 Recomp), decoded
 //                     by AVFoundation and shown by the presenter (gs_hw_movie.inl) in place of the game's picture, while
-//                     the game waits (its EE thread is held in the call; the IOP and the SPU2 go on); a pad button
+//                     the game waits (its EE thread is held in the call, and with it the IOP and the SPU2, which follow EE time); a pad button
 //                     after the first second skips it, as the game's own loop does (after 11 pictures). Its sound (SShd PCM, 48 kHz
-//                     stereo) goes straight to the output (ps2x_spu2_emit: the SPU2 is held with the game).
+//                     stereo) goes straight to the output (ps2x_spu2_emit: the SPU2 is held with the game), paced on the
+//                     pictures' clock (ahead of it by the speakers' queue, PS2X_AUDIO_LATENCY_MS, when there are speakers).
+//                     The button is read as the game reads it (the scripted override when one is active, else the host
+//                     pads/keyboard): a pad script's "t<ms>" presses (host clock) land while the game is held.
+//                     Afterwards the pacer's host deadlines move on by the time held (PS2X_REALTIME): the game does not
+//                     run at full speed to catch up the movie's length (the speakers' queue dropped the sound of that rush).
 //   Without the switch the play loop 0x135840 still returns at once (pes6_hle.cpp): the movie is skipped.
 // The game's own player (setup 0x1354E0, IPU decode thread, cleanup 0x135370) does not run at all with the switch.
 #include "pes6_overrides.h"
@@ -13,6 +18,7 @@
 #include "runtime/ee_scheduler.h"
 #include "ps2x/iop/spu2_output.h"
 #include "runtime/ps2_pad.h"
+#include "Stubs/Pad.h"
 
 #include <algorithm>
 #include <atomic>
@@ -26,10 +32,12 @@
 #include <thread>
 #include <vector>
 
-bool gsHwMoviePlay(const char *path, double displayAspect); // gs_fast_metal.mm (runtime, gs_hw_present.h)
+bool gsHwMoviePlay(const char *path, double displayAspect, double startSeconds); // gs_fast_metal.mm (gs_hw_present.h)
 bool gsHwMoviePlaying();
 void gsHwMovieStop();
 uint64_t gsHwMovieShown();
+void gsHwMovieSync(double &lateAvgMs, double &lateMaxMs, uint64_t &lateOver40, uint64_t &early);
+double gsHwSteadySeconds();
 
 namespace pes6
 {
@@ -179,46 +187,66 @@ namespace pes6
             if (const size_t c = name.find(':'); c != std::string::npos)
                 name = name.substr(c + 1);
             const std::string file = cachedCopy(name);
+            const auto held0 = std::chrono::steady_clock::now();
+            // the sound first (demultiplexing reads the whole file: done before the clock starts)
+            const bool haveSound = !file.empty() && demuxPcm(file, g_pcm);
+            // one clock for pictures and sound: the first picture is due 0.2 s from now (time to decode it); the sound
+            // is emitted ahead of that clock by the speakers' queue (pes6_audio.cpp keeps PS2X_AUDIO_LATENCY_MS queued,
+            // default 100 ms; none headless, where it goes to the WAV only)
+            double lead = 0.0;
+            if (!std::getenv("PS2X_HEADLESS"))
+            {
+                const char *ms = std::getenv("PS2X_AUDIO_LATENCY_MS");
+                const int v = ms ? std::atoi(ms) : 100;
+                lead = (v >= 20 && v <= 1000 ? v : 100) / 1000.0;
+            }
+            const double start = gsHwSteadySeconds() + 0.2;
             // PAL: 640x384 on a 512-line screen = 16:9; NTSC 640x320 on 448 lines = 16:9 too
-            const bool ok = !file.empty() && gsHwMoviePlay(file.c_str(), 16.0 / 9.0);
+            const bool ok = !file.empty() && gsHwMoviePlay(file.c_str(), 16.0 / 9.0, start);
             if (!ok)
                 std::fprintf(stderr, "[pes6:movie] cannot play it on the Mac: skipped\n");
-            // its sound straight to the output (the SPU2 is held with the game): a host thread at 48 kHz, 10 ms at a time
+            // its sound straight to the output (the SPU2 is held with the game): a host thread, 10 ms at a time, each
+            // block emitted when its time on the movie's clock comes (minus the lead); the sync check notes how late
             bool audio = false;
             std::atomic<bool> audioStop{false};
+            std::atomic<double> audioLateMax{0.0};
             std::thread audioThread;
-            if (ok && demuxPcm(file, g_pcm))
+            if (ok && haveSound)
             {
                 audio = true;
-                std::fprintf(stderr, "[pes6:movie] sound: %zu frames at %u Hz to the output\n", g_pcm.lr.size() / 2, g_pcm.rate);
-                audioThread = std::thread([&audioStop] {
+                std::fprintf(stderr, "[pes6:movie] sound: %zu frames at %u Hz to the output, %.0f ms ahead of the pictures\n",
+                             g_pcm.lr.size() / 2, g_pcm.rate, lead * 1000.0);
+                audioThread = std::thread([&audioStop, &audioLateMax, start, lead] {
                     const size_t chunk = g_pcm.rate / 100u;
-                    const auto t0 = std::chrono::steady_clock::now();
                     for (size_t k = 0; !audioStop.load() && 2 * (k + 1) * chunk <= g_pcm.lr.size(); ++k)
                     {
-                        std::this_thread::sleep_until(t0 + std::chrono::milliseconds(10 * k));
+                        const double due = start - lead + double(k * chunk) / double(g_pcm.rate);
+                        for (double now = gsHwSteadySeconds(); now < due && !audioStop.load(); now = gsHwSteadySeconds())
+                            std::this_thread::sleep_for(std::chrono::microseconds(int64_t(std::min(0.005, due - now) * 1e6) + 1));
+                        const double late = gsHwSteadySeconds() - due;
+                        if (late > audioLateMax.load())
+                            audioLateMax.store(late);
                         ps2x_spu2_emit(&g_pcm.lr[2 * k * chunk], chunk);
                         g_pcm.pos.store((k + 1) * chunk);
                     }
                 });
             }
-            // the game waits here (its EE thread does not run; the IOP and the SPU2 go on), a pad button after the first
-            // second skips; the button read straight from the host pads (PSPadBackend, the same state the game's pad
-            // library will read afterwards)
-            const auto t0 = std::chrono::steady_clock::now();
+            // the game waits here (its EE thread does not run, nor the IOP and the SPU2, which follow EE time); a pad
+            // button after the first second skips, read as the game would read it (scripted override or host pads)
             bool skipped = false;
-            PSPadBackend pads;
             while (ok && gsHwMoviePlaying())
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                if (std::chrono::steady_clock::now() - t0 < std::chrono::seconds(1))
+                if (gsHwSteadySeconds() < start + 1.0)
                     continue;
                 for (int port = 0; port < 2 && !skipped; ++port)
                 {
-                    uint8_t pad[32];
-                    if (pads.readState(port, 0, pad, sizeof pad) && (pad[2] != 0xFF || pad[3] != 0xFF))
+                    uint16_t buttons = 0xFFFFu;
+                    if (ps2_stubs::readPadButtonsNow(rt, port, 0, buttons) && buttons != 0xFFFFu)
                     {
                         skipped = true;
+                        std::fprintf(stderr, "[pes6:movie] button 0x%04x on port %d at %.2f s: skipped\n", unsigned(~buttons & 0xFFFFu),
+                                     port + 1, gsHwSteadySeconds() - start);
                         gsHwMovieStop();
                     }
                 }
@@ -228,9 +256,19 @@ namespace pes6
             audioStop.store(true);
             if (audioThread.joinable())
                 audioThread.join();
-            std::fprintf(stderr, "[pes6:movie] vb%llu done: %llu pictures shown, %zu sound frames played%s\n",
+            // the guest did not run for this long: the pacer's deadlines move on with it (PS2X_REALTIME)
+            const auto held = std::chrono::steady_clock::now() - held0;
+            rt->eeScheduler().shiftHostDeadlines(held);
+            double lateAvg = 0.0, lateMax = 0.0;
+            uint64_t over40 = 0, early = 0;
+            gsHwMovieSync(lateAvg, lateMax, over40, early);
+            const double audioPos = audio ? double(g_pcm.pos.load()) / g_pcm.rate : 0.0;
+            std::fprintf(stderr, "[pes6:movie] vb%llu done: %llu pictures shown, %zu sound frames played%s; held %.2f s (pacer moved on)\n",
                          (unsigned long long)rt->eeScheduler().currentVSyncTick(), (unsigned long long)gsHwMovieShown(), audio ? g_pcm.pos.load() : size_t(0),
-                         skipped ? ", skipped by a button" : "");
+                         skipped ? ", skipped by a button" : "", std::chrono::duration<double>(held).count());
+            std::fprintf(stderr, "[pes6:movie] sync: pictures on screen %.1f ms after their time on average (max %.1f, %llu over 40 ms, %llu early); "
+                                 "sound blocks at most %.1f ms late, %.2f s emitted, %.0f ms ahead\n",
+                         lateAvg, lateMax, (unsigned long long)over40, (unsigned long long)early, audioLateMax.load() * 1000.0, audioPos, lead * 1000.0);
             SET_GPR_U32(ctx, 2, 0u);
             ctx->pc = GPR_U32(ctx, 31);
         }

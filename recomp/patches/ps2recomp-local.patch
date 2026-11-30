@@ -2762,7 +2762,7 @@ index 0485d50..750f00b 100644
  // Additional VU0 operations
  #define PS2_VSQRT(x) sqrtf(x)
 diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
-index f247ff9..c286b4e 100644
+index f247ff9..f367385 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
 @@ -258,6 +258,7 @@ struct EeThreadCreateParams
@@ -2773,7 +2773,18 @@ index f247ff9..c286b4e 100644
  public:
      static constexpr int kMainThreadId = 1;
      static constexpr int kFirstThreadId = 2;
-@@ -382,6 +383,7 @@ private:
+@@ -334,6 +335,10 @@ public:
+     void dispatchIrq(bool dmac, uint32_t cause);
+     void setVSyncFlag(uint32_t flagAddress, uint32_t tickAddress);
+     [[nodiscard]] uint64_t currentVSyncTick() const noexcept;
++    // pes6-recomp (phase 2d, PS2X_REALTIME): the guest was held for <by> of host time on purpose (a movie answered on
++    // the host while the EE thread waits in the call): move every pending host deadline later by that much, so the
++    // pacer does not run the guest at full speed afterwards to catch up the time it did not run.
++    void shiftHostDeadlines(std::chrono::steady_clock::duration by);
+     uint32_t setGsVSyncCallback(uint32_t callback, uint32_t gp, uint32_t sp);
+ 
+     [[noreturn]] void waitVSync(uint64_t afterTick, int fixedResult = -1, std::function<void(R5900Context &)> completion = {});
+@@ -382,6 +387,7 @@ private:
      void makeReady(GuestThread &thread, int result, bool interruptSafe);
      void requestPreemptionIfHigher(const GuestThread &readyThread, bool interruptSafe);
      void applyPendingPreemption();
@@ -2781,7 +2792,7 @@ index f247ff9..c286b4e 100644
      void processPendingEvents();
      void processDueDeadlines();
      void processEvent(const EeEvent &event);
-@@ -423,6 +425,7 @@ private:
+@@ -423,6 +429,7 @@ private:
      int m_currentThreadId = 0;
      bool m_rescheduleRequested = false;
      bool m_timeSliceExpired = false;
@@ -3923,7 +3934,7 @@ index 67c8184..ee9012c 100644
  };
  
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..ba5000f 100644
+index c5e31c4..dcdab15 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,6 +1,17 @@
@@ -5081,7 +5092,24 @@ index c5e31c4..ba5000f 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
-@@ -2144,3 +2987,38 @@ void EeScheduler::publishIdleDebugContext()
+@@ -2054,6 +2897,16 @@ void EeScheduler::waitForEvent()
+     }
+ }
+ 
++void EeScheduler::shiftHostDeadlines(std::chrono::steady_clock::duration by)
++{
++    {
++        std::lock_guard lock(m_eventMutex);
++        for (ScheduledEvent &item : m_deadlines)
++            item.hostDeadline += by;
++    }
++    m_eventCv.notify_one();
++}
++
+ void EeScheduler::scheduleEvent(uint64_t deadlineCycle,
+                                 std::chrono::steady_clock::time_point hostDeadline,
+                                 EeEvent event)
+@@ -2144,3 +2997,38 @@ void EeScheduler::publishIdleDebugContext()
          publishDebugContext(selected->activeContext());
      }
  }
@@ -5358,7 +5386,7 @@ index 2a71bb2..0869b93 100644
      struct MemoryCardDebugOpenFile
      {
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
-index b50a4cf..8a5f298 100644
+index b50a4cf..1483b3f 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
 @@ -1,5 +1,10 @@
@@ -5687,7 +5715,7 @@ index b50a4cf..8a5f298 100644
                      PadDebugPortSnapshot &dst = snapshot.ports[port][slot];
                      dst.open = src.open;
                      dst.analogMode = src.analogMode;
-@@ -845,19 +969,146 @@ namespace ps2_stubs
+@@ -845,19 +969,167 @@ namespace ps2_stubs
  
      void setPadOverrideState(uint16_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
      {
@@ -5713,6 +5741,27 @@ index b50a4cf..8a5f298 100644
 +        st.ly = ly;
 +        st.rx = rx;
 +        st.ry = ry;
++    }
++
++    bool readPadButtonsNow(PS2Runtime *runtime, int port, int slot, uint16_t &buttons)
++    {
++        if (port < 0 || port >= static_cast<int>(kPadPortCount) || slot < 0 || slot >= static_cast<int>(kPadSlotCount))
++            return false;
++        {
++            std::lock_guard<std::mutex> lock(g_padOverrideMutex);
++            if (g_padOverrideEnabled)
++            {
++                if (!g_padOverrideConnected[port][slot])
++                    return false;
++                buttons = g_padOverrideState[port][slot].buttons;
++                return true;
++            }
++        }
++        uint8_t data[32]{};
++        if (!runtime || !runtime->padBackend().readState(port, slot, data, sizeof(data)))
++            return false;
++        buttons = static_cast<uint16_t>(data[2] | (data[3] << 8));
++        return true;
 +    }
 +
 +    void setPadOverrideConnected(int port, int slot, bool connected)
@@ -5841,7 +5890,7 @@ index b50a4cf..8a5f298 100644
      }
  }
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
-index c4de234..c299427 100644
+index c4de234..2489ad4 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
 @@ -4,6 +4,7 @@
@@ -5861,7 +5910,7 @@ index c4de234..c299427 100644
      static constexpr size_t kPadDebugDataSize = 32u;
  
      struct PadDebugPortSnapshot
-@@ -78,4 +79,19 @@ namespace ps2_stubs
+@@ -78,4 +79,22 @@ namespace ps2_stubs
      PadDebugSnapshot getPadDebugSnapshot();
      void setPadOverrideState(uint16_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry);
      void clearPadOverrideState();
@@ -5870,6 +5919,9 @@ index c4de234..c299427 100644
 +    // setPadOverrideState() is port 0 slot 0.
 +    void setPadOverrideStateFor(int port, int slot, uint16_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry);
 +    void setPadOverrideConnected(int port, int slot, bool connected); // scripted plug/unplug
++    // pes6-recomp (phase 2d, movies): the buttons the game would read now from that port/slot (the scripted override
++    // when one is active, otherwise the host pads/keyboard), as the active-low mask; false when nothing is plugged in
++    bool readPadButtonsNow(PS2Runtime *runtime, int port, int slot, uint16_t &buttons);
 +
 +    // pes6-recomp (save states, NATIVE_PORT.md 2.21): the pad HLE's guest-visible state (ports, multitap, scripted input)
 +    std::shared_ptr<void> padSaveState();
@@ -9897,10 +9949,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..832be5c
+index 0000000..5a6e620
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2152 @@
+@@ -0,0 +1,2167 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -10977,6 +11029,7 @@ index 0000000..832be5c
 +    pes6movie::State &s = pes6movie::st();
 +    CVPixelBufferRef pb = nullptr;
 +    uint64_t serial = 0;
++    double due = 0.0;
 +    {
 +        std::lock_guard<std::mutex> lock(s.m);
 +        if (s.cur)
@@ -10984,6 +11037,7 @@ index 0000000..832be5c
 +            pb = s.cur;
 +            CVPixelBufferRetain(pb);
 +            serial = s.serial;
++            due = s.curDue;
 +        }
 +    }
 +    if (!pb)
@@ -11024,9 +11078,22 @@ index 0000000..832be5c
 +        [cmd presentDrawable:d];
 +    CVMetalTextureRef keepCt = ct;
 +    CVPixelBufferRef keepPb = pb;
++    const bool newPicture = serial != m_movieSerial;
 +    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
 +      CFRelease(keepCt);
 +      CVPixelBufferRelease(keepPb);
++      if (newPicture) // sync check: when the GPU finished the frame that first shows this picture, against its due time
++      {
++          const double late = gsHwSteadySeconds() - due;
++          pes6movie::State &st = pes6movie::st();
++          std::lock_guard<std::mutex> lock(st.m);
++          if (late < 0.0)
++              ++st.early;
++          st.lateSum += late;
++          st.lateMax = std::max(st.lateMax, late);
++          st.lateOver40 += late > 0.040 ? 1u : 0u;
++          ++st.lateN;
++      }
 +    }];
 +    [cmd commit];
 +    if (serial != m_movieSerial)
@@ -18778,10 +18845,10 @@ index 0000000..f069b96
 +} // namespace GSHw
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_movie.inl b/ps2xRuntime/src/lib/gs/hw/gs_hw_movie.inl
 new file mode 100644
-index 0000000..84bbb4d
+index 0000000..6a09795
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_movie.inl
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,143 @@
 +// pes6-recomp phase 2d (docs/GAME_MOVIES.md): a movie decoded on the Mac. The game side (recomp/runtime/pes6_movies.cpp)
 +// hands over a file AVFoundation can open (the disc's MPEG-2 program stream) and its display aspect; a thread decodes
 +// it with AVAssetReader (BGRA) at its own pace, and the presenter shows the newest due picture in place of the game's
@@ -18797,6 +18864,11 @@ index 0000000..84bbb4d
 +        std::mutex m;
 +        CVPixelBufferRef cur = nullptr; // the picture to show now (retained)
 +        uint64_t serial = 0;            // bumped at each new picture
++        double curDue = 0.0;            // when cur is due (gsHwSteadySeconds clock)
++        double start = 0.0;             // when the first picture is due
++        // sync check (movieDraw): lateness of each new picture on screen against its due time
++        double lateSum = 0.0, lateMax = 0.0;
++        uint64_t lateN = 0, lateOver40 = 0, early = 0;
 +        std::atomic<bool> playing{false}, stop{false};
 +        std::atomic<uint64_t> shown{0};
 +        double aspect = 16.0 / 9.0;
@@ -18808,7 +18880,7 @@ index 0000000..84bbb4d
 +    }
 +}
 +
-+bool gsHwMoviePlay(const char *path, double displayAspect)
++bool gsHwMoviePlay(const char *path, double displayAspect, double startSeconds)
 +{
 +    using namespace pes6movie;
 +    State &s = st();
@@ -18842,13 +18914,15 @@ index 0000000..84bbb4d
 +    s.aspect = displayAspect > 0.1 ? displayAspect : 16.0 / 9.0;
 +    s.stop.store(false);
 +    s.shown.store(0);
++    s.start = startSeconds;
++    s.lateSum = s.lateMax = 0.0;
++    s.lateN = s.lateOver40 = s.early = 0;
 +    s.playing.store(true);
 +    std::fprintf(stderr, "[movie] playing %s on the Mac (AVFoundation), shown at %.4f\n", path, s.aspect);
 +    std::thread([reader, out] {
 +        State &s = st();
 +        @autoreleasepool
 +        {
-+            const auto t0 = std::chrono::steady_clock::now();
 +            double first = -1.0;
 +            uint64_t n = 0;
 +            while (!s.stop.load())
@@ -18860,11 +18934,12 @@ index 0000000..84bbb4d
 +                const double pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb));
 +                if (first < 0.0)
 +                    first = pts;
-+                // wait until it is due (the movie's own clock from the first picture)
++                // wait until it is due: the movie's own clock from the first picture, started at s.start (the clock
++                // its sound is paced on too, pes6_movies.cpp)
++                const double due = s.start + (pts - first);
 +                while (!s.stop.load())
 +                {
-+                    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-+                    const double due = pts - first;
++                    const double now = gsHwSteadySeconds();
 +                    if (now >= due)
 +                        break;
 +                    std::this_thread::sleep_for(std::chrono::microseconds(int64_t(std::min(0.005, due - now) * 1e6)));
@@ -18876,6 +18951,7 @@ index 0000000..84bbb4d
 +                    if (s.cur)
 +                        CVPixelBufferRelease(s.cur);
 +                    s.cur = ib;
++                    s.curDue = due;
 +                    ++s.serial;
 +                    ++n;
 +                }
@@ -18907,6 +18983,15 @@ index 0000000..84bbb4d
 +{
 +    return pes6movie::st().shown.load();
 +}
++void gsHwMovieSync(double &lateAvgMs, double &lateMaxMs, uint64_t &lateOver40, uint64_t &early)
++{
++    pes6movie::State &s = pes6movie::st();
++    std::lock_guard<std::mutex> lock(s.m);
++    lateAvgMs = s.lateN ? 1000.0 * s.lateSum / double(s.lateN) : 0.0;
++    lateMaxMs = 1000.0 * s.lateMax;
++    lateOver40 = s.lateOver40;
++    early = s.early;
++}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_nodevice.cpp b/ps2xRuntime/src/lib/gs/hw/gs_hw_nodevice.cpp
 new file mode 100644
 index 0000000..5c28cd8
@@ -18927,10 +19012,10 @@ index 0000000..5c28cd8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
 new file mode 100644
-index 0000000..558c95b
+index 0000000..95d5ce8
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,61 @@
 +// pes6-recomp patch (session 37): presentation that does not wait for the GPU. Private to the runtime (not seen by
 +// the generated code).
 +#pragma once
@@ -18985,7 +19070,10 @@ index 0000000..558c95b
 +bool gsHwLastFrame2D();
 +// pes6-recomp phase 2d (gs_hw_movie.inl): a movie decoded on the Mac with AVFoundation, shown by the presenter in place
 +// of the game's picture at displayAspect until it ends or gsHwMovieStop; false when the file cannot be decoded
-+bool gsHwMoviePlay(const char *path, double displayAspect);
++// startSeconds (gsHwSteadySeconds clock): when its first picture is due; the movie's sound is paced on the same clock
++bool gsHwMoviePlay(const char *path, double displayAspect, double startSeconds);
++// how late the pictures were put on screen against their due time on that clock (ms), for the sync check
++void gsHwMovieSync(double &lateAvgMs, double &lateMaxMs, uint64_t &lateOver40, uint64_t &early);
 +bool gsHwMoviePlaying();
 +void gsHwMovieStop();
 +uint64_t gsHwMovieShown(); // pictures shown so far
@@ -25554,7 +25642,7 @@ index 0000000..830ece8
 +}
 +} // namespace present_post
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..500b4a6 100644
+index 45cb9d2..697f090 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,9 @@
@@ -26020,7 +26108,7 @@ index 45cb9d2..500b4a6 100644
  {
      return m_eeScheduler->checkpointDue(cycles);
  }
-@@ -2339,6 +2533,178 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
+@@ -2339,6 +2533,193 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
      raiseCop0Exception(ctx, EXCEPTION_INTEGER_OVERFLOW);
  }
  
@@ -26038,6 +26126,9 @@ index 45cb9d2..500b4a6 100644
 +    // out for the hold time (e.g. "5000 300 P3:UNPLUG").
 +    // In the window the script overrides the real pads/keyboard while it runs; PS2X_PAD_SCRIPT_RELEASE=<vblanks>
 +    // (default 100) after its last press the override is dropped and the real pads/keyboard take over.
++    // Phase 2d (movies): "t<ms> <hold ms> <BUTTON>..." is a press on the host clock (milliseconds since the script was
++    // loaded) instead of vblanks: it also lands while guest time stands still (the game held in a movie call). Applied
++    // by the headless loop (not with PS2X_DETERMINISTIC, where the script is applied at the EE's vblanks).
 +    class PadScriptPlayer
 +    {
 +    public:
@@ -26048,6 +26139,7 @@ index 45cb9d2..500b4a6 100644
 +            uint16_t mask = 0u;
 +            int axis[4] = {-1, -1, -1, -1}; // LX LY RX RY
 +            bool unplug = false;
++            bool wall = false; // start/end in host milliseconds since load()
 +            std::string text;
 +        };
 +
@@ -26056,7 +26148,8 @@ index 45cb9d2..500b4a6 100644
 +        {
 +            uint64_t e = 0u;
 +            for (const PadPress &press : padScript)
-+                e = std::max(e, press.end);
++                if (!press.wall)
++                    e = std::max(e, press.end);
 +            return e;
 +        }
 +
@@ -26074,9 +26167,11 @@ index 45cb9d2..500b4a6 100644
 +                std::istringstream in(line);
 +                PadPress press;
 +                uint64_t hold = 0u;
-+                std::string names;
-+                if (!(in >> press.start >> hold >> names))
++                std::string names, when;
++                if (!(in >> when >> hold >> names))
 +                    continue;
++                press.wall = !when.empty() && (when[0] == 't' || when[0] == 'T');
++                press.start = std::strtoull(when.c_str() + (press.wall ? 1 : 0), nullptr, 10);
 +                press.end = press.start + std::max<uint64_t>(hold, 1u);
 +                press.text = names;
 +                if (const size_t colon = names.find(':'); colon != std::string::npos)
@@ -26113,6 +26208,7 @@ index 45cb9d2..500b4a6 100644
 +                        break;
 +                    pos = plus + 1u;
 +                }
++                hasWall |= press.wall;
 +                padScript.push_back(press);
 +            }
 +            bool scripted[kPs2PadPositions] = {true};
@@ -26144,6 +26240,8 @@ index 45cb9d2..500b4a6 100644
 +
 +        void apply(uint64_t tick, const char *tag)
 +        {
++            const uint64_t ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
++                                                          std::chrono::steady_clock::now() - loadedAt).count());
 +            for (int pos = 0; pos < kPs2PadPositions; ++pos)
 +            {
 +                uint16_t pressed = 0u;
@@ -26157,7 +26255,7 @@ index 45cb9d2..500b4a6 100644
 +                    continue;
 +                uint64_t &padLast = padLastAll[pos];
 +                for (const PadPress &press : padScript)
-+                    if (press.pos == pos && tick >= press.start && tick < press.end)
++                    if (press.pos == pos && (press.wall ? (ms >= press.start && ms < press.end) : (tick >= press.start && tick < press.end)))
 +                    {
 +                        pressed |= press.mask;
 +                        unplugged |= press.unplug;
@@ -26175,7 +26273,10 @@ index 45cb9d2..500b4a6 100644
 +                    ps2_stubs::setPadOverrideStateFor(port, slot, buttons, axes[0], axes[1], axes[2], axes[3]);
 +                    if ((padNow ^ padLast) >> 48)
 +                        ps2_stubs::setPadOverrideConnected(port, slot, !unplugged);
-+                    std::cerr << tag << " vblank " << tick << ": pad";
++                    std::cerr << tag << " vblank " << tick;
++                    if (hasWall)
++                        std::cerr << " (t=" << ms << " ms)";
++                    std::cerr << ": pad";
 +                    if (pos != 0)
 +                        std::cerr << " P" << (pos + 1) << " (" << (port + 1) << char('A' + slot) << ")";
 +                    std::cerr << " buttons=0x" << std::hex << pressed << std::dec;
@@ -26191,6 +26292,8 @@ index 45cb9d2..500b4a6 100644
 +
 +    private:
 +        std::vector<PadPress> padScript;
++        std::chrono::steady_clock::time_point loadedAt = std::chrono::steady_clock::now();
++        bool hasWall = false;
 +        uint64_t padLastAll[kPs2PadPositions] = {0x80808080FFFFull, 0x80808080FFFFull, 0x80808080FFFFull, 0x80808080FFFFull,
 +                                                 0x80808080FFFFull, 0x80808080FFFFull, 0x80808080FFFFull, 0x80808080FFFFull};
 +    };
@@ -26199,7 +26302,7 @@ index 45cb9d2..500b4a6 100644
  void PS2Runtime::run()
  {
      m_stopRequested.store(false, std::memory_order_relaxed);
-@@ -2357,6 +2723,317 @@ void PS2Runtime::run()
+@@ -2357,6 +2738,317 @@ void PS2Runtime::run()
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
@@ -26517,7 +26620,7 @@ index 45cb9d2..500b4a6 100644
      // A blank image to use as a framebuffer
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
-@@ -2386,6 +3063,25 @@ void PS2Runtime::run()
+@@ -2386,6 +3078,25 @@ void PS2Runtime::run()
          gameThreadFinished.store(true, std::memory_order_release); });
  
      uint64_t tick = 0;
@@ -26543,7 +26646,7 @@ index 45cb9d2..500b4a6 100644
      while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
      {
          PS2_IF_AGRESSIVE_LOGS({
-@@ -2422,16 +3118,44 @@ void PS2Runtime::run()
+@@ -2422,16 +3133,44 @@ void PS2Runtime::run()
          });
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
@@ -26591,7 +26694,7 @@ index 45cb9d2..500b4a6 100644
          const float dstHeight = srcHeight * scale;
          const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
          const Rectangle dstRect{
-@@ -2439,12 +3163,42 @@ void PS2Runtime::run()
+@@ -2439,12 +3178,42 @@ void PS2Runtime::run()
              (screenHeight - dstHeight) * 0.5f,
              dstWidth,
              dstHeight};

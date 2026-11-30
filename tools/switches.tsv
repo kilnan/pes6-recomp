@@ -83,7 +83,7 @@ PES6_MENUS_DUMP_EVERY	diagnostica	500	Con PES6_MENUS_DUMP: una ogni n immagini 2
 PES6_MENUS_DUMP_FROM	diagnostica	0	Con PES6_MENUS_DUMP: prima immagine 2D da salvare.
 PES6_MENUS_LOG	diagnostica	spento	`=<vb>`: ogni <vb> vblank gli oggetti 2D di un'immagine con riquadro e ancora ([pes6:menus]); nel renderer anche i draw 2D rifiutati ([own:menus]).
 PES6_MENU_PROBE	diagnostica	spento	`=<vblank>`: verifica dal vivo dei dati dei menu (sprite di layout, testi, font, banche caricate; pes6_menu_types.h, docs/GAME_MENUS.md §6), un resoconto ogni n vblank.
-PES6_MOVIES	prova	spento	`=mac` (prototipo, fase 2d): il filmato introduttivo decodificato dal Mac (AVFoundation) e mostrato dal presentatore in 16:9, con il suo audio; il gioco aspetta, un tasto lo salta (docs/GAME_MOVIES.md).
+PES6_MOVIES	prova	spento	`=mac` (prototipo, fase 2d): il filmato introduttivo decodificato dal Mac (AVFoundation) e mostrato dal presentatore in 16:9, con il suo audio sullo stesso orologio; il gioco aspetta, un tasto lo salta, poi il ritmo riparte senza rincorsa (docs/GAME_MOVIES.md).
 PES6_MOVIE_CACHE	prova	~/Library/Caches/PES6 Recomp	Con PES6_MOVIES=mac: cartella dove si copia una volta il filmato dall'immagine del disco.
 PES6_NATIVE	utente	spento (app: all)	Rendering nativo di palla, ombre, giocatori, stadio (lista o `all`); `off` = tutto emulato.
 PES6_NATIVE_GPU	utente	spento	Disegno diretto su GPU degli oggetti nativi: `1` oggetti nativi, `all` anche i triangoli emulati.
@@ -266,7 +266,7 @@ PS2X_PAD_CONNECT	diagnostica	spento	`=<pos>[,...]`: in headless, posizioni pad c
 PS2X_PAD_DEADZONE	utente	0.12	Zona morta delle levette.
 PS2X_PAD_KEYBOARD	utente	shared	Tastiera: `shared` (col controller 1), `<1-8>` controller a sé, `off`.
 PS2X_PAD_LOG	diagnostica	spento	Logga ogni cambio di quello che il gioco legge dal pad.
-PS2X_PAD_SCRIPT	diagnostica	spento	`=<file>`: script pad con pressioni a vblank fissi (headless o nella finestra).
+PS2X_PAD_SCRIPT	diagnostica	spento	`=<file>`: script pad con pressioni a vblank fissi (headless o nella finestra); una riga `t<ms> <ms> TASTO` preme sull'orologio dell'host (arriva anche col gioco fermo in un filmato; non con PS2X_DETERMINISTIC).
 PS2X_PAD_SCRIPT_RELEASE	diagnostica	100	Vblank dopo l'ultima pressione dello script in cui pad e tastiera reali riprendono il controllo.
 PS2X_PAD_SOURCE	utente	glfw	`gc`: legge i pad con GameController.framework di Apple invece di GLFW.
 PS2X_PRESENT_FILTER	utente	nearest a 1x, bilinear da 2x	`nearest`, `bilinear`, `sharp`, `bicubic`, `metalfx`, `neural`, `neural4` (F1 in gioco).
