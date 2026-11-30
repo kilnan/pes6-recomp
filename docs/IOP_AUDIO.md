@@ -492,6 +492,22 @@ a ~30 vblank/s e contano più istruzioni (attese attive). Divise per regime:
   stime di §6 (≈6% per CRI più la parte core 1 di `serviceSpu2`) stanno in mezzo. Da rimisurare a macchina ferma con
   `work/iopaudio/prof.sh` (`sample`).
 
+**Rimisura (30/11 sera), macchina il più ferma possibile** (al massimo un altro emulatore acceso, carico < 3,5; tenute
+solo le run a 50 vblank/s; script `work/iopaudio/bench_idle.sh`, run `q*`):
+
+| run | thread di gioco Mcicli/vb | thread di gioco Minstr/vb | processo Mcicli/vb | processo Minstr/vb | mJ/vb |
+|---|---|---|---|---|---|
+| emulato (`qe1`, `qe2`, `qe3`) | 20,2 / 21,9 / 19,5 | 82,3 / 82,1 / 82,3 | 52,8 / 55,0 / 52,2 | 261,9 / 262,1 / 261,9 | 60,9 / 64,3 / 58,1 |
+| nostro (`qc1`, `qc3`) | 18,5 / 17,1 | 70,2 / 70,2 | 46,8 / 45,1 | 223,0 / 222,6 | 50,6 / 44,5 |
+| nostro + moduli minimi (`qn1`, `qn3`) | 18,3 / 16,9 | 70,0 / 70,0 | 46,6 / 44,8 | 222,8 / 222,2 | 49,5 / 43,0 |
+
+- [F] Thread di gioco: cicli −13% (20,6 → 17,8) con il renderer nostro, −14% (→ 17,6) con anche i moduli minimi;
+  istruzioni −15% (82,2 → 70,1). Processo intero: cicli −14%, istruzioni −15%, energia per vblank −20% circa.
+- Le istruzioni sono stabili tra run uguali (±0,2%); i cicli variano del ±6% (`qc2`, `qn2` scartate: la macchina si è
+  caricata a metà, 29–38 vblank/s).
+- Il guadagno è più alto della stima di §6 (≈6% per CRI più la parte core 1 della SPU2) [I: con meno thread IOP attivi
+  si riducono anche scheduler e attese dell'IOP].
+
 ### 9.6 Aggancio in ext che servirebbe (non fatto: ext è dell'altro lavoro)
 
 Per avere la via nostra uguale a quella emulata anche dopo la SPU2 (volumi del core 1, MMIX, riverbero, saturazione),
