@@ -306,6 +306,7 @@ final class Model: ObservableObject {
 }
 
 struct SettingRow: View {
+    static let defaultTag = "<default>"
     let setting: Setting
     @ObservedObject var model: Model
 
@@ -333,8 +334,15 @@ struct SettingRow: View {
 
     // many or long choices would make a segmented control wider than the window: use a pop-up menu
     @ViewBuilder var picker: some View {
-        let p = Picker("", selection: model.binding(setting.key)) {
-            ForEach(setting.choices + (model.extra[setting.key].map { [$0] } ?? []), id: \.self) { c in Text(c.label).tag(c.value) }
+        // an empty tag ("" = the game's default) confuses the pop-up menu style (it showed and saved another choice):
+        // the picker works on a non-empty stand-in for it
+        let b = model.binding(setting.key)
+        let sel = Binding<String>(get: { b.wrappedValue.isEmpty ? Self.defaultTag : b.wrappedValue },
+                                  set: { b.wrappedValue = $0 == Self.defaultTag ? "" : $0 })
+        let p = Picker("", selection: sel) {
+            ForEach(setting.choices + (model.extra[setting.key].map { [$0] } ?? []), id: \.self) { c in
+                Text(c.label).tag(c.value.isEmpty ? Self.defaultTag : c.value)
+            }
         }
         .labelsHidden()
         let total = setting.choices.reduce(0) { $0 + $1.label.count }
