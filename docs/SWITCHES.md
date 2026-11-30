@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 329: utente 52, prova 66, diagnostica 190, interno 10, da rimuovere 11.
+Totale 335: utente 52, prova 67, diagnostica 195, interno 10, da rimuovere 11.
 
 ## utente (52)
 
@@ -71,7 +71,7 @@ Totale 329: utente 52, prova 66, diagnostica 190, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (66)
+## prova (67)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -103,6 +103,7 @@ Totale 329: utente 52, prova 66, diagnostica 190, interno 10, da rimuovere 11.
 | `PES6_OT_NOLEAD` | spento | I draw GS che aprono il frame (clear, sfondi) non entrano nella prima run del nostro target. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_OT_NOTRAIL` | spento | Spegne il trattamento dei draw lean in coda dopo l'HUD nel nostro target. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_PRESENT_FORCE` | spento | `=snapshot`: in bassa latenza mostra sempre lo snapshot invece dell'immagine appena composta. | `rt/gs/hw/gs_fast_interp.inl` |
+| `PES6_REWRITE` | spento | Fase 4 (docs/REWRITE.md): le funzioni del gioco riscritte a mano in C++ (recomp/game) girano al posto di quelle ricompilate: `all`, un gruppo (`camera`) o indirizzi esadecimali separati da virgole; stato e tempo emulato identici (port_check). | `recomp/game/rewrite.cpp` |
 | `PES6_RT_BUILD` | work/ps2runtime-build | play.sh: cartella di build del runtime da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_SCENE_LEAN` | acceso | `=0`: i draw lean non entrano nel passaggio scena del nostro renderer. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_SCENE_NOAFAIL` | spento | Niente pipeline per i frammenti che falliscono il test alfa nella scena nostra. | `rt/gs/hw/gs_fast_own_class.inl` |
@@ -142,7 +143,7 @@ Totale 329: utente 52, prova 66, diagnostica 190, interno 10, da rimuovere 11.
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (190)
+## diagnostica (195)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -213,6 +214,11 @@ Totale 329: utente 52, prova 66, diagnostica 190, interno 10, da rimuovere 11.
 | `PES6_PROBE_EVERY` | spento | Con PES6_PROBE: ogni n chiamate stampa anche f12/f13 e i float dietro a0..a3 e t0. | `recomp/runtime/pes6_probes.cpp` |
 | `PES6_PROBE_MAX` | 6 | Con PES6_PROBE: numero massimo di chiamate loggate. | `recomp/runtime/pes6_probes.cpp` |
 | `PES6_RANGE_TRACE` | spento | `=<lo>-<hi>` (hex): conta ogni dispatch in quell'intervallo di indirizzi. | `recomp/runtime/pes6_images.cpp` |
+| `PES6_REWRITE_DIFFS` | 20 | Con PES6_REWRITE_VERIFY: quante righe [rewrite:diff] scrivere al massimo. | `recomp/game/rewrite.cpp` |
+| `PES6_REWRITE_EVERY` | 1000 | Con PES6_REWRITE/_VERIFY: una riga [rewrite] di contatori per funzione ogni n vblank (e sempre a fine run). | `recomp/game/rewrite.cpp` |
+| `PES6_REWRITE_EXITDUMP` | spento | `=<file>`: con PES6_REWRITE/_VERIFY, la RAM dell'EE a fine run (con PS2X_EXIT_AT_VB, il vblank di [statehash]) per trovare i byte di un hash diverso. | `recomp/game/rewrite.cpp` |
+| `PES6_REWRITE_VERIFY` | spento | Fase 4: confronto differenziale, a ogni chiamata originale e riscrittura girano sullo stesso stato e si confrontano RAM, pila, registri, cicli e chiamate; il gioco prosegue con il risultato dell'originale (stessa lista di PES6_REWRITE). | `recomp/game/rewrite.cpp` |
+| `PES6_REWRITE_VERIFY_FULL` | 32 | Con PES6_REWRITE_VERIFY: una chiamata ogni n confrontata su tutta la RAM (le altre sulle regioni dichiarate e la pila). | `recomp/game/rewrite.cpp` |
 | `PES6_SCENE` | spento | `=<file>`: inventario per immagine di cosa il gioco disegna in 3D (tools/scene_report.py). | `recomp/runtime/pes6_native.cpp` |
 | `PES6_SCENE_FETCHALL` | spento | Debug: ogni blend della scena nostra passa dalla lettura dell'attachment. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_SCENE_LOG` | spento | Logga i cambi dello stack delle scene del gioco. | `recomp/runtime/pes6_scene.cpp` |

@@ -1,0 +1,133 @@
+// Phase 4, "the code rewritten, one piece at a time" (docs/REWRITE.md): a game function translated by the recompiler
+// (work/gen, func_XXXXXXXX) is replaced by C++ written by hand, with real names and the types of
+// recomp/runtime/pes6_game_types.h. Each replacement is opt-in and checked against the original on the same state.
+//
+//   PES6_REWRITE=<list>          run the rewrites instead of the originals (all | group | hex address, comma separated)
+//   PES6_REWRITE_VERIFY=<list>   differential check: on every call the original and the rewrite run on the same copy of
+//                                the state and their effects are compared; the game always continues with the
+//                                original's result, so a verified run is the same run as without the switch
+//
+// What a rewrite must reproduce (the contract, checked by PES6_REWRITE_VERIFY):
+//   - result: every RAM byte the original writes above the stack pointer (globals, the caller's data), the return
+//     registers, the callee-saved registers (s0-s7, gp, sp, fp, ra, f20-f31), pc, FCR31, VU0 CLIP flags;
+//   - stack: the bytes the original leaves below sp (its frame and its callees' frames). Dead for the game, but part of
+//     the RAM that the state hash and the save states see, so they are written as the original leaves them;
+//   - time: the emulated cycles the original charges (8 per call, 32 per backward branch) and the guest calls it
+//     makes, in order (the dispatch history), so the emulated clock and everything that follows from it stay the same;
+//   - scratch: temporary registers (at, v0/v1 when not returned, a0-a3, t0-t9, f0-f19, VU0 vf/ACC, HI/LO) are compared
+//     and reported, never required: no caller reads them after a call.
+//
+// Two ways to keep the emulated time identical:
+//   - atomic (Rewrite::atomic): before running, the scheduler's fast path is checked for the whole cost (maxCycles):
+//     no event, slice end or IOP turn can fall inside, so the original would not have stopped either; else the
+//     original runs (counted as "gate");
+//   - resumable: every place where the original can stop (a call, a backward branch) is a real checkpoint in the
+//     rewrite too (Guest::call, Guest::backEdge with a resume pc); when it says "stop", the guest state is the one the
+//     original has at that point, the rewrite returns and the rest runs in the original code (counted as "resumed").
+#pragma once
+#include "pes6_game_types.h"
+#include "ps2_runtime.h"
+
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace pes6::rewrite
+{
+    // the undo log of a differential check (rewrite.cpp); nothing when no check runs
+    void recordUndo(uint8_t *rdram, uint32_t addr, uint32_t size);
+
+    // The machine as a rewrite sees it: guest memory, registers, the emulated clock.
+    class Guest
+    {
+    public:
+        Guest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) : rdram_(rdram), ctx_(ctx), rt_(rt) {}
+
+        uint8_t *rdram() const { return rdram_; }
+        R5900Context *ctx() const { return ctx_; }
+        PS2Runtime *rt() const { return rt_; }
+
+        // registers (low 32 bits, as the game's C code uses them)
+        uint32_t reg(int r) const;
+        uint64_t reg64(int r) const;
+        __m128i reg128(int r) const { return ctx_->r[r]; }
+        uint32_t sp() const { return reg(29); }
+        float fpr(int f) const { return ctx_->f[f]; }
+
+        // plain RAM only (no I/O, no scratchpad): isPlainRam() first, a rewrite declines otherwise
+        static bool isPlainRam(uint32_t addr, uint32_t size);
+        template <class T>
+        T read(uint32_t addr) const { return game::guestRead<T>(rdram_, addr); }
+        template <class T>
+        void write(uint32_t addr, const T &v)
+        {
+            recordUndo(rdram_, addr, sizeof(T));
+            game::guestWrite(rdram_, addr, v);
+        }
+        void write64(uint32_t addr, uint64_t v) { write(addr, v); }
+        void write128(uint32_t addr, __m128i v) { write(addr, v); }
+
+        // FPU division as the recompiled div.s: the PS2 result and the sticky divide-by-zero flag of FCR31
+        float fdiv(float a, float b);
+
+        // time: a call the rewrite does itself (an inlined SDK routine): 8 cycles and its entry in the dispatch
+        // history, as JAL does; backward branches of the original that the rewrite does not need to stop at
+        void inlinedCall(uint32_t target);
+        void backEdges(uint32_t n);
+        // a backward branch of the original where it can stop: the cycles so far are charged, then a real checkpoint;
+        // true = stop now (pc set to resumePc: the caller returns and the original resumes there)
+        bool backEdge(uint32_t resumePc);
+        // a call of a guest function through the function table (so its own overrides and rewrites apply), as JAL at
+        // callSite: ra = callSite + 8. The guest state must be the original's at that call (frame written, sp set).
+        // false = the callee or the scheduler stopped: return at once, the original resumes at callSite + 8.
+        bool call(uint32_t target, uint32_t callSite);
+        // return to the caller (pc = ra): charges what is left
+        void ret();
+        // charge the cycles counted so far (before a real checkpoint or call)
+        void flush();
+
+    private:
+        uint8_t *rdram_;
+        R5900Context *ctx_;
+        PS2Runtime *rt_;
+        uint32_t cycles_ = 0, checkpoints_ = 0;
+    };
+
+    enum class Result
+    {
+        Done,     // finished, pc = ra
+        Declined, // not handled (nothing changed): the original runs
+        Resumed,  // stopped at a checkpoint or a call: the original continues from ctx->pc
+    };
+    using RewriteFn = Result (*)(Guest &);
+
+    struct Region
+    {
+        uint32_t addr, size;
+    };
+
+    struct Rewrite
+    {
+        const char *name;        // the game's name for it (or what it does)
+        const char *group;       // PES6_REWRITE=<group>
+        uint32_t addr;           // the original
+        RewriteFn run;
+        bool atomic;             // see above: runs whole after the fast-path check, else falls back to the original
+        uint32_t maxCycles;      // an upper bound of the emulated cycles of one call, callees included
+        uint32_t maxCheckpoints; // ... and of the checkpoints (PS2X_REALTIME probe)
+        uint32_t stackBytes;     // how far below sp the original and its callees write
+        uint32_t returns;        // result registers: bit 2 = v0, bit 3 = v1
+        std::vector<Region> writes; // the RAM it may write besides the stack (checked against a whole-RAM compare)
+        // optional: a tighter bound for this call from the state at entry (the fast-path check is then less often
+        // refused near an IOP turn or an event)
+        uint32_t (*cyclesFor)(const uint8_t *rdram, const R5900Context *ctx) = nullptr;
+    };
+
+    // pes6_rewrite.cpp: the registry and the switches. installRewrites runs before the other overrides
+    // (pes6_overrides.cpp), so their wrappers sit on top of the rewrites.
+    void add(const Rewrite &r);
+    void installRewrites(PS2Runtime &runtime);
+
+    // game_camera.cpp
+    void addCameraRewrites();
+}

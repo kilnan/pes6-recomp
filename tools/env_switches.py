@@ -16,7 +16,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CODE_DIRS = ['ext/PS2Recomp/ps2xRuntime', 'ext/PS2Recomp/ps2xIOP', 'recomp/runtime', 'recomp/harness', 'recomp/tools']
+CODE_DIRS = ['ext/PS2Recomp/ps2xRuntime', 'ext/PS2Recomp/ps2xIOP', 'recomp/runtime', 'recomp/game', 'recomp/harness', 'recomp/tools']
 DOC_FILES = ['README.md', 'recomp/play.sh', 'recomp/app/launcher.sh']
 CODE_EXT = ('.cpp', '.h', '.mm', '.inl', '.c')
 SWITCH = re.compile(r'"((?:PS2X|PES6)_[A-Z0-9_]+)"')

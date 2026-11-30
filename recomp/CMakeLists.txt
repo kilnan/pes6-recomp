@@ -19,6 +19,9 @@ endforeach()
 add_executable(pes6_headless harness/main.cpp runtime/pes6_images.cpp runtime/pes6_overrides.cpp runtime/pes6_hle.cpp runtime/pes6_pacing.cpp runtime/pes6_camera.cpp runtime/pes6_scene.cpp runtime/pes6_input.cpp runtime/pes6_probes.cpp runtime/pes6_iopprobe.cpp runtime/pes6_gameprobe.cpp runtime/pes6_menuprobe.cpp runtime/pes6_hud.cpp runtime/pes6_menus.cpp runtime/pes6_movies.cpp runtime/pes6_iso.cpp runtime/pes6_audio.cpp runtime/pes6_state.cpp runtime/pes6_mtap.cpp ${GEN_SOURCES})
 # phase 3, IOP and audio (docs/IOP_AUDIO.md): unused modules not loaded, the CRI renderer on the host
 target_sources(pes6_headless PRIVATE runtime/pes6_iopmods.cpp runtime/pes6_audio_cri.cpp)
+# phase 4 (docs/REWRITE.md): game functions rewritten by hand, opt-in (PES6_REWRITE, PES6_REWRITE_VERIFY)
+target_sources(pes6_headless PRIVATE game/rewrite.cpp game/game_camera.cpp)
+set_source_files_properties(game/rewrite.cpp game/game_camera.cpp PROPERTIES COMPILE_OPTIONS "-O2;-ffp-contract=off")
 # Native rendering layer (docs/NATIVE_PORT.md): built in by default (runtime switch PES6_NATIVE=off turns it off);
 # the runtime hooks it needs are in ext (recomp/patches/ps2recomp-local.patch, from native-wip.patch).
 option(PES6_NATIVE_LAYER "build the native rendering layer (PES6_ATTRIB / PES6_NATIVE)" ON)
