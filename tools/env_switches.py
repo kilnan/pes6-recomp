@@ -4,7 +4,8 @@ often the docs, README and launch scripts mention it. Switches that nobody docum
 or for a line in the docs (docs/NATIVE_ROADMAP.md, "Codice da ripulire").
 
 usage: env_switches.py [--undocumented] [--max-mentions N]
-       env_switches.py --check        every switch read in code has a line in tools/switches.tsv and vice versa
+       env_switches.py --check        every switch read in code has a line in tools/switches.tsv and vice versa,
+                                      and docs/SWITCHES.md is up to date
        env_switches.py --write-doc    writes docs/SWITCHES.md from tools/switches.tsv + the readers found in code
 Run from anywhere; paths are relative to the repository root. Reads ext/PS2Recomp (the patched runtime) if present.
 """
@@ -87,6 +88,10 @@ def check(readers):
         errors.append('%s: read in code (%s) but not in tools/switches.tsv' % (name, readers[name][0]))
     for name in sorted(set(rows) - set(readers)):
         errors.append('%s: in tools/switches.tsv but no longer read in code' % name)
+    if not errors:
+        current = open(DOC, encoding='utf-8').read() if os.path.exists(DOC) else ''
+        if current != doc_text(readers, rows):
+            errors.append('docs/SWITCHES.md is not up to date: run tools/env_switches.py --write-doc')
     for e in errors:
         print(e)
     counts = collections.Counter(r[0] for r in rows.values())
@@ -95,11 +100,7 @@ def check(readers):
     return 1 if errors else 0
 
 
-def write_doc(readers):
-    rows, errors = load_catalogue()
-    if errors or set(rows) != set(readers):
-        print('the catalogue does not match the code: run --check first')
-        return 1
+def doc_text(readers, rows):
     out = ['# Interruttori (variabili d\'ambiente `PS2X_*` e `PES6_*`)', '',
            'Generato da `tools/env_switches.py --write-doc` a partire da `tools/switches.tsv` (scopo, default, stato) e dal',
            'codice (dove la variabile viene letta). Non modificare a mano: si cambia `switches.tsv` e si rigenera.',
@@ -120,14 +121,23 @@ def write_doc(readers):
         out += ['', '## %s (%d)' % (st, len(names)), '', '| Switch | Default | Scopo | Letto in |', '|---|---|---|---|']
         for name in names:
             _, default, purpose = rows[name]
-            where = readers[name][0]
+            where = readers[name][0].rsplit(':', 1)[0]  # file only: line numbers would make the doc stale at every edit
             short = where.replace('ext/PS2Recomp/ps2xRuntime/src/lib/', 'rt/').replace('ext/PS2Recomp/', '')
-            more = ' (+%d)' % (len(readers[name]) - 1) if len(readers[name]) > 1 else ''
+            files = sorted({w.rsplit(':', 1)[0] for w in readers[name]})
+            more = ' (+%d)' % (len(files) - 1) if len(files) > 1 else ''
             out.append('| `%s` | %s | %s | `%s`%s |' % (name, default, purpose, short, more))
     out.append('')
     out.append('`rt/` = `ext/PS2Recomp/ps2xRuntime/src/lib/` (il runtime con le nostre patch, `recomp/patches/ps2recomp-local.patch`).')
+    return '\n'.join(out) + '\n'
+
+
+def write_doc(readers):
+    rows, errors = load_catalogue()
+    if errors or set(rows) != set(readers):
+        print('the catalogue does not match the code: run --check first')
+        return 1
     with open(DOC, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(out) + '\n')
+        f.write(doc_text(readers, rows))
     print('wrote %s (%d switches)' % (os.path.relpath(DOC, ROOT), len(rows)))
     return 0
 

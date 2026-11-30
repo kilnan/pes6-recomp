@@ -281,6 +281,26 @@ volte lo citano docs, README e script. **Oggi: 139 switch letti nel codice; 57 c
 Elenco aggiornato al 26/11, con le righe attuali: `docs/PHASE2_STATUS.md`, "Pulizia a basso rischio" (152 switch).
 Nessun file di runtime o GS è stato modificato.
 
+**Fase 0 «Mettere ordine» (30/11) [F].** Ogni passo verificato con `tools/port_check.sh` (IDENTICO: run
+deterministiche base/user/native, replay `heavy`, patch e catalogo switch; vedi README, "Did a change alter the game?").
+- Tolti: `PES6_CHECK_PART`, `PES6_WATCH_S2`, il log "differs sp/ra" delle sonde, il log `BindRpc`, l'hook
+  `PES6_SKIP_ENTRANCE=flag` su 0x1210E0 (resta solo quello in `pes6_state.cpp`), `PES6_WATCH_LOOP`, la build subset
+  (`iterate.sh`, `regen_subset.sh`, `select_subset.py`, `seeds_main.txt`, `PES6_SUBSET`) e 7 script pad dell'epoca del
+  blocco nel boot.
+- `pes6_overrides.cpp` diviso per argomento (indice in `pes6_overrides.h`): `pes6_hle.cpp` (HLE di piattaforma, binding
+  SDK), `pes6_pacing.cpp` (intervallo di frame, turbo dei caricamenti), `pes6_camera.cpp` (culling 16:9),
+  `pes6_scene.cpp` (dispatcher 0x17A3C0 con abbonati: inizio frame del presenter, log, turbo, registrazione GS, skip
+  intro), `pes6_input.cpp` (skip intro, `PES6_LOCK`), `pes6_probes.cpp` (`PES6_PROBE`). L'HUD non ha codice qui (è nel
+  renderer, `ext/`). L'ordine di installazione è quello di prima.
+- Interruttori: `docs/SWITCHES.md`, generato da `tools/switches.tsv` con `tools/env_switches.py --write-doc`;
+  `--check` (anche in `port_check.sh`) vuole una riga per ogni switch del codice e degli script.
+- **Non toccati, segnati "da rimuovere"** in `SWITCHES.md`: gli A/B VU1/VIF in `ext/` (`PS2X_VU1_JR_HAZARD`,
+  `_NO_BRANCH_HAZARD`, `_BUDGET_CUT`, `_XGKICK_ABORT`, `PS2X_VIF_V3_FILLW`, `PS2X_VU1_TRACE_PREV`, `PS2X_VU1_FAST`) e
+  `PS2X_GS_FAST_RTT/HOIST/RASTER`, `PS2X_WINDOW_PAD_SCRIPT`. Motivo: due flag (`jrHazard`, `noBranchHazard`) sono campi
+  del `Ctx` letto anche da `vu1_aot.dylib` già compilata (togliere i campi cambia l'ABI della dylib dell'app), e i tre GS
+  hanno dietro percorsi interi del renderer. Vanno tolti con una ricompilazione della dylib (`recomp/vu1_aot.sh`) e
+  del runtime, poi `port_check.sh`.
+
 ### 3.1 `recomp/runtime/pes6_overrides.cpp`
 
 | Righe | Cosa | Verdetto |
