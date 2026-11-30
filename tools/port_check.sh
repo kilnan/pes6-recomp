@@ -24,6 +24,8 @@
 #   native  native layer on the host (PES6_NATIVE=all, no GPU transform) and PES6_LOCK=0:0:9: statehash + scenes +
 #           PES6_NATIVE_OUTHASH (one hash per part the native layer emitted)
 #   replay  gs_replay of the recorded GS trace work/native/runs/heavy.trace.gz (fast renderer, x1): hash of every picture
+#   audio   (not in the default list) SPU2 on, output to a WAV: clip sequence, CRI stream sha, RMS per second
+#           (tools/port_check_audio.sh, docs/IOP_AUDIO.md §8); AUDIO_ENV="NAME=value ..." for another path
 #   patch   recomp/patches/regen_local_patch.sh --check (the local patch reproduces ext/PS2Recomp) and
 #           tools/env_switches.py --check (every switch in the code has its line in tools/switches.tsv)
 # Binary: work/harness-build/pes6_headless (BIN=... to use another). Runs go to work/portcheck/<ref|run>/<profile>/;
@@ -44,7 +46,7 @@ case "$MODE" in
 ref) OUT="$PC/ref" ;;
 check) OUT="$PC/run" ;;
 list) sed -n '/^# Profiles/,/^# Binary/p' "$0" | sed '$d'; exit 0 ;;
-*) echo "usage: $0 ref|check|list [base user wide hud menus native replay patch]"; exit 2 ;;
+*) echo "usage: $0 ref|check|list [base user wide hud menus native replay patch audio]"; exit 2 ;;
 esac
 
 mkdir -p "$PC"
@@ -169,6 +171,9 @@ profile_patch() {
     return $rc
 }
 
+# the audio profile (phase 3, docs/IOP_AUDIO.md §8): not in the default list (~2.5 min, it needs PS2X_AUDIO=1)
+. "$ROOT/tools/port_check_audio.sh"
+
 # first difference between two line files: "line N: <ref> | <run>"
 firstdiff() {
     awk 'NR==FNR{a[FNR]=$0; n=FNR; next} {if (!(FNR in a) || a[FNR]!=$0) {printf "line %d: %s | %s\n", FNR, (FNR in a)?a[FNR]:"(missing)", $0; found=1; exit}} END{if(!found && FNR<n) printf "line %d: %s | (missing)\n", FNR+1, a[FNR+1]}' "$1" "$2"
@@ -197,7 +202,7 @@ for p in $PROFILES; do
     echo "[$p] $(date +%H:%M:%S) $MODE"
     start=$(date +%s)
     case "$p" in
-    base) profile_base ;; user) profile_user ;; wide) profile_wide ;; hud) profile_hud ;; menus) profile_menus ;; native) profile_native ;; replay) profile_replay ;; patch) profile_patch ;;
+    base) profile_base ;; user) profile_user ;; wide) profile_wide ;; hud) profile_hud ;; menus) profile_menus ;; audio) profile_audio ;; native) profile_native ;; replay) profile_replay ;; patch) profile_patch ;;
     *) echo "  unknown profile $p"; verdict=2; continue ;;
     esac
     rc=$?

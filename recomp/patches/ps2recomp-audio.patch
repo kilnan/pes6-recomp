@@ -12,10 +12,10 @@ index f8d3e44..2cbe0ef 100644
  target_compile_features(ps2_iop PUBLIC cxx_std_20)
 diff --git a/ps2xIOP/include/ps2x/iop/spu2_output.h b/ps2xIOP/include/ps2x/iop/spu2_output.h
 new file mode 100644
-index 0000000..93b2f21
+index 0000000..9512df0
 --- /dev/null
 +++ b/ps2xIOP/include/ps2x/iop/spu2_output.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,31 @@
 +#pragma once
 +// pes6-recomp audio: output side of the SPU2 emulation (ps2xIOP/src/emulator/spu2/).
 +// The SPU2 produces 48 kHz signed 16-bit stereo, interleaved L/R, paced by IOP (guest) time. A host program
@@ -36,6 +36,13 @@ index 0000000..93b2f21
 +
 +    // 1 if the SPU2 is emulated in this process (PS2X_AUDIO unset or not "0"), else 0. Decided once at start.
 +    int ps2x_spu2_enabled(void);
++
++    // pes6-recomp phase 3b: a host source for a core's AutoDMA input (core 1 = CRI's PCM). When set, the SPU2 takes
++    // that core's input from fn (frames on demand, on the IOP thread, in guest time) instead of the DMA'd blocks;
++    // input volume, MMIX routing, reverb and master volume apply as for AutoDMA. fn = NULL goes back to AutoDMA.
++#define PS2X_SPU2_HAS_INPUT 1
++    typedef void (*ps2x_spu2_input_fn)(int16_t *stereo, size_t frames, void *user);
++    void ps2x_spu2_set_input(int core, ps2x_spu2_input_fn fn, void *user);
 +
 +#ifdef __cplusplus
 +}
@@ -219,10 +226,10 @@ index d37a0de..7726d90 100644
                      }
 diff --git a/ps2xIOP/src/emulator/spu2/spu2.cpp b/ps2xIOP/src/emulator/spu2/spu2.cpp
 new file mode 100644
-index 0000000..256d733
+index 0000000..1240d9f
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/spu2/spu2.cpp
-@@ -0,0 +1,846 @@
+@@ -0,0 +1,863 @@
 +// pes6-recomp audio: register-level SPU2 emulation. See spu2.h.
 +//
 +// Sources for the behaviour: the PS1 SPU (whose voice, envelope, ADPCM and reverb design the SPU2 keeps; register
@@ -254,6 +261,8 @@ index 0000000..256d733
 +    std::mutex g_sinkMutex;
 +    ps2x_spu2_sink_fn g_sink = nullptr;
 +    void *g_sinkUser = nullptr;
++    ps2x_spu2_input_fn g_input[2] = {nullptr, nullptr}; // pes6-recomp phase 3b: host sources of the AutoDMA input
++    void *g_inputUser[2] = {nullptr, nullptr};
 +
 +    constexpr uint32_t kRamHalfwords = 0x100000u; // 2 MB
 +    constexpr uint32_t kRamMask = kRamHalfwords - 1u;
@@ -302,6 +311,13 @@ index 0000000..256d733
 +    std::lock_guard lock(g_sinkMutex);
 +    g_sink = fn;
 +    g_sinkUser = user;
++}
++
++extern "C" void ps2x_spu2_set_input(int core, ps2x_spu2_input_fn fn, void *user)
++{
++    std::lock_guard lock(g_sinkMutex);
++    g_input[core & 1] = fn;
++    g_inputUser[core & 1] = user;
 +}
 +
 +extern "C" int ps2x_spu2_enabled(void)
@@ -862,6 +878,14 @@ index 0000000..256d733
 +    {
 +        Core &c = m_cores[core];
 +        l = r = 0;
++        if (g_input[core & 1] != nullptr) // a host source in place of AutoDMA (pes6-recomp phase 3b)
++        {
++            int16_t frame[2] = {0, 0};
++            g_input[core & 1](frame, 1, g_inputUser[core & 1]);
++            l = frame[0];
++            r = frame[1];
++            return;
++        }
 +        if (c.adma.size() < kAdmaBlock)
 +        {
 +            if (c.admaPrimed)
