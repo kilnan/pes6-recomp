@@ -99,8 +99,12 @@ namespace pes6
         const auto k_probeThunks = makeProbes(std::make_index_sequence<kMaxProbe>{});
     }
 
+    void installIopProbe(PS2Runtime &runtime); // pes6_iopprobe.cpp: PES6_IOP_PROBE (EE->IOP requests per scene, docs/IOP_AUDIO.md)
+    void dumpIopProbe();                       // ... its table per scene
+
     void installProbes(PS2Runtime &runtime)
     {
+        installIopProbe(runtime);
         const char *env = std::getenv("PES6_PROBE");
         if (!env)
             return;
@@ -127,6 +131,7 @@ namespace pes6
 
     void dumpProbes(std::ostream &os)
     {
+        dumpIopProbe();
         for (size_t i = 0; i < g_probeCount; ++i)
             os << "[pes6:probe] 0x" << std::hex << g_probes[i].addr << std::dec << " calls=" << g_probes[i].calls << std::endl;
     }

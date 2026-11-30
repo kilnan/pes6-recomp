@@ -48,6 +48,8 @@ PES6_INTERP_NOBACK	utente	spento	Immagini intermedie: mai mostrare un'immagine p
 PES6_INTERP_OFFSCREEN	diagnostica	spento	`=<hz>`: per misure senza schermo, disegna le immagini intermedie in una texture fuori schermo.
 PES6_INTERP_OFFSCREEN_SIZE	diagnostica	2560x1440	`=<w>x<h>`: dimensione della texture di PES6_INTERP_OFFSCREEN.
 PES6_INTERP_SCREEN	diagnostica	spento	`=fastest` (test): sposta la finestra sullo schermo con la frequenza più alta.
+PES6_IOP_PROBE	diagnostica	spento	Fase 3: conta per scena cosa l'EE chiede all'IOP (bind/call RPC per sid e funzione, SIF DMA, caricamento moduli, sceSdRemote, comandi del driver audio, ADXT e decoder ADX con tempo host); tabella a fine run (docs/IOP_AUDIO.md).
+PES6_IOP_PROBE_LOG	diagnostica	3	Con PES6_IOP_PROBE: quante chiamate loggare per ogni tipo (sid/funzione, comando, chiamante) mentre succedono.
 PES6_ISO	utente	primo .iso in disc/	Immagine del disco da usare (setup.sh, play.sh, build_app.py).
 PES6_JOBS	utente	3	Thread per ogni passo di build di setup.sh (build_app.py lo passa).
 PES6_LANG	utente	lingua del sistema	Lingua del pannello delle impostazioni: `it` o `en`.
