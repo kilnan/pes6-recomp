@@ -63,6 +63,7 @@ PES6_LOCK	prova	spento	`=<pad>:<squadra>:<posto>[,...]`: blocca il cursore di un
 PES6_LOCK_ALWAYS	prova	spento	Con PES6_LOCK: blocca anche durante i calci piazzati.
 PES6_LOCK_CLAIM	prova	spento	Con PES6_LOCK: crea il cursore per un pad che il menu del gioco non ha messo in partita.
 PES6_LOWLAT	utente	spento	Bassa latenza: ogni immagine va sullo schermo appena disegnata, alla frequenza dello schermo.
+PES6_MENU_PROBE	diagnostica	spento	`=<vblank>`: verifica dal vivo dei dati dei menu (sprite di layout, testi, font, banche caricate; pes6_menu_types.h, docs/GAME_MENUS.md §6), un resoconto ogni n vblank.
 PES6_NATIVE	utente	spento (app: all)	Rendering nativo di palla, ombre, giocatori, stadio (lista o `all`); `off` = tutto emulato.
 PES6_NATIVE_GPU	utente	spento	Disegno diretto su GPU degli oggetti nativi: `1` oggetti nativi, `all` anche i triangoli emulati.
 PES6_NATIVE_OUTHASH	diagnostica	spento	`=<file>`: una riga per parte preparata con l'hash FNV-1a dei vertici emessi.

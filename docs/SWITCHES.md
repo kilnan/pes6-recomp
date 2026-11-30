@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 304: utente 51, prova 58, diagnostica 174, interno 10, da rimuovere 11.
+Totale 305: utente 51, prova 58, diagnostica 175, interno 10, da rimuovere 11.
 
 ## utente (51)
 
@@ -133,7 +133,7 @@ Totale 304: utente 51, prova 58, diagnostica 174, interno 10, da rimuovere 11.
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (174)
+## diagnostica (175)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -174,6 +174,7 @@ Totale 304: utente 51, prova 58, diagnostica 174, interno 10, da rimuovere 11.
 | `PES6_LEAN_LINES_AB` | spento | `=<vblank>`: linee lean accese e spente a turno, per confrontare le due resa in una run. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_WHY` | spento | Logga perché un draw non passa sul percorso lean. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_ZSTATS` | spento | Contatori dei frammenti lean con test Z (shader compilato con LEAN_ZSTATS). | `rt/gs/hw/gs_fast_metal.mm` |
+| `PES6_MENU_PROBE` | spento | `=<vblank>`: verifica dal vivo dei dati dei menu (sprite di layout, testi, font, banche caricate; pes6_menu_types.h, docs/GAME_MENUS.md §6), un resoconto ogni n vblank. | `recomp/runtime/pes6_menuprobe.cpp` |
 | `PES6_NATIVE_OUTHASH` | spento | `=<file>`: una riga per parte preparata con l'hash FNV-1a dei vertici emessi. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_NATIVE_SWAP` | spento | `=<file>`: con PES6_NATIVE=...,verify scrive il sidecar per native_trace_swap.py. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_NATIVE_SWAP_FROM` | 0 | Con PES6_NATIVE_SWAP: vblank da cui scrivere. | `recomp/runtime/pes6_native_objects.cpp` |

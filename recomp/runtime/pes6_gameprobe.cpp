@@ -318,8 +318,11 @@ namespace pes6
         return onFrame;
     }
 
+    void installMenuProbe(PS2Runtime &runtime); // pes6_menuprobe.cpp: PES6_MENU_PROBE (sprites, texts, banks of the menus)
+
     void installGameProbe(PS2Runtime &runtime)
     {
+        installMenuProbe(runtime);
         if (!gameProbeHandler())
             return;
         if (g_cam)

@@ -7,6 +7,7 @@ ridisegnare il 2D dagli oggetti invece che dal GIF.
   `GsStateObject`).
 - Sonda: `PES6_GAME_PROBE=2d` (conteggi) o `2d+` (un rigo per oggetto ed elemento, più l'ordine di disegno).
 - HUD di partita: `GAME_HUD.md`.
+- Menu e schermate 2D in dettaglio (banche di layout, testi e font, file, piano della fase 2c): `GAME_MENUS.md`.
 
 Legenda: **[F]** verificato (codice letto e/o sonda dal vivo), **[I]** dedotto, **[?]** aperto, **[D]** nome da
 `ext/pes6decomp`.
@@ -116,6 +117,10 @@ Legenda: **[F]** verificato (codice letto e/o sonda dal vivo), **[I]** dedotto, 
    - `tools/port_check.sh` IDENTICO a interruttore spento.
 
 ## 5. Aperti
+
+Aggiornamento 30/11 (`GAME_MENUS.md`): risolti formato delle banche di layout, chiave degli sprite (`pos.z +
+layout.z`), font e testi, nodi generici, `0x1DB410` (atlante delle icone). Il §4 è sostituito da `GAME_MENUS.md` §7.
+
 
 - Formato del layout bank e geometria delle parti degli sprite; perché la chiave degli sprite differisce da pos.z.
 - Font del testo (risorsa, glifi a +0x08) e caratteri non ASCII.

@@ -1,0 +1,277 @@
+# Menu e schermate 2D: dati, file, disegno e piano della fase 2c (30/11)
+
+Seguito di `GAME_2D.md` (fase 1: liste di disegno, i quattro tipi di oggetto, ordine per chiave). Qui: come sono fatti
+i menu (title, menu principale, selezione squadre, formazioni, opzioni, memory card, pre-partita) e le schermate 2D
+(logo, filmato, dissolvenze), da quali file vengono, come diventano pacchetti GIF, e il piano per disegnarli noi.
+- Tipi C++: `recomp/runtime/pes6_menu_types.h` (banche di layout, sprite, testi, font, tabelle di stringhe).
+- Sonda: `PES6_MENU_PROBE=<vblank>` (`pes6_menuprobe.cpp`; con `PES6_GAME_PROBE=2d+` per le liste).
+- HUD di partita: `GAME_HUD.md` (fase 2b, altro percorso).
+
+Legenda: **[F]** verificato (codice letto all'indirizzo dato, dati del disco, o sonda dal vivo), **[I]** dedotto,
+**[?]** aperto, **[D]** nome o dato da `ext/pes6decomp`.
+
+**Correzioni a `GAME_2D.md` / `pes6_game_types.h` (fase 1).**
+- La chiave di lista di uno sprite di layout è **`pos.z + layout.z`** (`0x1D97E0`), non `pos.z`: risolto il "4450 contro
+  4200" (layout con z = 250) [F codice + sonda, §2.4].
+- `SpriteNode` +0x48 è il puntatore al *gruppo* di animazione, +0x4C il contatore di frame dentro la chiave corrente,
+  +0x4E l'indice della chiave (non "frame").
+- Lo strato "schermata" `0x2F9xxx` non è il sistema dei menu: i suoi costruttori `0x2F9390`/`0x2F9120` sono chiamati
+  solo da `game.ovl` (didascalie in partita/ingresso). I menu chiamano direttamente sprite, `PrimList`, testi e nodi.
+- La lista delle banche di `include/pes6/image_layout_bank.h` (`D_003E9978`) è di un altro sistema (unit
+  `0x1F66B0`): le banche degli sprite stanno nella lista `0x3E9944`.
+- `0x1DB410` (layer 0) non è uno sfondo: è l'atlante condiviso delle icone (stemmi, bandiere) di `0x265BF0`.
+
+## 1. Mappa: schermata → codice → file
+
+**Identificativi di file** [F loader `0x17F9A0`]: id = (archivio << 16) | voce; archivi nell'ordine di montaggio
+0_SOUND, 0_TEXT, E_SOUND, E_TEXT, OVER. Quindi `0x1nnnn` = voce di `0_TEXT.AFS` (banche di layout e font, verificato
+decodificando le voci 0x3B, 0x29E, 0x2A4 dal disco), `0x3nnnn` = `E_TEXT.AFS` (texture e stringhe che dipendono dalla
+lingua, [I]: 0x30001 è il testo del dialogo PAL). Tutte le voci hanno l'involucro Konami di 32 byte (`tools/konami.py`,
+zlib se u8+2 = 1; nel gioco `0x14AB90`).
+
+| Caricatore | Cosa | Ritrovato con | Libera |
+|---|---|---|---|
+| `0x1D5EE0(id, ctx)` / `0x1D5F80(id)` → callback `0x1D6150` → `0x1D5350` riloca, `0x1D51F0` costruisce | banca di layout | `0x1D5A10(id)` | `0x1D5C40` |
+| `0x1D5D80`/`0x1D5E20` → `0x1D6130` → `0x1D5050` | pacchetto di banche ({n, offset}, la i-esima ha id `id | i<<24`) | `0x1D59D0` | `0x1D5A50` |
+| `0x1E75A0(id)` | pacchetto di texture (nomi → nodi texture) | `0x1E6660(nome)`, `0x1E6E10` | `0x1E7140` |
+| `0x1F04F0(id)` / `0x1F0590` → `0x1F0670` | tabella di stringhe | `0x1F08B0(chiave)`, `0x1F00C0` | `0x1F0210` |
+| `0x1DD680` / `0x1DD3C0` | font (per slot) | slot `0x52AE18 + id·16` | |
+
+Gli id che dipendono dalla lingua escono da `0x21E000(i)` (tabella `0x3D4550[i][lingua]`) e `0x21DF90(i)` (`0x3D7650`).
+
+| Schermata (scena) | Codice | Funzioni | File |
+|---|---|---|---|
+| dialogo PAL 50/60 (1) | `bootset.ovl` | `0x2CBE20` | finestra di dialogo `0x2EF260` + stringhe [F] |
+| memory card (2) | `memorycard.ovl` (caricato da `0x2E8E14`) | `0x17AA60` | layout 0x103D6 (anche `ime.ovl`), messaggi `D_0065A450` [F] |
+| loghi KONAMI/JFA (3) | `title.ovl` | `0x901440` setup, `0x901320` → `0x900E20` per frame, `0x9013F0` fine; stato `*0x3EA610` | texture 0x30182 [F]; quad `PrimList` z 1500, dissolvenza propria (`D_009025F0`) |
+| title "PRESS ANY BUTTON" (3) | `title.ovl` | `0x900A10` / `0x9005A0` / `0x9009D0`; stato `*0x3EA60C` | texture 0x30183, stringhe 0x30166 [F] |
+| filmato introduttivo | `title.ovl` `0x901560` → `0x135C40` | §5 | `PES6PAL.PSS` / `PES6NTSC.PSS` (`0x1CDAA0`) [F] |
+| menu principale, opzioni, impostazioni amichevole (4) | `0x2404C0` → `0x240140` → `select.ovl` `Pes6SelectMenu_Update` `0x931A70` (15 pagine) | | layout 0x10388 [F] + lista di risorse a tabella (intorno a `0x934800`) [?] |
+| selezione squadre, impostazioni, divise (4) | `select1.ovl` | `0x8B7540`, `0x8C94A0`, conferma `0x8C9A60` | [?] (dal vivo §6) |
+| formazione / strategia | `formation.ovl` via `0x2408E0` | `0x8B96D0`; loader `0x3626D0` | texture 0x30080, stringhe 0x3007F, layout 0x10239/0x10238, font 23/25 [F] |
+| pre-partita (5) | `0x2F79A0` → `0x2F6DD0` | `0x26C310` | texture 0x30097, layout 0x1024D; `game.ovl` aggiunge 0x1024E [F] |
+| ingresso (9) | `enter.ovl` `0x90F620` | didascalie con `0x2F9B80`/`0x2F9F20` | [F] |
+| risultati | `result.ovl` | | 0x1024B, 0x10250, 0x10344, 0x10385, 0x1003C, 0x10391 [F] |
+| scena E `0x262BD0` | | | 0x1038C, 0x1039A, 0x1038D, 0x1039B, 0x1038A, 0x1003F [F]; quale schermata [?] |
+| comune | `0x3656E0` | | 0x1003B, banca dei widget comuni (cursori, finestre) [I] |
+
+Aperti: la scheda giocatore (non trovata), gli id di testo nelle tabelle di `select.ovl`.
+
+## 2. Banche di layout e sprite di layout (il grosso dei menu)
+
+### 2.1 Il file [F `0x1D5350`, dati del disco]
+- Nessun magic. Testa: 4 offset a directory `{u32 n, u32 offset voci}`: **texture** (nomi C, "common_wind",
+  "mo_main00"), **layout**, **gruppi di animazione**, **font** (nomi di 3 lettere, "wkm").
+- Rilocazione in loco (offset → base + offset solo se ≤ base, quindi idempotente): testa, array delle directory,
+  layout +0xC/+0x10/+0x14, puntatori alle parti, parte +0x10/+0x14 (e +0x18 se ha colori), gruppo +4/+8.
+- **Layout** (`LayoutRecord`, 0x18 B): n parti, n slot di testo, n ancore; x, y in 12.4; **z intero** (va nella
+  chiave); w; puntatori a parti, testi, ancore.
+- **Parte** (`LayoutPart`, 0x1C B): una TRISTRIP texturizzata: flag di cull, flag colori per vertice, indice texture,
+  n vertici, RGBA, x/y (12.4), z, vertici `s16 {x, y (12.4), z}` passo 6, **ST normalizzati 4.12**, colori.
+- **Slot di testo** (0x18 B): font (indice nei nomi di font della banca), allineamento, x/y, box w/h, contorno,
+  indice colore, **id di stringa**. Diventa un `TextObject` (`0x1D6EF0`) attaccato allo sprite.
+- **Ancora** (0xE B): id, x/y (12.4), z, w/h. Punto dove il codice dei menu appende figli (`0x1D7A20`).
+- **Gruppo di animazione**: n chiavi, fine (1 = ferma sull'ultima, altrimenti ricomincia), texture da tenere residenti;
+  **chiave = {indice di layout, durata in frame}**. Nessuna interpolazione: ogni chiave è un layout intero.
+
+### 2.2 La banca in memoria [F `0x1D51F0`]
+`LayoutBank` (44 B), lista `0x3E9944`: id, file, directory dei layout, `BankResource[]` = {handle `0x1E6660(nome)`, nodo
+texture `0x1E6E10`: +8 texture, +0x10 TEX0}, indici dei font (`0x1DD420`), istanze.
+**Le texture non stanno nella banca**: la banca ne ha solo i nomi, risolti nel registro `0x52B124/0x52B128` riempito dai
+pacchetti di texture (`0x1E75A0`, file `0x3nnnn` per lingua). Ogni draw rinfresca il TEX0 con `0x138C10` (che rende
+residente la texture in VRAM).
+
+### 2.3 Lo sprite (`LayoutSprite`, 176 B) [F `0x1D83E0`, `0x1D9430`, `0x1D88B0`]
+- Creato da `0x1D7F90(banca, gruppo)` (con callback per frame `0x1D9420` che lo rimette in lista) o `0x1D7F80` (senza).
+- Campi: banca, layout corrente (+0x1C), chiave (+0x20), istanze delle parti (+0x24/+0x28, 0x14 B: XYZ e ST già in
+  formato GS, flag "girato" dal test di faccia), chiave di lista +0x38, gruppo +0x44/+0x48, timer +0x4C, indice chiave
+  +0x4E, RGBA +0x54 (255 → 0x80), moltiplicatori +0x5C, pos +0x70, scala +0x80, **rotazione +0x90**, scorrimento ST
+  +0x9C, visibile, layer, direzione e stato di riproduzione, **modo colore +0xA9**.
+- Figli (+0x10..+0x18, voci di 40 B): testo (`0x1D6EF0`), `PrimList` (`0x1D6820`), sprite figlio (`0x1D6640`),
+  ognuno con la sua ancora e una funzione di riposizionamento: se il layout cambia, i figli seguono l'ancora.
+- Ogni frame (`0x1D9430`): avanza il timer, cambia chiave a fine durata (`0x1D7D80`), ricalcola i vertici se sporco,
+  aggiunge l'oggetto alla lista con chiave +0x38.
+
+### 2.4 Chiave di lista [F codice `0x1D97E0`; sonda §6]
+`chiave = pos.z + layout.z`. La z della parte entra solo nella profondità dei vertici. La sonda `2d+` di fase 1 vedeva
+4450 contro pos.z 4200 (layout z 250) e sprite con pos 0,0,0 e chiave 600, 525, 4500, 15000: sono le z dei layout.
+
+### 2.5 Dal layout al GIF [F `0x1D8750`, `0x1D88B0`, `0x1EB5C0`]
+1. A+D `CLAMP_1` = `*0x52AB68`; texture del gruppo rese residenti; `0x103538`.
+2. Tag GIF da `0x1E63D0(3)`: PACKED, NREG 1, A+D, PRE, **PRIM 0x5C = TRISTRIP, IIP, TME, ABE, FST 0 (ST)**.
+3. Per ogni parte non girata: `TEX0_1` dal nodo texture; per vertice `RGBAQ` (Q = 1,0), `ST`, `XYZ3` per i primi due
+   e `XYZ2` dopo (strip).
+4. `CLAMP_1` = 5 di nuovo.
+- **Colore** (saturato a 128): modo 0 colore della parte (o per vertice) × moltiplicatori; 1 solo quello dello sprite;
+  2 RGB della parte e alfa dello sprite; 3 RGB dello sprite e alfa della parte. Il colore della parte sostituisce
+  l'RGBA dello sprite, non lo moltiplica.
+- **Trasformazione**: M = rotazioni x, y, z con righe scalate; `v' = M·(vx/16, vy/16, vz) + pos + layout.xy/16 +
+  part.xy/16`, z = pos.z + layout.z + part.z (ogni parte ruota sul proprio punto). Via rapida `0x1EB9B0` senza
+  rotazione né scala.
+- **GS**: X = 2048 + x, Y = 2048 + y·`*0x3E74B4` (1,1429), quindi x, y **dal centro dello schermo** (XYOFFSET 1792:
+  pixel 256 + x); Z limitata a `[*0x52B100, *0x52B104]`, poi `*0x52B108 + *0x52B10C / z`. Impacchettamento con
+  `*0x3E996C` = `0x1EB380`: X−8, Y−8 in 12.4 (mezzo pixel).
+
+## 3. Testo e font
+
+### 3.1 Oggetto testo (`TextFull`, 124 B) [F `0x1DFAD0`, `0x1E1BE0`, `0x1DEA50`]
+- Costruttori `0x1DF8D0`/`0x1DF940` (con contorno e colori), `0x1DF9C0`/`0x1DFA30` (senza); 940/A30 si registrano
+  per il submit automatico. I testi dei layout vengono da `0x1D6EF0`.
+- Campi: font (slot, alias, id), testo (copia sull'heap, sostituzioni `\x11` espanse), x/y dal centro, box, spaziatura
+  carattere e riga, scala, pagine dell'atlante, motore di impaginazione (per carattere o per parola), RGBA, alfa,
+  **chiave = z** (+0x54), riempimento e contorno, effetto **macchina da scrivere** (+0x68..+0x72), allineamento
+  orizzontale (+0x75: sinistra/centro/destra, bit 4 = una riga, rimpicciolisci per stare nel box) e verticale (+0x76).
+- Un nodo glifo (176 B) per carattere: cella dell'atlante, 4 angoli locali e trasformati (`0x1EBF50`), RGBAQ, codice.
+- Nessun clip per oggetto e nessuna ombra: il "bordo" è il contorno del font.
+
+### 3.2 Font [F `0x1DDAE0`, `0x1DCFE0`, `0x1E06D0`; dati del disco]
+- 32 descrittori a `0x3D1120` (12 B: id file, lista di ripieghi, nome), 31 usati: ars atl brm bri chm chi edm frm fri
+  gcs gcm gcl kkm kki mcs mcm nem nei sem sei sfs sfm wkm wkl wkb blm gnl gnm ipl ipm bll. File `0x10219..0x10237` di
+  `0_TEXT.AFS` (+ 0x10034/0x10035 per wkm/wkb). 8 alias a `0x52B260` (scala, nome).
+- File: n glifi, cella w×h, 54 secchi {n, offset} (ricerca binaria), CLUT, colori (16 o 256). Glifo 16 B: codice,
+  avanzamento, bitmap w/h, offset (bitmap compressa, `0x1E14C0` → `0x150190` [?]).
+- CLUT a 16 colori: 0..7 bianco con alfa 0..0x7F (il corpo antialiasato), 8..15 nero alfa 0x80 (il contorno). Per i
+  testi con contorno colorato `0x1E0DF0` rifà la CLUT dai colori +0x60/+0x64.
+- **Atlante dinamico**: i glifi usati vengono decodificati in pagine 128×128 (16 colori) o 128×64 (256 colori) da
+  `0x1515E0`, una cache per font e modo di contorno (`0x3E9960`). Cella 64 B con gli UV dei 4 angoli.
+
+### 3.3 Codici [F `0x1DCD80`/`0x1DCE30`]
+- Il testo è **UTF-8**; la chiave del glifo sono i byte in big-endian (é = 0xC3A9). wkb ha anche kanji.
+- Controlli: 0x0A a capo, 0x09 + s8 spostamento, 0x0D [?], **0x11 + lettera**: `c` + 8 cifre esadecimali colore,
+  `m` + nome font, `w` + 2 cifre spaziatura, `j k l p n o q` sostituzioni con callback (`0x268718`, `0x1F4590`): nomi
+  di tasti/icone [I]. Codici U+E000..U+E0B8: icone senza contorno [I].
+- Crenatura per alcuni font (`0x1E4560`, coppie su A–Z, a–z, punteggiatura).
+
+### 3.4 GIF di un testo [F `0x1DEA50`/`0x1DEB60`]
+- Per pagina `TEX0` da `0x138C10`; tag `0x1E63D0(1, FST 1)`: **PRIM 0x154 = TRISTRIP, TME, ABE, FST (UV)**, piatto.
+- Per glifo (saltati alfa 0, spazio, fuori schermo) 10 qword A+D: TEX0, RGBAQ, 4 × (UV, XYZ3/XYZ3/XYZ2/XYZ2): un quad
+  indipendente per glifo. Nessun ALPHA/TEX1/CLAMP qui: vengono da un `GsStateObject` precedente [I].
+
+### 3.5 Stringhe [F `0x1F00C0`/`0x1F0670`]
+- Contenitore {n, offset}, ogni voce compressa; tabella: n, id tabella, voci di 12 B {id, id alternativo (più corto,
+  usato quando il testo non sta nel box), byte, caratteri, offset}. Id stringa = tabella << 16 | id.
+- La lingua: indice `D_00529AA0[1]` → `0x1DE9F0` [?]; le lingue 5–7 usano l'impaginazione per carattere.
+
+## 4. Gli altri oggetti 2D dei menu
+
+- **`PrimList`** (`GAME_2D.md` §2): pannelli, barre, cursori, bandiere; texture e UV per elemento, nessuna animazione
+  propria (la fanno i chiamanti). `0x1EE0D0` = autonoma (lista di submit `0x52B148`), `0x1EDFC0` = figlia di un layout
+  o di un nodo 9.
+- **Nodi generici** (`0x1F4140`): +0 tipo, +2 visibile, +0x1C item, +0x28 genitore, +0x2C/+0x38 figli/fratello, +0x40
+  draw. Il genitore disegna i figli (per questo nella sonda `2d+` compaiono "fuori lista"):
+  radice (76 B, `0x1F1F10`), 1 gruppo (96 B, `0x1F2050`, draw `0x1F2110`), 2 stato GS + quad propri + figli (608 B,
+  `0x1F0AF0`, draw `0x1F0C50`), 8 testo, 9 `PrimList`, 11 [?] (624 B), 13 stato GS, 15 sprite di layout. Li usano i
+  widget `mn*` (sottomenu, scorrimento, finestre di dialogo `0x2EF260`, cursore) e l'HUD.
+- **Cursore comune** `mnCmncsrSetSub` `0x2DFEC0`: alfa a seno (stile 0: 146 − 83·sin, periodo 50 frame; 1: 141 −
+  39·sin, 70; 3/4: 128 − 127·sin e box che cresce di 8 + 1,5·sin); fermo quando selezionato. Le voci di menu non sono
+  oggetti: sono testi e sprite ancorati; la selezione cambia la sequenza dello sprite (`0x1D7D80`) o il colore.
+- **Icone** `0x1DB410`/`0x1DB120` (layer 0): atlante condiviso a conteggio di riferimenti di `0x265BF0`, nodo 224 B,
+  strip di 4 vertici; alcune icone (stemmi/bandiere modificati) vengono dai dati di edit (4 KB pixel + 1 KB palette).
+- **`GsStateObject`**: ALPHA/CLAMP/TEST/TEX1/ZBUF/SCISSOR fra gli oggetti; valgono per i testi e le `PrimList` che
+  seguono nell'ordine di disegno.
+
+## 5. Fuori dalle quattro liste
+
+- **Dissolvenza globale** [F]: stato a `0x50D480` (+0 direzione, +4 stato, +8 livello s16, +0xA passo); parte con
+  `0x152130` (`0x1F87E0(1, n)` verso il nero; `0x1F87E0(0, n)` chiude "Now Loading" `0x1BE4D0` e schiarisce);
+  aggiornata dal task `0x152220` → `0x13B6A0` (luminosità `0x4FD158`, 0..128); disegnata da `0x13B0D0` nel pacchetto di
+  fine frame `0x13BE40` come **un solo SPRITE a tutto schermo** (ALPHA, TEST, RGBAQ da `0x4FD164..0x4FD16C`, alfa =
+  128 − luminosità, Z = 0xFFFF), accodato con `0x144CA0`. Ordine dei task (`0x3D8FD0`, priorità crescente [I]):
+  submit 2D `0x1EB280` (6), layer 2 (0x11), layer 0 (0x16), dissolvenza (0x17), layer 3 (0x1A), quad di
+  dissolvenza (0x1B), **layer 1 (0x1C) sopra la dissolvenza** [I].
+- **Filmato** [F]: `0x1354E0` (thread di decodifica, prio 41), ciclo `0x135840`; IPU/libmpeg in `title.ovl`; per
+  immagine `0x1381A0` → 2 × `0x1349C0`: upload immagine (BITBLTBUF/TRXPOS/TRXREG/TRXDIR), TEXFLUSH, TEX1, TEX0, uno
+  SPRITE texturizzato (PRIM 0x116), più FRAME/ZBUF/XYOFFSET; DMA GIF proprio [I]. `0x134F80` pulisce dopo.
+- Pacchetto di display `0x13E310`; `NTGUI2EU.ELF` (rete) ha pacchetti GS propri.
+
+## 6. Verifiche
+
+**Dal disco [F]** (`tools/afs.py` + `tools/konami.py`, voci di `0_TEXT.AFS` decodificate col formato del §2.1):
+- 0x10388 (menu): 7 texture (`tex_credit00..06`, `credit_bg1/2`), font wkm/wkb/wks/edm, 1.233 layout, z {0, 2875, 3000,
+  15000}: il 15000 è lo sfondo a tutto schermo visto dal vivo con chiave 15000 e pos.z 0.
+- 0x1029E: texture `common_wind`, `mo_main00`, `lc_icon_m`; layout 0 con 15 parti, 21 testi, 3 ancore, **z 250**:
+  è il 4450 = 4200 + 250 della sonda di fase 1 (§2.4).
+- 0x1024D (pre-partita/pausa): `pause`, `common_wind`, `game_01`, z 2250..4000. 0x10239/0x10238 (formazione):
+  `formation_opd_00/01`, z 4575..6225. 0x103D6 (memory card): `common_wind`, `ol_softkey`. 0x1003B: solo
+  `common_wind`, 184 layout di una parte (cornici e finestre).
+- I layout con chiave 4500/600/525 della selezione squadre non sono in una banca singola fra 0x10238..0x103DF: stanno
+  probabilmente in un pacchetto di banche (`0x1D5D80`) [?].
+
+**Dal vivo [F, `PES6_GAME_PROBE=2d+`, run deterministica `mc_to_match_noentrance.txt` fino a vb4300, 30/11]**
+- Scene ed elementi per frame: boot/memory card 1–7 elementi sul layer 0; title 1; menu 17–48 (fino a 110 KB di GIF);
+  pre-partita 67 sul layer 0, poi 3–6 sul layer 1; ingresso layer 1 + 3; partita layer 3.
+- Selezione squadre (vb3027, 36 elementi): sfondo sprite chiave 15000; 5 sprite a 4500 con pos 0,0,0; testi "Select
+  Team" (475), nomi delle squadre e "Europe A" (4425/4375), "TWK/DEF/TEC/SPD/ATT" (4300) col radar dei valori (due
+  `PrimList` piatte da 10 elementi, 4300), le due colonne con `PrimList` texturizzate da 40 e 14 elementi (bandiere e
+  stemmi, 4375), nodi generici 4374 che disegnano i loro figli, "Random" e "???" in basso (400).
+
+**Sonda `PES6_MENU_PROBE` (`pes6_menuprobe.cpp`)**: scritta e compilata (controllo di sintassi con le opzioni del
+build), **non ancora eseguita**: la run è stata sospesa perché l'utente giocava. Cosa controlla, a ogni periodo:
+- per sprite: banca, gruppo/chiave/layout, timer, pos, layout xy/z, chiave di lista e chiave dell'item, scala,
+  rotazione, colore e modo, n parti/testi/ancore; per parte (max 6): texture per nome, n vertici, colori, cull, vertice 0
+  in coordinate di layout e già in GS (X, Y dal centro) contro la posizione attesa senza rotazione;
+- per testo: font (id, slot, nome, file, cella, colori), glifi, pos, chiave, box, scala, spaziature, allineamenti,
+  motore, contorno, colori, macchina da scrivere, primo glifo (codice e angoli);
+- le banche caricate con id, numero di layout/gruppi/istanze, texture e font per nome;
+- il conteggio "chiave = pos.z + layout.z" e "chiave dell'item = chiave" dal resoconto precedente.
+Da fare alla prossima finestra libera: run come sopra con `PES6_MENU_PROBE=250 PES6_GAME_PROBE=2d+`, poi segnare [F]
+dal vivo i campi di `pes6_menu_types.h` che tornano.
+
+## 7. Piano della fase 2c
+
+Principio, come la 2b (`pes6_hud.cpp`): **le funzioni di disegno del gioco girano sempre** (texture rese residenti,
+pacchetto scritto, stato GS identico); prima che il pacchetto parta (ingresso della draw successiva del layer o di
+`0x1F5040`) i blocchi degli oggetti che disegniamo noi vengono marcati, non tolti. La RAM del gioco resta identica,
+pacchetti compresi tranne i bit che il GS ignora.
+
+1. **Dove agganciarsi.** Le funzioni di disegno, non il "dopo" di `0x1EC140` (trappola di `GAME_2D.md` §1):
+   `0x1D8750` sprite, `0x1DEA50` testo, `0x1ECAA0` `PrimList` (già usata dalla 2b: un solo wrapper condiviso, che smista
+   per tipo), `0x1E5970` stato GS, `0x1DB050` icone, `0x1F2110`/`0x1F0C50` nodi (disegnano figli fuori lista: il
+   wrapper del figlio li vede comunque). In uscita da ogni draw il cursore del pacchetto (`DrawItem` +0x1C) dice dove
+   sta il blocco dell'oggetto: [inizio, fine) da marcare.
+2. **Istantanea per frame.** Una lista di comandi 2D per layer, in ordine di disegno (chiave decrescente), riempita dai
+   wrapper: tipo, chiave, layer, intervallo del pacchetto e i campi:
+   - sprite: banca (id), per parte i vertici di layout già trasformati (o rifatti con la matematica di `0x1EB5C0`, §2.5),
+     ST, colori col modo colore, **nome della texture** (`BankResource` → nome nella directory della banca) e TEX0;
+   - testo: stringa UTF-8, font per nome (wkm, ...), pos, box, scala, allineamenti, colori di riempimento e contorno,
+     alfa e macchina da scrivere; e i quad dei glifi del gioco (per la ricaduta);
+   - `PrimList` e icone: i quad come nella 2b; stato GS: i registri.
+   La lista viaggia col pacchetto (marca nel qword A+D di TEX0, bit 72..127, come la `'HUD6'` della 2b: lo stesso
+   canale va esteso con un indice d'oggetto) e il renderer la legge allo stesso punto del flusso PATH2.
+3. **Disegno nostro, un tipo alla volta, con ricaduta sul GIF.** Un oggetto non gestito resta coi byte del gioco.
+   - `PrimList`, icone, stato GS: quad nostri con le texture del gioco (cache del renderer), blend/scissor tradotti.
+   - Sprite: strip nostre alla risoluzione d'uscita, stessa texture; **sostituzione per nome di texture** (`mo_main00`
+     → PNG in HD), più stabile dell'hash dei texel (`PES6_TEX_REPLACE`).
+   - Testo: prima l'atlante del gioco ai nostri quad (identico a 1×); poi un font nostro per nome di font (TTF/SDF scelto
+     per wkm/wks/wkb, ...), impaginato con le regole del gioco (allineamento, box, spaziatura, a capo `0x3D29B0`) a
+     partire dalla stringa: testo nitido a ogni risoluzione. Gli escape `\x11` sono già espansi nella copia +0x18;
+     i codici U+E000..U+E0B8 restano glifi del gioco (icone).
+   - Dissolvenza (`0x13B0D0`) e filmato (`0x1349C0`): fuori dalle liste; la dissolvenza va allargata a tutto il quadro
+     largo, il filmato resta 4:3 al centro (o allargato a scelta).
+4. **Ancoraggio 16:9 / 16:10** (fattore orizzontale 4/3 → 16/9 = 1,333; 16/10 = 1,2), per oggetto invece che per
+   triangoli:
+   - si decide per **sprite radice** (quello senza genitore) e si eredita lungo i figli (+0x10..+0x18) e i nodi: un
+     pannello si sposta intero con testi, bandiere e cursori;
+   - sfondi a tutto schermo (layout che coprono 640 di larghezza; chiavi alte, 15000) si allargano;
+   - gli altri si ancorano a sinistra, al centro o a destra secondo il centro del loro rettangolo (|x| > 128 → lato),
+     con eccezioni per banca/layout in una tabella (id banca + indice layout) quando la regola sbaglia;
+   - i testi senza sprite (es. "Select Team") seguono la propria x; quelli dei layout seguono lo sprite.
+5. **Verifica.**
+   - Interruttore di controllo (come `PES6_HUD_CHECK`): a 1× il renderer disegna il frame una volta dal GIF del gioco e
+     una dai nostri comandi; differenza per pixel entro l'antialias, per i frame di menu dello script
+     `mc_to_match_noentrance.txt` (title vb~1024, menu, selezione squadre vb3027, formazione, pre-partita vb3544):
+     PNG a metà risoluzione a coppie (al massimo 10, poi cancellate) e una riga per frame con pixel diversi per tipo.
+   - Contatori per tipo: oggetti disegnati da noi / ricaduti sul GIF.
+   - `tools/port_check.sh` IDENTICO con l'interruttore spento; con l'interruttore acceso, stato del gioco identico
+     (la RAM non cambia) nel profilo `base`.
+6. **Ordine di lavoro.** (a) istantanea + controllo senza cambiare l'immagine; (b) `PrimList`, icone, stato GS;
+   (c) sprite; (d) testi con l'atlante, poi col font nostro; (e) ancoraggio; (f) dissolvenza e filmato.
+
+## 8. Aperti
+
+- Scheda giocatore e scena E: non ancora attribuite a una schermata.
+- Pacchetti di banche della selezione squadre (le z 4500/600/525).
+- Formato compresso delle bitmap dei glifi (`0x1E14C0` → `0x150190`), PSM esatto delle pagine dell'atlante.
+- Indice della lingua (`D_00529AA0[1]`), controllo 0x0D nei testi.
+- Scrittori di `0x52B100..0x52B10C` (z) e di `0x52AB68` (CLAMP); campi `LayoutSprite` +0x6C, +0xAA..; parte u8+0.
+- Nodo generico tipo 11; ordine esatto dei task 2D rispetto alla dissolvenza.
