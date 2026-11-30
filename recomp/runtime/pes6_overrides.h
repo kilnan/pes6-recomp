@@ -8,6 +8,7 @@
 //   pes6_input.cpp    scripted input: intro skip (PES6_SKIP_INTRO), one player per pad (PES6_LOCK)
 //   pes6_probes.cpp   diagnostics: PES6_PROBE
 //   pes6_gameprobe.cpp diagnostics: PES6_GAME_PROBE (camera, 2D draw lists, HUD data; types in pes6_game_types.h)
+//   pes6_hud.cpp      the match HUD drawn by us from the game's data (PES6_HUD), its checker
 #pragma once
 #include "ps2_runtime.h"
 
@@ -55,4 +56,8 @@ namespace pes6
     // pes6_gameprobe.cpp
     void installGameProbe(PS2Runtime &runtime);      // PES6_GAME_PROBE=cam,2d,2d+,hud
     SceneHandler gameProbeHandler();                 // its per-frame report (nullptr when off)
+
+    // pes6_hud.cpp
+    void installHud(PS2Runtime &runtime);            // PES6_HUD=own, PES6_HUD_CHECK, PES6_HUD_DUMP
+    SceneHandler hudHandler();                       // ... its snapshot at the start of each match frame (nullptr when off)
 }

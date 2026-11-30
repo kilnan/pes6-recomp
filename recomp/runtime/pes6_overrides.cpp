@@ -12,6 +12,7 @@ namespace pes6
         installWideCulling(runtime);   // pes6_camera.cpp: 0x142B80, 0x143040, 0x1420F0, 0x142090
         installWideSource(runtime);    // pes6_camera.cpp: 0x12A110 (PES6_WIDE: projection widened at the source)
         installGameProbe(runtime);     // pes6_gameprobe.cpp: wraps 0x12A110, clip readers, 0x1EC140, 2D submitters
+        installHud(runtime);           // pes6_hud.cpp: 0x1ECAA0, the other 2D draw functions, 0x1F5040 (PES6_HUD)
         installSceneEvents(runtime);   // pes6_scene.cpp: 0x17A3C0
         installSdkBindings(runtime);   // pes6_hle.cpp: SDK bindings, sceCdSearchFile, libmtap
     }

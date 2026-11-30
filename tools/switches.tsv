@@ -29,6 +29,9 @@ PES6_GRAIN_AB	diagnostica	spento	`=<vblank>`: misura A/B, grana dell'erba accesa
 PES6_GS_RECORD_SCENE	diagnostica	spento	`=<scena>[.<liv1>][+<vblank>]`: con PS2X_GS_RECORD_START=armed avvia la registrazione GS a quella scena.
 PES6_GS_RENDERER	utente	exact (app: fast)	Renderer GS: `fast` (stile PCSX2, buffer in texture GPU) o `exact` (riferimento, più lento).
 PES6_HARNESS_BUILD	prova	work/harness-build	play.sh: cartella di build dell'harness da usare (es. una build di prova).
+PES6_HUD	utente	spento (consigliato: own)	`=own` (settings.txt): HUD della partita fatto da noi dai dati del gioco (cronometro, punteggio, radar) con le texture del gioco, ogni quad ancorato al formato largo; il menu di pausa torna nel 4:3 centrale (docs/GAME_HUD.md §9).
+PES6_HUD_CHECK	diagnostica	spento	Controllore dell'HUD: quad del gioco contro quelli fatti da HudState, righe `[pes6:hud] check` (anche senza `PES6_HUD=own`).
+PES6_HUD_DUMP	diagnostica	spento	`=<vb>`: scrive nel log il pacchetto delle due liste dell'HUD al primo frame di partita da quel vblank.
 PES6_HUD_LOG	diagnostica	spento	Log dei draw della fase HUD e di quale immagine mostra il presentatore.
 PES6_HUD_ZALL	prova	spento	Anche i draw della fase HUD testati contro la Z della scena vanno nell'HUD finale.
 PES6_IB_PROF	diagnostica	spento	`=<modo>:<vblank>`: misura nelle immagini intermedie, salta a periodi alterni skin (1), draw (2) o entrambi (3).

@@ -1905,6 +1905,8 @@ banda di guardia, pre-test dei giocatori e posizioni a schermo; il renderer stir
 - **HUD:** come prima nelle bande; i gruppi in mezzo (segnalino del giocatore, frecce dei giocatori fuori schermo,
   menu di pausa) tengono la dimensione 4:3 con il centro dove il 3D è mostrato. Il menu di pausa quindi si sposta un
   po' verso sinistra (era nel 4:3 centrale).
+  Corretto con `PES6_HUD=own` (fase 2b, `GAME_HUD.md` §9.5): l'HUD porta la sua ancora, il resto del 2D torna nel 4:3
+  centrale.
 - **Immagini GS** nel pre-partita/partita (primi secondi dell'intro, fallback): compresse anch'esse, mostrate larghe.
 - **Verifica.** `port_check`: base/user/native/replay/patch IDENTICO (`user` ora fissa `PES6_WIDE_SOURCE=0`); profilo
   nuovo `wide` con riferimento. Run deterministica (vb5148): rapporti della sonda vs 0,75, clip 0,6522, cull 0,8696,

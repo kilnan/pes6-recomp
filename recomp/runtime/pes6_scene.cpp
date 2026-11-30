@@ -81,6 +81,8 @@ namespace pes6
             g_subscribers.push_back(h);
         if (SceneHandler h = gameProbeHandler())
             g_subscribers.push_back(h);
+        if (SceneHandler h = hudHandler())
+            g_subscribers.push_back(h);
         if (g_subscribers.empty())
             return;
         static PS2Runtime::RecompiledFunction s_sceneOrig = runtime.lookupFunction(0x0017A3C0u);

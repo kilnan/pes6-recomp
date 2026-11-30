@@ -345,6 +345,45 @@ namespace pes6::game
     };
     static_assert(sizeof(GsStateObject) == 64);
 
+    // =================================================================================================================
+    // The match HUD's data (docs/GAME_HUD.md): what PES6_HUD (pes6_hud.cpp) reads at each tick.
+    // =================================================================================================================
+    namespace hud
+    {
+        // component 24 (score and clock, 0xC70810): the HUD's copies, s16 goals left/right (already swapped by the side
+        // 0x591DCC; the s16 after each is not the score: 0-1 reads 0x00010001 as s32), s16 minutes, seconds and period
+        // label [F live: 0-0 and 0-1]
+        inline constexpr uint32_t kGoalsLeft = 0x00CCBD04u;
+        inline constexpr uint32_t kGoalsRight = 0x00CCBD08u;
+        inline constexpr uint32_t kMinutes = 0x00CCBD0Cu;
+        inline constexpr uint32_t kSeconds = 0x00CCBD10u;
+        inline constexpr uint32_t kPeriod = 0x00CCBD14u;
+        inline constexpr uint32_t kPeriodUv = 0x00CA8550u;     // s16 {u, v, ?, ?} per period label (8 bytes) [I]
+        // component 23 (radar, 0xC916B0): the 22 players from 0x58E5B0 + id*0x240 (+0xE0, +0xE8), the ball, the pads'
+        // players; draw order alternating every 16 updates (counter at gp - 19152) [F code and live, docs/GAME_HUD.md §9.3]
+        inline constexpr uint32_t kRadarMode = 0x00CCD8B0u;    // u32 0..3: 0/1 (x*sx, z*sz), 2/3 (z*sz, -x*sx)
+        inline constexpr uint32_t kRadarFlags = 0x00CCD8ACu;   // bit 0: positions updated (with kRadarFlags2 bit 0)
+        inline constexpr uint32_t kRadarFlags2 = 0x00CCD8E0u;
+        // extra radar points (0xC90750 makes them, 0xC90910 places them; none in an exhibition match) [F code, live 0]
+        inline constexpr uint32_t kRadarCount = 0x00CCD8D4u;   // s32 entries
+        inline constexpr uint32_t kRadarEntries = 0x00CCD8D8u; // u32 -> RadarEntry[count]
+        inline constexpr uint32_t kRadarElements = 0x00CCD8DCu;// u32 -> u32 PrimElement*[count]
+        // per mode m: rectangle {x0, y0, w, h} at 0xCA8990 + 16m (origin = (x0 + w/2, y0 + h)), field half sizes
+        // {a, b} at 0xCA89F0 + 8m, scales {c, d} at 0xCA8A10 + 8m: sx = c * (w/2) / a, sz = d * h / b
+        inline constexpr uint32_t kRadarRect = 0x00CA8990u;
+        inline constexpr uint32_t kRadarHalf = 0x00CA89F0u;
+        inline constexpr uint32_t kRadarScale = 0x00CA8A10u;
+        // the pads' cursors: 8 x 0x28, +0x10 = controlled player id 1..22 (0xFF: pad not in the match) [F]
+        inline constexpr uint32_t kPadCursors = 0x00592800u;
+        struct RadarEntry
+        {
+            float    x, z;          // +0 / +4 the player's (or ball's) position as the radar takes it [F code]
+            uint8_t  rgba[4];       // +8 colour (0x1EEE60 sets the element's colour from here); alpha +11 > 0: placed and
+                                    //   visible, 0: hidden (0xC909B0) [F code]
+        };
+        static_assert(sizeof(RadarEntry) == 12);
+    }
+
     namespace fn
     {
         inline constexpr uint32_t kDrawListRender = 0x001EC140u;

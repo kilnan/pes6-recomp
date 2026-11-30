@@ -3044,7 +3044,7 @@ index 0000000..4a8e369
 +// shader text: GS_INL is defined as INLINE just before it (see GSHwRenderer::ShaderDefines)
 +static const char *const kGsFillRuleShader = "#define GS_INL INLINE\n" GS_FILL_RULE_STR(GS_FILL_RULE_SOURCE(GS_INL)) "\n";
 diff --git a/ps2xRuntime/include/runtime/gs/gs_frontend.h b/ps2xRuntime/include/runtime/gs/gs_frontend.h
-index 4c3f641..fb2a017 100644
+index 4c3f641..2c5a37a 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_frontend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_frontend.h
 @@ -98,6 +98,7 @@ struct GSDebugHistoryEntry
@@ -3098,7 +3098,15 @@ index 4c3f641..fb2a017 100644
      mutable std::mutex m_backendLifetimeMutex;
      mutable std::mutex m_presentationMutex;
  
-@@ -241,6 +256,18 @@ private:
+@@ -195,6 +210,7 @@ private:
+     uint16_t m_curU = 0, m_curV = 0;
+     uint8_t m_curFog = 0;
+     uint8_t m_fogR = 0, m_fogG = 0, m_fogB = 0;
++    uint8_t m_hostTag = 0; // pes6-recomp (PES6_HUD): see writeRegisterPacked
+ 
+     bool m_prmodecont = true;
+     bool m_pabe = false;
+@@ -241,6 +257,18 @@ private:
      uint64_t m_debugLastVsyncTick = UINT64_MAX;
      bool m_debugHistoryPaused = true;
  
@@ -3664,6 +3672,22 @@ index 0000000..8c6a2b5
 +    uint64_t m_barrierGeneration = 0;
 +    std::vector<std::thread> m_threads;
 +};
+diff --git a/ps2xRuntime/include/runtime/gs/gs_types.h b/ps2xRuntime/include/runtime/gs/gs_types.h
+index 836a3ff..751061a 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_types.h
++++ b/ps2xRuntime/include/runtime/gs/gs_types.h
+@@ -247,7 +247,11 @@ struct GSDrawState
+     uint16_t textureWidth = 1;
+     uint16_t textureHeight = 1;
+     bool linearFilter = false;
++    // pes6-recomp (phase 2b, PES6_HUD): a host tag carried by the guest's packet in the spare bits of an A+D TEX0 qword
++    // (GS::writeRegisterPacked); 0 = none. It sits in what was padding, so the size and the recorded traces stay as they are
++    uint8_t hostTag = 0;
+ };
++static_assert(sizeof(GSDrawState) == 184, "GSDrawState: the GS recorder's traces store it raw");
+ 
+ struct GSPrimitiveBatch
+ {
 diff --git a/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h b/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h
 index 2012083..47f0037 100644
 --- a/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h
@@ -8039,7 +8063,7 @@ index f0ad507..74649ad 100644
 +}
 +
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-index 9281d5f..793c9d3 100644
+index 9281d5f..a714e23 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 @@ -1,12 +1,41 @@
@@ -8326,7 +8350,15 @@ index 9281d5f..793c9d3 100644
      if (!data || sizeBytes < 16 || !m_backend)
          return;
  
-@@ -739,6 +960,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -676,6 +897,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+         offset += 16;
+ 
+         m_curQ = 1.0f;
++        m_hostTag = 0; // pes6-recomp (PES6_HUD): a host tag lasts within its GIF tag
+ 
+         uint32_t nloop = static_cast<uint32_t>(tagLo & 0x7FFF);
+         uint8_t flg = static_cast<uint8_t>((tagLo >> 58) & 0x3);
+@@ -739,6 +961,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
  
  bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)
  {
@@ -8334,7 +8366,15 @@ index 9281d5f..793c9d3 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      if (!data || sizeBytes < 16u || !m_backend)
          return false;
-@@ -784,6 +1006,7 @@ void GS::uploadImageNative(uint64_t bitbltbuf,
+@@ -749,6 +972,7 @@ bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+     const bool processed = visitPackedGifPacket(data, sizeBytes, [&](const PackedGifPacketTag &tag)
+                                                 {
+         m_curQ = 1.0f;
++        m_hostTag = 0; // pes6-recomp (PES6_HUD): a host tag lasts within its GIF tag
+ 
+         recordGifTagDebugEventUnlocked(sizeBytes, tag.nloop, GIF_FMT_PACKED, tag.nreg);
+ 
+@@ -784,6 +1008,7 @@ void GS::uploadImageNative(uint64_t bitbltbuf,
                             const uint8_t *data,
                             uint32_t sizeBytes)
  {
@@ -8342,7 +8382,7 @@ index 9281d5f..793c9d3 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      uploadImageNativeUnlocked(bitbltbuf, trxpos, trxreg, trxdir, data, sizeBytes);
  }
-@@ -808,6 +1031,7 @@ void GS::uploadImageNativeUnlocked(uint64_t bitbltbuf,
+@@ -808,6 +1033,7 @@ void GS::uploadImageNativeUnlocked(uint64_t bitbltbuf,
  
  bool GS::tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeBytes)
  {
@@ -8350,7 +8390,7 @@ index 9281d5f..793c9d3 100644
      constexpr uint32_t kSetupRegisters = 4u;
      constexpr uint32_t kPackedAdPayloadBytes = kSetupRegisters * 16u;
      constexpr uint64_t kPackedAdDescriptor = 0x0Eull;
-@@ -878,6 +1102,7 @@ bool GS::tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeByt
+@@ -878,6 +1104,7 @@ bool GS::tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeByt
  
  void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
  {
@@ -8358,7 +8398,7 @@ index 9281d5f..793c9d3 100644
      switch (regDesc)
      {
      case 0x00:
-@@ -930,7 +1155,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -930,7 +1157,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(x) / 16.0f;
          vtx.y = static_cast<float>(y) / 16.0f;
@@ -8367,7 +8407,7 @@ index 9281d5f..793c9d3 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -967,7 +1192,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -967,7 +1194,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(x) / 16.0f;
          vtx.y = static_cast<float>(y) / 16.0f;
@@ -8376,7 +8416,7 @@ index 9281d5f..793c9d3 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1001,7 +1226,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -1001,7 +1228,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(lo & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((lo >> 32) & 0xFFFF) / 16.0f;
@@ -8385,7 +8425,7 @@ index 9281d5f..793c9d3 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1032,7 +1257,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -1032,7 +1259,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(lo & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((lo >> 32) & 0xFFFF) / 16.0f;
@@ -8394,7 +8434,21 @@ index 9281d5f..793c9d3 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1062,6 +1287,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -1049,6 +1276,13 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+     case 0x0E:
+     {
+         uint8_t addr = static_cast<uint8_t>(hi & 0xFF);
++        // pes6-recomp (phase 2b, PES6_HUD, recomp/runtime/pes6_hud.cpp): bits 72..127 of an A+D qword are ignored by the
++        // GS; the game-side layer puts 'HUD6' in bits 96..127 and a tag in bits 72..79 of a TEX0 qword. The tag goes with
++        // the draws that follow (GSDrawState::hostTag) until a TEX0 without it or the next GIF tag.
++        if ((hi >> 32) == 0x48554436ull)
++            m_hostTag = static_cast<uint8_t>((hi >> 8) & 0xFFu);
++        else if (addr == GS_REG_TEX0_1 || addr == GS_REG_TEX0_2)
++            m_hostTag = 0;
+         writeRegisterUnlocked(addr, lo);
+         break;
+     }
+@@ -1062,6 +1296,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
  
  void GS::writeRegister(uint8_t regAddr, uint64_t value)
  {
@@ -8402,7 +8456,7 @@ index 9281d5f..793c9d3 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      writeRegisterUnlocked(regAddr, value);
  }
-@@ -1189,7 +1415,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+@@ -1189,7 +1424,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(value & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((value >> 16) & 0xFFFF) / 16.0f;
@@ -8411,7 +8465,7 @@ index 9281d5f..793c9d3 100644
          vtx.fog = static_cast<uint8_t>((value >> 56) & 0xFF);
          vtx.r = m_curR;
          vtx.g = m_curG;
-@@ -1209,7 +1435,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+@@ -1209,7 +1444,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(value & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((value >> 16) & 0xFFFF) / 16.0f;
@@ -8420,7 +8474,7 @@ index 9281d5f..793c9d3 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1482,6 +1708,19 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+@@ -1482,6 +1717,19 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
              m_backend->Flush();
              m_backend->Sync(GSSyncReason::Finish);
          }
@@ -8440,7 +8494,7 @@ index 9281d5f..793c9d3 100644
          if (m_privRegs)
              m_privRegs->csr.fetch_or(0x2);
          break;
-@@ -1529,6 +1768,23 @@ void GS::vertexKick(bool drawing)
+@@ -1529,6 +1777,23 @@ void GS::vertexKick(bool drawing)
  {
      ++m_vtxCount;
      ++m_vtxIndex;
@@ -8464,7 +8518,7 @@ index 9281d5f..793c9d3 100644
  
      PS2_IF_AGRESSIVE_LOGS({
          const uint32_t debugIndex = s_debugGsVertexKickCount.fetch_add(1, std::memory_order_relaxed);
-@@ -1573,11 +1829,44 @@ void GS::vertexKick(bool drawing)
+@@ -1573,11 +1838,44 @@ void GS::vertexKick(bool drawing)
      if (m_vtxCount < needed)
          return;
  
@@ -8511,7 +8565,7 @@ index 9281d5f..793c9d3 100644
          recordDrawDebugEventUnlocked(needed);
      }
  
-@@ -1610,6 +1899,7 @@ void GS::vertexKick(bool drawing)
+@@ -1610,6 +1908,7 @@ void GS::vertexKick(bool drawing)
  
  void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
  {
@@ -8519,7 +8573,7 @@ index 9281d5f..793c9d3 100644
      if (m_backend)
          m_backend->UploadImage(data, sizeBytes);
  }
-@@ -1617,18 +1907,21 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
+@@ -1617,18 +1916,21 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
  
  bool GS::clearFramebufferContext(uint32_t contextIndex, uint32_t rgba)
  {
@@ -8541,7 +8595,7 @@ index 9281d5f..793c9d3 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      return m_backend ? m_backend->ConsumeLocalToHostBytes(dst, maxBytes) : 0u;
  }
-@@ -1664,12 +1957,14 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
+@@ -1664,12 +1966,14 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
  
  uint32_t GS::ReadVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const
  {
@@ -8556,7 +8610,11 @@ index 9281d5f..793c9d3 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      if (m_backend)
          m_backend->WriteVram(psm, base, bw, x, y, value);
-@@ -1702,10 +1997,147 @@ GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const
+@@ -1699,13 +2003,151 @@ GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const
+     const uint8_t mmag = static_cast<uint8_t>((tex1 >> 5u) & 0x1u);
+     const uint8_t mmin = static_cast<uint8_t>((tex1 >> 6u) & 0x7u);
+     batch.state.linearFilter = mmag != 0u || mmin == 1u || (mmin & 0x4u) != 0u;
++    batch.state.hostTag = m_hostTag;
      return batch;
  }
  
@@ -9839,10 +9897,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..b70daf3
+index 0000000..ced8484
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2057 @@
+@@ -0,0 +1,2081 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -11453,17 +11511,38 @@ index 0000000..b70daf3
 +                b[t][2] = std::min(b[t][2], lv.pos[1] / w); b[t][3] = std::max(b[t][3], lv.pos[1] / w);
 +            }
 +        }
++        // PES6_HUD (phase 2b, recomp/runtime/pes6_hud.cpp): a triangle whose state carries a host tag (GSW_FOGCOL bits
++        // 24..31: anchor in bits 0..2, group in 4..7) is placed by it, not by the groups below: 1 left side, 2 right side,
++        // 3 the centred 4:3 layout, 4 over the 3D (its group's centre where the stretched 3D shows it). When a frame has
++        // tags, the game's other 2D (pause menu, captions) is the centred 4:3 layout: the 2D tied to the 3D (marker,
++        // off-screen arrows) and the corners are tagged
++        std::vector<uint8_t> tg(nt);
++        bool tagged = false;
++        for (size_t t = 0; t < nt; ++t)
++        {
++            const uint32_t si = f->v[3 * t].st + GSW_FOGCOL;
++            tg[t] = si < f->st.size() ? uint8_t(f->st[si] >> 24) : 0u;
++            tagged |= tg[t] != 0u;
++        }
 +        std::vector<size_t> parent(nt);
 +        for (size_t t = 0; t < nt; ++t)
 +            parent[t] = t;
 +        std::function<size_t(size_t)> root = [&](size_t t) { return parent[t] == t ? t : (parent[t] = root(parent[t])); };
 +        // (only triangles in the bands are grouped: a full-screen triangle would join everything)
-+        auto band = [&](size_t t) { return (b[t][2] > 0.55f || b[t][3] < -0.55f) && b[t][1] - b[t][0] < 1.0f; };
++        // (with tags the HUD's corners are tagged: the game's other 2D in the bands, the pause menu that reaches the top
++        // band, is the centred 4:3 layout too)
++        auto band = [&](size_t t) { return !tagged && (b[t][2] > 0.55f || b[t][3] < -0.55f) && b[t][1] - b[t][0] < 1.0f; };
 +        // wide from the game's projection (phase 2a): the HUD between the bands (the marker over the controlled player,
 +        // captions) is grouped too; a group there keeps its 4:3 size but its centre goes where the 3D under it is shown
 +        // (the game drew it on the squeezed screen, x' = x in the stretched picture); centred groups stay centred
 +        const bool src = pes6WideSource();
-+        auto mid = [&](size_t t) { return src && !band(t) && b[t][1] - b[t][0] < 1.0f && b[t][3] - b[t][2] < 1.0f; };
++        auto mid = [&](size_t t) { return src && !tagged && tg[t] == 0u && !band(t) && b[t][1] - b[t][0] < 1.0f && b[t][3] - b[t][2] < 1.0f; };
++        auto follow = [&](size_t t) { return src && (tg[t] & 7u) == 4u; };
++        for (size_t i2 = 0; i2 < nt; ++i2)
++            if (follow(i2))
++                for (size_t j2 = i2 + 1; j2 < nt; ++j2)
++                    if (tg[j2] == tg[i2] && b[i2][0] - 0.01f <= b[j2][1] && b[j2][0] - 0.01f <= b[i2][1] && b[i2][2] - 0.01f <= b[j2][3] && b[j2][2] - 0.01f <= b[i2][3])
++                        parent[root(i2)] = root(j2);
 +        for (size_t i2 = 0; i2 < nt; ++i2)
 +            if (band(i2) || mid(i2))
 +                for (size_t j2 = i2 + 1; j2 < nt; ++j2)
@@ -11471,7 +11550,7 @@ index 0000000..b70daf3
 +                        parent[root(i2)] = root(j2);
 +        std::map<size_t, std::array<float, 2>> gx;
 +        for (size_t t = 0; t < nt; ++t)
-+            if (band(t) || mid(t))
++            if (band(t) || mid(t) || follow(t))
 +            {
 +                auto it = gx.find(root(t));
 +                if (it == gx.end())
@@ -11495,10 +11574,13 @@ index 0000000..b70daf3
 +            // a full-screen triangle (fades, flashes) covers the whole 16:9 picture; a bar across the top or bottom band
 +            // (half the width or more: the pre-match intro's caption strip) spans it too, its text and end caps are
 +            // groups of their own (centred / at the sides)
-+            const bool full = (b[t][1] - b[t][0] > 1.6f && b[t][3] - b[t][2] > 1.6f) ||
-+                              (b[t][1] - b[t][0] >= 1.0f && (b[t][2] > 0.55f || b[t][3] < -0.55f));
++            const bool full = tg[t] == 0u && ((b[t][1] - b[t][0] > 1.6f && b[t][3] - b[t][2] > 1.6f) ||
++                                              (b[t][1] - b[t][0] >= 1.0f && (b[t][2] > 0.55f || b[t][3] < -0.55f)));
++            const unsigned anchor = tg[t] & 7u;
++            if (anchor == 1u || anchor == 2u)
++                shift = anchor == 1u ? -(1.0f - pes6WideXs()) : 1.0f - pes6WideXs();
 +            float centre = 0.0f; // (phase 2a: the group's centre, kept where the stretched 3D puts it)
-+            if (mid(t))
++            if (mid(t) || follow(t))
 +            {
 +                const auto &g = gx[root(t)];
 +                centre = 0.5f * (g[0] + g[1]);
@@ -12011,10 +12093,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..1ae8ac1
+index 0000000..5766e06
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4547 @@
+@@ -0,0 +1,4548 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -15064,7 +15146,8 @@ index 0000000..1ae8ac1
 +        if (fbTex)
 +            flags |= 1u << 12; // FAST_FBTEX
 +        w[GSW_FLAGS] = flags;
-+        w[GSW_FOGCOL] = st.fogR | (st.fogG << 8) | (st.fogB << 16);
++        // (bits 24..31: the host tag of PES6_HUD, read by the presenter's HUD anchoring; the shaders mask the fog colour)
++        w[GSW_FOGCOL] = st.fogR | (st.fogG << 8) | (st.fogB << 16) | (static_cast<uint32_t>(st.hostTag) << 24);
 +        if (textured)
 +        {
 +            const GSTex0Reg &t = ctx.tex0;

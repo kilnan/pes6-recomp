@@ -12,9 +12,9 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 301: utente 50, prova 58, diagnostica 172, interno 10, da rimuovere 11.
+Totale 304: utente 51, prova 58, diagnostica 174, interno 10, da rimuovere 11.
 
-## utente (50)
+## utente (51)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -23,6 +23,7 @@ Totale 301: utente 50, prova 58, diagnostica 172, interno 10, da rimuovere 11.
 | `PES6_FLIGHTREC` | spento | Registratore dei difetti: tiene le ultime ~3 s di immagini, F9 le salva come PNG con un estratto del log. | `rt/ps2_pad.cpp` (+2) |
 | `PES6_FRAME_INTERVAL_MAX` | spento | `=1`: partita disegnata a ogni vblank (50/60 immagini/s, stessa velocità); solo se il Mac regge. | `recomp/runtime/pes6_pacing.cpp` (+2) |
 | `PES6_GS_RENDERER` | exact (app: fast) | Renderer GS: `fast` (stile PCSX2, buffer in texture GPU) o `exact` (riferimento, più lento). | `rt/gs/hw/gs_fast_metal.mm` (+3) |
+| `PES6_HUD` | spento (consigliato: own) | `=own` (settings.txt): HUD della partita fatto da noi dai dati del gioco (cronometro, punteggio, radar) con le texture del gioco, ogni quad ancorato al formato largo; il menu di pausa torna nel 4:3 centrale (docs/GAME_HUD.md §9). | `recomp/runtime/pes6_hud.cpp` |
 | `PES6_INTERP` | spento | Immagini intermedie alla frequenza dello schermo (es. 144 Hz) interpolando giocatori, palla e camera. | `rt/gs/hw/gs_fast_interp.inl` (+5) |
 | `PES6_INTERP_NOBACK` | spento | Immagini intermedie: mai mostrare un'immagine più vecchia dell'ultima (niente avanti e indietro). | `rt/gs/hw/gs_fast_interp.inl` (+1) |
 | `PES6_ISO` | primo .iso in disc/ | Immagine del disco da usare (setup.sh, play.sh, build_app.py). | `recomp/play.sh` (+3) |
@@ -132,7 +133,7 @@ Totale 301: utente 50, prova 58, diagnostica 172, interno 10, da rimuovere 11.
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (172)
+## diagnostica (174)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -158,6 +159,8 @@ Totale 301: utente 50, prova 58, diagnostica 172, interno 10, da rimuovere 11.
 | `PES6_GAME_PROBE_EVERY` | 250 | Con PES6_GAME_PROBE: un resoconto ogni n vblank. | `recomp/runtime/pes6_gameprobe.cpp` |
 | `PES6_GRAIN_AB` | spento | `=<vblank>`: misura A/B, grana dell'erba accesa e spenta a turno. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_GS_RECORD_SCENE` | spento | `=<scena>[.<liv1>][+<vblank>]`: con PS2X_GS_RECORD_START=armed avvia la registrazione GS a quella scena. | `recomp/runtime/pes6_scene.cpp` |
+| `PES6_HUD_CHECK` | spento | Controllore dell'HUD: quad del gioco contro quelli fatti da HudState, righe `[pes6:hud] check` (anche senza `PES6_HUD=own`). | `recomp/runtime/pes6_hud.cpp` |
+| `PES6_HUD_DUMP` | spento | `=<vb>`: scrive nel log il pacchetto delle due liste dell'HUD al primo frame di partita da quel vblank. | `recomp/runtime/pes6_hud.cpp` |
 | `PES6_HUD_LOG` | spento | Log dei draw della fase HUD e di quale immagine mostra il presentatore. | `rt/gs/hw/gs_fast_metal.mm` (+1) |
 | `PES6_IB_PROF` | spento | `=<modo>:<vblank>`: misura nelle immagini intermedie, salta a periodi alterni skin (1), draw (2) o entrambi (3). | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_INTERP_DUMP` | spento | `=<dir>`: scrive le immagini intermedie e i tick (PPM a mezza misura) per un tratto di partita. | `rt/gs/hw/gs_fast_interp.inl` |

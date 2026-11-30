@@ -126,10 +126,113 @@ Ci sono due pannelli a y 177..200: x −207..−75 a sinistra e 75..207 a destra
    - Immagini a mezza risoluzione HUD nostro contro HUD del gioco nello stesso vblank.
    - `tools/port_check.sh` IDENTICO a interruttore spento.
 
-## 8. Aperti
+## 8. Aperti (aggiornato con la fase 2b, §9)
 
-- Componenti 25–29: targhette, barre, didascalie ("Exhibition", nome dello stadio), sostituzioni, replay.
-- Colori delle squadre nel radar e da dove vengono.
-- Modi 1..3 del radar.
-- Lato e scambio dei gol nel secondo tempo (`0x591DCC`) dal vivo.
-- Formula esatta della y del segnalino.
+- Componenti 25–29: targhette in basso, barre, didascalie ("Exhibition", nome dello stadio), sostituzioni. Le
+  targhette e le barre sono identificate per elemento (§9.2) ma il loro contenuto resta disegnato dal gioco.
+- Modi 1..3 del radar: formula letta dal codice (§9.3), mai visti dal vivo (nessun cambio di modo nemmeno dopo il
+  gol); ricadono sul gioco.
+- Lato e scambio dei gol nel secondo tempo (`0x591DCC`) dal vivo: vedi §9.5.
+- Formula esatta della y del segnalino: ancora aperta; il segnalino resta disegnato dal gioco (ancorato da noi).
+- Elemento 81 della lista 4250 (86×34 a (100, −200), texture propria): compare solo durante il gol/replay
+  [I: il logo del replay]; lasciato al gioco senza ancora.
+
+## 9. Fase 2b fatta (30/11): `PES6_HUD=own`, l'HUD fatto da noi dai dati del gioco [F]
+
+Codice: `recomp/runtime/pes6_hud.cpp` (gioco), `GSDrawState::hostTag` e `GS::writeRegisterPacked` (runtime,
+`gs_frontend.cpp`), `finalPublishHud` (`gs_fast_interp.inl`). Interruttori: `PES6_HUD=own`, `PES6_HUD_CHECK=1`,
+`PES6_HUD_DUMP=<vb>` (`SWITCHES.md`).
+
+### 9.1 Come, senza cambiare la RAM del gioco
+
+- La funzione di disegno delle `PrimList` (`0x1ECAA0`) gira come sempre: rende residenti le texture (`0x145480`,
+  `0x138C10`, TEX0 nel record +0x10) e scrive il pacchetto. All'ingresso, per le due liste dell'HUD (scena 8,
+  layer 3, chiavi 4251/4250, tipo 1) si annotano il cursore del pacchetto e gli elementi che verranno scritti
+  (visibili e con il bit 1 di +0x11D spento: il disegno lo spegne dopo).
+- Prima che il pacchetto parta (ingresso della funzione di disegno successiva del layer, o dell'invio `0x1F5040`)
+  i blocchi degli elementi nostri vengono **riscritti al loro posto**, stessa dimensione: lo stato del gioco e lo
+  stato GS dopo il pacchetto non cambiano, cambiano solo i byte del pacchetto.
+- **Formato** [F, dump `PES6_HUD_DUMP`]: tag DMA CNT + VIF DIRECT/DIRECTHL, poi GIF PACKED A+D con PRIM 0x154
+  (TRISTRIP, TME, ABE, FST); per elemento 10 qword (`0x1ED030`): TEX0, RGBAQ (colore·128/255, Q 1,0), 4 × (UV,
+  XYZ3/XYZ3/XYZ2/XYZ2). XY = `trunc((2048 + x)·16) − 8`, `trunc((2048 + y·1,1429)·16) − 8` con x, y = angolo +
+  offset dell'elemento; Z quella del gioco. I caricamenti di texture nella stessa lista arrivano con tag DMA REF
+  (dati altrove).
+- **Ancora**: nel qword A+D del TEX0, bit 96..127 = `'HUD6'`, bit 72..79 = tag (bit 0..2 ancora: 1 sinistra,
+  2 destra, 3 centro 4:3, 4 sopra il 3D; bit 3 "disegnato da noi"; bit 4..7 gruppo). Il GS ignora quei bit; il front
+  end GS li tiene per i draw che seguono (`hostTag`, azzerato a ogni tag GIF e da un TEX0 senza tag) e il renderer fast
+  li mette nei bit 24..31 di `GSW_FOGCOL` (gli shader mascherano il colore della nebbia).
+- Lista non riconosciuta (numero di elementi ≠ 82/24, blocchi di forma diversa): lasciata com'è.
+
+### 9.2 Elementi: chi li disegna
+
+| Lista 4250 (82) | Ruolo | Chi |
+|---|---|---|
+| 0–15 | segnalino + numero del pad, 8 coppie | gioco, ancorato **sopra il 3D** (gruppo = pad) |
+| 16–23 | giocatore del pad sul radar, 14×14 UV (18,110) | **noi**: punto del giocatore del cursore del pad, colore del pad |
+| 24–45 | 22 punti del radar 10×10 UV (18,101) | **noi**: posizioni dei giocatori, ordine di disegno (§9.3) |
+| 46 | palla del radar 16×16 UV (1,101) | **noi** |
+| 47, 48 | barra del tiro sopra i pannelli (larghezza 0 a riposo) | gioco, ancorata sinistra/destra |
+| 49–56 | frecce dei giocatori fuori schermo | gioco, ancorate **sopra il 3D** (gruppi 8..15) |
+| 57–60 | stemmi delle squadre 24×24 con ombra | **noi** (texture della squadra dall'elemento) |
+| 61–64 | cifre del punteggio: unità sx, decine sx, unità dx, decine dx | **noi** per 0..9; decine: gioco |
+| 65 | etichetta del periodo 40×18 | **noi** (UV dalla tabella `0xCA8550 + periodo·8`) |
+| 66–69 | cronometro: unità minuti, decine minuti, unità secondi, decine secondi | **noi** (0..99 minuti) |
+| 70 | etichetta 102×19 sotto il cronometro (mai vista accesa) | gioco, ancorata a sinistra |
+| 71–75 / 76–80 | pannello sinistro / destro: nome (texture già scritta), ruolo, barra, indicatore, icona | gioco, ancorati |
+| 81 | 86×34 a (100,−200), solo durante gol/replay | gioco, senza ancora |
+
+| Lista 4251 (24) | Ruolo | Chi |
+|---|---|---|
+| 0, 1 | cornice del radar (specchiata) | **noi** |
+| 2 / 3 | separatore del punteggio / due punti del cronometro | **noi** |
+| 4–13 / 14–23 | sfondi, cornici e barre dei pannelli sinistro / destro (barre nascoste a riposo) | gioco, ancorati |
+
+### 9.3 HudState: da dove viene ogni dato [F]
+
+- Punteggio: `0xCCBD04`/`0xCCBD08` sono **s16** (0-1 si legge 0x00010001 come s32); minuti, secondi, periodo
+  `0xCCBD0C..14` s16. Verificato dal vivo con 0-0 e 0-1 (gol della CPU a vb≈21.300 in `cpu_vs_cpu.txt`, gol a
+  vb≈5.565 in `goal_then_start.txt` con le opzioni 4:3).
+- Radar (`0xC916B0`): per il modo m (`0xCCD8B0`) origine = (x0 + w/2, y0 + h) dal rettangolo `0xCA8990 + 16m`,
+  scale sx = c·(w/2)/a, sz = d·h/b (`0xCA89F0 + 8m`, `0xCA8A10 + 8m`): nel modo 0 danno esattamente (−0,5, 161) e
+  0,00434/0,00474. Punto = origine + (x·sx, z·sz) con x, z = giocatore +0xE0/+0xE8 (modi 2/3 scambiano gli assi,
+  §8). `0xC90910` (lista `0xCCD8D4..DC`) posiziona solo punti in più (vuota in partita).
+- **Ordine dei punti** (`0xC91AA8`): un contatore a `gp − 19152` cresce a ogni aggiornamento; ogni 16 aggiornamenti la
+  squadra disegnata sopra si alterna: fase 1 elementi 24..34 = id 1..11, fase 0 elementi 24..34 = id 12..22.
+- **Tempi**: il radar mostra le posizioni di inizio frame (letto più tardi sarebbero un tick avanti: la palla si
+  vedeva un frame avanti); i cursori dei pad invece si leggono al disegno (cambiano prima dell'aggiornamento del
+  radar).
+- Colori dei punti e del pad: quelli che il gioco ha messo nell'elemento (colore della squadra / del pad).
+
+### 9.4 Il controllore (`PES6_HUD_CHECK=1`) e i numeri
+
+Per ogni elemento disegnato da noi confronta i 10 qword del gioco con i nostri (bit di ancora esclusi) e riassume
+ogni 250 vblank per ruolo. Run deterministiche:
+
+| Run | Frame | Identici / disegnati |
+|---|---|---|
+| `mc_to_match_noentrance` fino a vb5200 | 751 | tutti i ruoli 100% tranne punti del radar 15.112/15.114 e giocatore del pad 682/687 |
+| `cpu_vs_cpu` fino al gol (vb≈21.000) | 14.449 | cronometro 57.544/57.544, punteggio 28.772/28.772, stemmi, periodo, cornice, palla 100%; punti 316.482/316.492; pad 14.320/14.386 |
+| `goal_then_start`, opzioni 4:3, gol e replay | 1.612 | punteggio 0-1 incluso 100%; punti 27.762/27.764; pad 1.251/1.262 |
+
+- Le differenze residue: punti del radar di 1/16 px in y su un angolo (ordine delle somme in float); giocatore del pad
+  nel frame in cui il cursore cambia giocatore (il gioco mostra il vecchio per un frame).
+- Durante gol e replay la lista 4250 scrive solo l'elemento 81 (con caricamenti di texture in REF): resta del gioco.
+
+### 9.5 Disposizione nel formato largo (presentatore, `PES6_FINAL`)
+
+- Triangoli con tag: 1/2 ai lati del quadro largo, 3 nel 4:3 centrato, 4 gruppo (stesso tag, scatole che si
+  toccano) con il centro dove il 3D stirato lo mostra (come i gruppi "in mezzo" della fase 2a).
+- In un'immagine con tag, il resto del 2D del gioco (menu di pausa, didascalie, replay) è il 4:3 centrato: niente più
+  gruppi indovinati nelle bande. **Il menu di pausa torna nel 4:3 centrale** (con la 2a si allargava a sinistra:
+  toccava la banda alta e il gruppo andava al lato sinistro).
+- Senza tag (`PES6_HUD` spento, replay, menu) tutto come prima.
+- 4:3 (`PES6_WIDE=0`): i tag non contano, l'HUD è byte per byte quello del gioco per gli elementi verificati.
+
+### 9.6 Verifiche
+
+- `tools/port_check.sh` con le opzioni spente: base, user, wide, native, replay IDENTICO.
+- Profilo nuovo `hud` (opzioni del profilo `wide` + `PES6_HUD=own` + controllore): immagini del target e contatori del
+  controllore, riferimento in `work/portcheck/ref/hud`.
+- Immagini d'uscita (mezza risoluzione, run deterministiche con presentatore fuori schermo): 16:9 in partita e
+  pausa, 16:10 in partita e pausa, 4:3 gol con il punteggio che passa a 0-1, replay e calcio d'inizio; 10 immagini
+  intermedie consecutive (h1) a 16:9: cronometro, punteggio, radar e pannelli presenti in tutte, nessuno sfarfallio.
