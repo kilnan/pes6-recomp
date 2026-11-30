@@ -213,9 +213,16 @@ ogni 250 vblank per ruolo. Run deterministiche:
 | `mc_to_match_noentrance` fino a vb5200 | 751 | tutti i ruoli 100% tranne punti del radar 15.112/15.114 e giocatore del pad 682/687 |
 | `cpu_vs_cpu` fino al gol (vb≈21.000) | 14.449 | cronometro 57.544/57.544, punteggio 28.772/28.772, stemmi, periodo, cornice, palla 100%; punti 316.482/316.492; pad 14.320/14.386 |
 | `goal_then_start`, opzioni 4:3, gol e replay | 1.612 | punteggio 0-1 incluso 100%; punti 27.762/27.764; pad 1.251/1.262 |
+| `cpu_vs_cpu` + START/CROSS, opzioni dell'utente 16:9, fino al secondo tempo (vb27.500) | 19.509 | 0-1, 0-2, intervallo, secondo tempo (periodo 1, lato 1, punteggio 2-0 scambiato): cronometro, punteggio, periodo, stemmi, cornice, palla 100%; punti 412.357/412.368; pad 18.656/18.744 |
+| tempo reale, carta dell'utente, config dell'utente, 450 s | 12.524 | cronometro 47.473/47.568, punti 253.610/261.624, palla 11.568/11.892, il resto 100% |
 
 - Le differenze residue: punti del radar di 1/16 px in y su un angolo (ordine delle somme in float); giocatore del pad
   nel frame in cui il cursore cambia giocatore (il gioco mostra il vecchio per un frame).
+- **In tempo reale** il nostro stato è a volte un tick avanti o indietro rispetto a quello che il componente ha messo
+  negli elementi (punti di 1/8 px, la cifra dei secondi che cambia un'immagine prima o dopo): l'istantanea di inizio
+  frame e la lettura al disegno non coincidono sempre con il momento dell'aggiornamento del componente quando il
+  gioco recupera tick. Invisibile a occhio; per l'identità esatta servirebbe leggere i dati all'aggiornamento del
+  componente (task `0xC8ADB0` in `game.ovl`).
 - Durante gol e replay la lista 4250 scrive solo l'elemento 81 (con caricamenti di texture in REF): resta del gioco.
 
 ### 9.5 Disposizione nel formato largo (presentatore, `PES6_FINAL`)
@@ -233,6 +240,13 @@ ogni 250 vblank per ruolo. Run deterministiche:
 - `tools/port_check.sh` con le opzioni spente: base, user, wide, native, replay IDENTICO.
 - Profilo nuovo `hud` (opzioni del profilo `wide` + `PES6_HUD=own` + controllore): immagini del target e contatori del
   controllore, riferimento in `work/portcheck/ref/hud`.
-- Immagini d'uscita (mezza risoluzione, run deterministiche con presentatore fuori schermo): 16:9 in partita e
-  pausa, 16:10 in partita e pausa, 4:3 gol con il punteggio che passa a 0-1, replay e calcio d'inizio; 10 immagini
-  intermedie consecutive (h1) a 16:9: cronometro, punteggio, radar e pannelli presenti in tutte, nessuno sfarfallio.
+- Immagini d'uscita (mezza risoluzione, run deterministiche con presentatore fuori schermo): 16:9 in partita, pausa,
+  gol (primo piano, replay, 0-1), highlights dell'intervallo e calcio d'inizio del secondo tempo (2-0 a lati
+  scambiati); 16:10 in partita e pausa; 4:3 gol con il punteggio che passa a 0-1, replay e calcio d'inizio; 10
+  immagini intermedie consecutive (h1) a 16:9: cronometro, punteggio, radar e pannelli presenti in tutte, nessuno
+  sfarfallio. Le immagini del target nostro con `PES6_HUD=own` sono identiche a quelle del profilo `wide` (l'HUD sta
+  fuori dal target) e le scene cadono agli stessi vblank.
+- Partita di controllo in tempo reale (headless, config dell'utente, copia della sua carta, camera 3, 450 s): 0
+  fallback al GS su 13.000 immagini, HUD agli angoli, menu di pausa nel 4:3 centrale.
+- Non verificato: modi 1..3 del radar (mai visti), decine del punteggio (10 gol), punteggio in partite non
+  "Exhibition" (liste con un numero di elementi diverso restano del gioco), tempi supplementari e rigori.
