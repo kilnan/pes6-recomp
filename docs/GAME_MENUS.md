@@ -347,8 +347,12 @@ limitano a 128): senza, la dissolvenza dal bianco dei loghi era grigia.
   card, loghi, title, nere), 2.486 con meno dell'1% di pixel oltre 16 livelli, 899 fra 1 e 3%, 332 oltre il 3%
   (massimo 8%: "Player Settings", impostazioni squadra, formazione: griglie fitte di celle). Le immagini delle
   differenze mostrano **solo i contorni** di pannelli, celle e glifi: MSAA ×4 del nostro target contro il GS senza
-  antialias. Un'immagine isolata (2D frame 3708, passaggio al pre-partita) tutta diversa in una run e non nella
-  ripetizione: [?].
+  antialias. Un'immagine isolata (passaggio al pre-partita) tutta diversa: **causa trovata**. È la prima immagine del
+  pre-partita: i suoi primi draw (in un submit) sono presi come immagine 2D, il 3D arriva in un submit successivo, e le
+  corse 3D non disegnano la copia GS della scena quando l'immagine precedente era entrata nel nostro target (scelta di
+  costo della 3.7). Il nostro target era giusto, il target GS no: il confronto lo vedeva, e se l'immagine fosse
+  ricaduta sul GS si sarebbe vista senza il 3D. Corretto: un'immagine con corse 2D e 3D disegna anche la copia GS del
+  3D; `menuCheck` scrive "it also has 3D runs" per queste immagini.
 - **0 immagini 2D ricadute sul GS** su 3.500 (run `mc_to_match_noentrance`), 0 draw rifiutati dopo i sotto-draw.
 - Immagini d'uscita a mezza risoluzione, 16:9 (nostro target): dialogo PAL e memory card (centrati), loghi KONAMI
   (fondo bianco allargato), title, menu principale (lista centrata, barra della categoria fino al bordo), "Player

@@ -63,4 +63,7 @@ namespace pes6
 
     // pes6_menus.cpp
     void installMenus(PS2Runtime &runtime);          // PES6_MENUS=own: anchors of the menus' 2D objects (phase 2c)
+
+    // pes6_movies.cpp
+    void installMovies(PS2Runtime &runtime);         // PES6_MOVIES=mac: movies decoded on the Mac (phase 2d)
 }

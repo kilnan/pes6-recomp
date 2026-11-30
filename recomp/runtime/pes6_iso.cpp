@@ -82,6 +82,18 @@ namespace pes6
         }
     }
 
+    // a file of the disc image by path (phase 2d, pes6_movies.cpp): its sector and size
+    bool isoLocate(const std::string &path, uint32_t &lsn, uint32_t &size)
+    {
+        IsoEntry e{};
+        const std::string image = PS2Runtime::getIoPaths().cdImage.string();
+        if (image.empty() || !isoFind(image, path, e) || e.dir)
+            return false;
+        lsn = e.lsn;
+        size = e.size;
+        return true;
+    }
+
     // int sceCdSearchFile(sceCdlFILE *fp, const char *name)   fp: u32 lsn, u32 size, char name[16], u8 date[8]
     void isoSearchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {

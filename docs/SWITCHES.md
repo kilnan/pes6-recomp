@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 325: utente 52, prova 63, diagnostica 189, interno 10, da rimuovere 11.
+Totale 327: utente 52, prova 65, diagnostica 189, interno 10, da rimuovere 11.
 
 ## utente (52)
 
@@ -71,7 +71,7 @@ Totale 325: utente 52, prova 63, diagnostica 189, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (63)
+## prova (65)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -92,6 +92,8 @@ Totale 325: utente 52, prova 63, diagnostica 189, interno 10, da rimuovere 11.
 | `PES6_LOCK` | spento | `=<pad>:<squadra>:<posto>[,...]`: blocca il cursore di un pad umano su un giocatore (prototipo undici umani). | `recomp/runtime/pes6_input.cpp` |
 | `PES6_LOCK_ALWAYS` | spento | Con PES6_LOCK: blocca anche durante i calci piazzati. | `recomp/runtime/pes6_input.cpp` |
 | `PES6_LOCK_CLAIM` | spento | Con PES6_LOCK: crea il cursore per un pad che il menu del gioco non ha messo in partita. | `recomp/runtime/pes6_input.cpp` |
+| `PES6_MOVIES` | spento | `=mac` (prototipo, fase 2d): il filmato introduttivo decodificato dal Mac (AVFoundation) e mostrato dal presentatore in 16:9, con il suo audio; il gioco aspetta, un tasto lo salta (docs/GAME_MOVIES.md). | `recomp/runtime/pes6_movies.cpp` |
+| `PES6_MOVIE_CACHE` | ~/Library/Caches/PES6 Recomp | Con PES6_MOVIES=mac: cartella dove si copia una volta il filmato dall'immagine del disco. | `recomp/runtime/pes6_movies.cpp` |
 | `PES6_NATIVE_STRIP` | acceso | `=0`: col renderer fast manda tutto il pacchetto GIF invece della strip diretta al GS. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_NATIVE_UNPACK_CACHE` | acceso | `=0` spegne la cache degli unpack dei blocchi di vertici del layer nativo. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_OT_HIDETAIL` | spento | Studio: col nostro target, texture a palette in pagine disegnate (riflessi) decodificate dalla memoria locale. | `rt/gs/hw/gs_fast_metal.mm` |

@@ -9897,10 +9897,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..bd4b31b
+index 0000000..832be5c
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2082 @@
+@@ -0,0 +1,2152 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -10966,6 +10966,74 @@ index 0000000..bd4b31b
 +    }
 +}
 +
++// phase 2d (gs_hw_movie.inl): while a movie decoded on the Mac plays, the presenter shows its newest picture, fitted
++// to the drawable at the movie's display aspect (black around it), and nothing of the game
++CVMetalTextureCacheRef m_movieCache = nullptr;
++uint64_t m_movieSerial = ~0ull;
++bool movieDraw(id<MTLTexture> dt, id<CAMetalDrawable> d)
++{
++    if (!gsHwMoviePlaying() || !m_otShowPipe || !dt)
++        return false;
++    pes6movie::State &s = pes6movie::st();
++    CVPixelBufferRef pb = nullptr;
++    uint64_t serial = 0;
++    {
++        std::lock_guard<std::mutex> lock(s.m);
++        if (s.cur)
++        {
++            pb = s.cur;
++            CVPixelBufferRetain(pb);
++            serial = s.serial;
++        }
++    }
++    if (!pb)
++        return true; // (not yet decoded: the screen keeps what it has)
++    if (serial == m_movieSerial && d == nil)
++    {
++        CVPixelBufferRelease(pb);
++        return true;
++    }
++    if (!m_movieCache)
++        CVMetalTextureCacheCreate(kCFAllocatorDefault, nullptr, m_dev, nullptr, &m_movieCache);
++    CVMetalTextureRef ct = nullptr;
++    const size_t w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb);
++    if (!m_movieCache || CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, m_movieCache, pb, nullptr, MTLPixelFormatBGRA8Unorm, w, h, 0, &ct) != kCVReturnSuccess)
++    {
++        CVPixelBufferRelease(pb);
++        return true;
++    }
++    id<MTLTexture> mt = CVMetalTextureGetTexture(ct);
++    const float dw = float(dt.width), dh = float(dt.height), asp = float(s.aspect);
++    const float sc = std::min(dw / asp, dh);
++    float r[4] = {(dw - sc * asp) * 0.5f, (dh - sc) * 0.5f, sc * asp, sc};
++    id<MTLCommandBuffer> cmd = [m_iQueue commandBuffer];
++    MTLRenderPassDescriptor *sp = [MTLRenderPassDescriptor renderPassDescriptor];
++    sp.colorAttachments[0].texture = dt;
++    sp.colorAttachments[0].loadAction = MTLLoadActionClear;
++    sp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
++    sp.colorAttachments[0].storeAction = MTLStoreActionStore;
++    id<MTLRenderCommandEncoder> se = [cmd renderCommandEncoderWithDescriptor:sp];
++    [se setViewport:(MTLViewport){double(r[0]), double(r[1]), double(r[2]), double(r[3]), 0.0, 1.0}];
++    [se setRenderPipelineState:m_otShowPipe];
++    [se setFragmentTexture:mt atIndex:0];
++    [se setFragmentBytes:r length:sizeof(r) atIndex:0];
++    [se drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++    [se endEncoding];
++    finalDumpOutput(cmd, dt, m_lastFrameVb.load());
++    if (d)
++        [cmd presentDrawable:d];
++    CVMetalTextureRef keepCt = ct;
++    CVPixelBufferRef keepPb = pb;
++    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
++      CFRelease(keepCt);
++      CVPixelBufferRelease(keepPb);
++    }];
++    [cmd commit];
++    if (serial != m_movieSerial)
++        s.shown.fetch_add(1);
++    m_movieSerial = serial;
++    return true;
++}
 +// one displayed frame for presentation time P into dt (presented when d is set)
 +void interpFrame(double P, id<MTLTexture> dt, id<CAMetalDrawable> d)
 +{
@@ -10999,6 +11067,8 @@ index 0000000..bd4b31b
 +            ++m_iLive->dropped;
 +            return; // (a display link drawable not presented goes back when released)
 +        }
++        if (movieDraw(dt, d))
++            return; // (phase 2d: a movie decoded on the Mac is on screen instead of the game's picture)
 +        const auto c0 = std::chrono::steady_clock::now();
 +        std::shared_ptr<ITick> t;
 +        {
@@ -12094,10 +12164,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..96379e7
+index 0000000..b6f424e
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4622 @@
+@@ -0,0 +1,4623 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -12210,6 +12280,7 @@ index 0000000..96379e7
 +{
 +    return g_pes6LastFrame2D.load(std::memory_order_relaxed);
 +}
++#include "gs_hw_movie.inl" // phase 2d: movies decoded on the Mac
 +static bool pes6WideSource()
 +{
 +    return g_pes6WideSourceK.load(std::memory_order_relaxed) > 0.0f;
@@ -17309,10 +17380,10 @@ index 0000000..5311647
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..170ed39
+index 0000000..92255c7
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,1251 @@
+@@ -0,0 +1,1260 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -17916,7 +17987,7 @@ index 0000000..170ed39
 +}
 +bool m_menuFrameOwn = false; // the current frame has a draw of ours (3D): not a 2D frame
 +TargetP m_menuFrameT;        // the frame target (the source of the last copy to the display)
-+bool m_otFrameMenu = false;
++bool m_otFrameMenu = false, m_otFrame3D = false; // (this frame had runs of a 2D frame / of 3D)
 +id<MTLBuffer> m_menuCst = nil;
 +std::vector<std::pair<uint32_t, uint32_t>> m_menuSubs; // this submit's sub-draws into our target: {first vertex, count}
 +uint64_t m_statMenuRuns = 0, m_statMenuFrames = 0, m_statMenuFallback = 0, m_statMenuDraws = 0, m_statMenuRefused = 0, m_statMenuTris[6] = {};
@@ -18075,7 +18146,7 @@ index 0000000..170ed39
 +      }
 +    }];
 +}
-+void menuCheck(id<MTLCommandBuffer> cmd)
++void menuCheck(id<MTLCommandBuffer> cmd, bool mixed = false)
 +{
 +    static const uint64_t every = std::getenv("PES6_MENUS_CHECK") ? std::strtoull(std::getenv("PES6_MENUS_CHECK"), nullptr, 10) : 0u;
 +    if (!every || m_statMenuFrames % every != 0u || !m_otGsFrame)
@@ -18100,6 +18171,8 @@ index 0000000..170ed39
 +    [e endEncoding];
 +    const uint64_t k = m_statMenuFrames;
 +    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
++      if (mixed)
++          std::fprintf(stderr, "[own:menus] check 2D frame %llu: it also has 3D runs (the first frame of a 3D scene)\n", (unsigned long long)k);
 +      const uint8_t *pa = static_cast<const uint8_t *>([ba contents]), *pb = static_cast<const uint8_t *>([bb contents]);
 +      uint64_t sum = 0, over16 = 0, over48 = 0;
 +      for (NSUInteger i = 0; i < w * h; ++i)
@@ -18177,6 +18250,7 @@ index 0000000..170ed39
 +        m_otFrameBad = false;
 +        m_otFrameDrewGs = false;
 +        m_otFrameMenu = false;
++        m_otFrame3D = false;
 +        if (m_otHdFrame)
 +        {
 +            static int told = 0;
@@ -18188,9 +18262,11 @@ index 0000000..170ed39
 +    }
 +    m_otLastBad.store(false);
 +    m_otFrameDrewGs = false;
++    const bool mixed = m_otFrameMenu && m_otFrame3D;
++    m_otFrame3D = false;
 +    if (m_otFrameMenu)
 +    {
-+        menuCheck(cmd);
++        menuCheck(cmd, mixed);
 +        menuDump(cmd);
 +        ++m_statMenuFrames;
 +        m_otFrameMenu = false;
@@ -18388,7 +18464,11 @@ index 0000000..170ed39
 +        // glares sampled from drawn textures), skipped otherwise (every frame starts with a clear). A frame that does
 +        // not fit right after one that did repeats our previous frame. PES6_OT_KEEPGS=1: always drawn.
 +        static const bool keepGs = std::getenv("PES6_OT_KEEPGS") != nullptr;
-+        if (!keepGs && !m_otLastBad.load())
++        m_otFrame3D = true;
++        // (phase 2c: a frame whose first draws were taken as a 2D frame, in an earlier submit, and that turns out to
++        // have 3D, the first frame of the pre-match: its GS target already holds the 2D part, so it gets the 3D too,
++        // else a fall back to the GS picture would show it without the 3D)
++        if (!keepGs && !m_otLastBad.load() && !m_otFrameMenu)
 +            return;
 +        m_otFrameDrewGs = true;
 +    }
@@ -18696,6 +18776,137 @@ index 0000000..f069b96
 +// The same device with the session-35 shader (gs_hw_shader_ref.h), for PS2X_GS_VERIFY=gpu.
 +Device *CreateMetalDeviceReference();
 +} // namespace GSHw
+diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_movie.inl b/ps2xRuntime/src/lib/gs/hw/gs_hw_movie.inl
+new file mode 100644
+index 0000000..84bbb4d
+--- /dev/null
++++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_movie.inl
+@@ -0,0 +1,125 @@
++// pes6-recomp phase 2d (docs/GAME_MOVIES.md): a movie decoded on the Mac. The game side (recomp/runtime/pes6_movies.cpp)
++// hands over a file AVFoundation can open (the disc's MPEG-2 program stream) and its display aspect; a thread decodes
++// it with AVAssetReader (BGRA) at its own pace, and the presenter shows the newest due picture in place of the game's
++// (FastRenderer::movieDraw), fitted to the drawable at that aspect. Opt-in: nothing here runs unless a movie is played.
++#import <AVFoundation/AVFoundation.h>
++#import <CoreMedia/CoreMedia.h>
++#import <CoreVideo/CoreVideo.h>
++
++namespace pes6movie
++{
++    struct State
++    {
++        std::mutex m;
++        CVPixelBufferRef cur = nullptr; // the picture to show now (retained)
++        uint64_t serial = 0;            // bumped at each new picture
++        std::atomic<bool> playing{false}, stop{false};
++        std::atomic<uint64_t> shown{0};
++        double aspect = 16.0 / 9.0;
++    };
++    inline State &st()
++    {
++        static State s;
++        return s;
++    }
++}
++
++bool gsHwMoviePlay(const char *path, double displayAspect)
++{
++    using namespace pes6movie;
++    State &s = st();
++    if (s.playing.load())
++        return false;
++    NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
++    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
++    NSArray<AVAssetTrack *> *tracks = [asset tracksWithMediaType:AVMediaTypeVideo];
++    if (tracks.count == 0)
++    {
++        std::fprintf(stderr, "[movie] %s: no video track AVFoundation can read\n", path);
++        return false;
++    }
++    NSError *err = nil;
++    AVAssetReader *reader = [AVAssetReader assetReaderWithAsset:asset error:&err];
++    AVAssetReaderTrackOutput *out = [AVAssetReaderTrackOutput
++        assetReaderTrackOutputWithTrack:tracks[0]
++                         outputSettings:@{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
++                                          (id)kCVPixelBufferMetalCompatibilityKey : @YES}];
++    if (!reader || ![reader canAddOutput:out])
++    {
++        std::fprintf(stderr, "[movie] %s: no reader (%s)\n", path, err ? [[err localizedDescription] UTF8String] : "?");
++        return false;
++    }
++    [reader addOutput:out];
++    if (![reader startReading])
++    {
++        std::fprintf(stderr, "[movie] %s: cannot start reading\n", path);
++        return false;
++    }
++    s.aspect = displayAspect > 0.1 ? displayAspect : 16.0 / 9.0;
++    s.stop.store(false);
++    s.shown.store(0);
++    s.playing.store(true);
++    std::fprintf(stderr, "[movie] playing %s on the Mac (AVFoundation), shown at %.4f\n", path, s.aspect);
++    std::thread([reader, out] {
++        State &s = st();
++        @autoreleasepool
++        {
++            const auto t0 = std::chrono::steady_clock::now();
++            double first = -1.0;
++            uint64_t n = 0;
++            while (!s.stop.load())
++            {
++                CMSampleBufferRef sb = [out copyNextSampleBuffer];
++                if (!sb)
++                    break;
++                CVImageBufferRef ib = CMSampleBufferGetImageBuffer(sb);
++                const double pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb));
++                if (first < 0.0)
++                    first = pts;
++                // wait until it is due (the movie's own clock from the first picture)
++                while (!s.stop.load())
++                {
++                    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
++                    const double due = pts - first;
++                    if (now >= due)
++                        break;
++                    std::this_thread::sleep_for(std::chrono::microseconds(int64_t(std::min(0.005, due - now) * 1e6)));
++                }
++                if (ib)
++                {
++                    CVPixelBufferRetain(ib);
++                    std::lock_guard<std::mutex> lock(s.m);
++                    if (s.cur)
++                        CVPixelBufferRelease(s.cur);
++                    s.cur = ib;
++                    ++s.serial;
++                    ++n;
++                }
++                CFRelease(sb);
++            }
++            [reader cancelReading];
++            std::fprintf(stderr, "[movie] %llu pictures decoded and handed to the presenter%s\n", (unsigned long long)n,
++                         s.stop.load() ? " (stopped)" : "");
++        }
++        {
++            std::lock_guard<std::mutex> lock(s.m);
++            if (s.cur)
++                CVPixelBufferRelease(s.cur);
++            s.cur = nullptr;
++        }
++        s.playing.store(false);
++    }).detach();
++    return true;
++}
++bool gsHwMoviePlaying()
++{
++    return pes6movie::st().playing.load();
++}
++void gsHwMovieStop()
++{
++    pes6movie::st().stop.store(true);
++}
++uint64_t gsHwMovieShown()
++{
++    return pes6movie::st().shown.load();
++}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_nodevice.cpp b/ps2xRuntime/src/lib/gs/hw/gs_hw_nodevice.cpp
 new file mode 100644
 index 0000000..5c28cd8
@@ -18716,10 +18927,10 @@ index 0000000..5c28cd8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
 new file mode 100644
-index 0000000..ca5a54e
+index 0000000..558c95b
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,58 @@
 +// pes6-recomp patch (session 37): presentation that does not wait for the GPU. Private to the runtime (not seen by
 +// the generated code).
 +#pragma once
@@ -18772,6 +18983,12 @@ index 0000000..ca5a54e
 +void gsHwSetWideSource(float k);
 +// pes6-recomp (phase 2c, PES6_MENUS): whether the newest game frame was a 2D frame (no draw of ours: menus, results)
 +bool gsHwLastFrame2D();
++// pes6-recomp phase 2d (gs_hw_movie.inl): a movie decoded on the Mac with AVFoundation, shown by the presenter in place
++// of the game's picture at displayAspect until it ends or gsHwMovieStop; false when the file cannot be decoded
++bool gsHwMoviePlay(const char *path, double displayAspect);
++bool gsHwMoviePlaying();
++void gsHwMovieStop();
++uint64_t gsHwMovieShown(); // pictures shown so far
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp b/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp
 new file mode 100644
 index 0000000..0f4411d

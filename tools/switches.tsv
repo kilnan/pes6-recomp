@@ -83,6 +83,8 @@ PES6_MENUS_DUMP_EVERY	diagnostica	500	Con PES6_MENUS_DUMP: una ogni n immagini 2
 PES6_MENUS_DUMP_FROM	diagnostica	0	Con PES6_MENUS_DUMP: prima immagine 2D da salvare.
 PES6_MENUS_LOG	diagnostica	spento	`=<vb>`: ogni <vb> vblank gli oggetti 2D di un'immagine con riquadro e ancora ([pes6:menus]); nel renderer anche i draw 2D rifiutati ([own:menus]).
 PES6_MENU_PROBE	diagnostica	spento	`=<vblank>`: verifica dal vivo dei dati dei menu (sprite di layout, testi, font, banche caricate; pes6_menu_types.h, docs/GAME_MENUS.md §6), un resoconto ogni n vblank.
+PES6_MOVIES	prova	spento	`=mac` (prototipo, fase 2d): il filmato introduttivo decodificato dal Mac (AVFoundation) e mostrato dal presentatore in 16:9, con il suo audio; il gioco aspetta, un tasto lo salta (docs/GAME_MOVIES.md).
+PES6_MOVIE_CACHE	prova	~/Library/Caches/PES6 Recomp	Con PES6_MOVIES=mac: cartella dove si copia una volta il filmato dall'immagine del disco.
 PES6_NATIVE	utente	spento (app: all)	Rendering nativo di palla, ombre, giocatori, stadio (lista o `all`); `off` = tutto emulato.
 PES6_NATIVE_GPU	utente	spento	Disegno diretto su GPU degli oggetti nativi: `1` oggetti nativi, `all` anche i triangoli emulati.
 PES6_NATIVE_OUTHASH	diagnostica	spento	`=<file>`: una riga per parte preparata con l'hash FNV-1a dei vertici emessi.

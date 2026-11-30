@@ -16,7 +16,7 @@ foreach(img IN LISTS PES6_IMAGES)
     include_directories("${PES6_ROOT}/work/gen/${img}/src")
 endforeach()
 
-add_executable(pes6_headless harness/main.cpp runtime/pes6_images.cpp runtime/pes6_overrides.cpp runtime/pes6_hle.cpp runtime/pes6_pacing.cpp runtime/pes6_camera.cpp runtime/pes6_scene.cpp runtime/pes6_input.cpp runtime/pes6_probes.cpp runtime/pes6_iopprobe.cpp runtime/pes6_gameprobe.cpp runtime/pes6_menuprobe.cpp runtime/pes6_hud.cpp runtime/pes6_menus.cpp runtime/pes6_iso.cpp runtime/pes6_audio.cpp runtime/pes6_state.cpp runtime/pes6_mtap.cpp ${GEN_SOURCES})
+add_executable(pes6_headless harness/main.cpp runtime/pes6_images.cpp runtime/pes6_overrides.cpp runtime/pes6_hle.cpp runtime/pes6_pacing.cpp runtime/pes6_camera.cpp runtime/pes6_scene.cpp runtime/pes6_input.cpp runtime/pes6_probes.cpp runtime/pes6_iopprobe.cpp runtime/pes6_gameprobe.cpp runtime/pes6_menuprobe.cpp runtime/pes6_hud.cpp runtime/pes6_menus.cpp runtime/pes6_movies.cpp runtime/pes6_iso.cpp runtime/pes6_audio.cpp runtime/pes6_state.cpp runtime/pes6_mtap.cpp ${GEN_SOURCES})
 # phase 3, IOP and audio (docs/IOP_AUDIO.md): unused modules not loaded, the CRI renderer on the host
 target_sources(pes6_headless PRIVATE runtime/pes6_iopmods.cpp runtime/pes6_audio_cri.cpp)
 # Native rendering layer (docs/NATIVE_PORT.md): built in by default (runtime switch PES6_NATIVE=off turns it off);
@@ -46,6 +46,7 @@ target_link_libraries(pes6_headless PRIVATE
     "-framework Cocoa" "-framework IOKit" "-framework CoreVideo" "-framework OpenGL"
     "-framework CoreAudio" "-framework AudioToolbox" "-framework CoreFoundation"
     "-framework Metal" "-framework QuartzCore" "-framework GameController" "-framework Foundation"
+    "-framework AVFoundation" "-framework CoreMedia" # phase 2d: movies decoded on the Mac (gs_hw_movie.inl)
     z) # zlib: gzip RAM images of pes6_state.cpp (PES6_STATE_RAMDUMP)
 
 # GS trace replayer (session 44, docs/GS_RECORD_REPLAY.md): not built by default; `ninja -C work/harness-build gs_replay`.
@@ -63,4 +64,5 @@ target_link_libraries(gs_replay PRIVATE
     "-framework Cocoa" "-framework IOKit" "-framework CoreVideo" "-framework OpenGL"
     "-framework CoreAudio" "-framework AudioToolbox" "-framework CoreFoundation"
     "-framework Metal" "-framework QuartzCore" "-framework GameController" "-framework Foundation"
+    "-framework AVFoundation" "-framework CoreMedia"
     z)
