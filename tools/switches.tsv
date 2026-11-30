@@ -33,7 +33,8 @@ PES6_GAME_PROBE	diagnostica	spento	`=cam,2d,2d+,hud`: verifica dal vivo dei dati
 PES6_GAME_PROBE_EVERY	diagnostica	250	Con PES6_GAME_PROBE: un resoconto ogni n vblank.
 PES6_GRAIN_AB	diagnostica	spento	`=<vblank>`: misura A/B, grana dell'erba accesa e spenta a turno.
 PES6_GS_NORASTER	prova	spento	Fase 2e (opt-in): mentre l'immagine più recente viene dal nostro target, il GS emulato non rasterizza la copia al display, il secondo disegno dei frame 2D (menu) né i draw a solo alfa; caricamenti, CLUT e trasferimenti restano (docs/GS_OFF.md).
-PES6_GS_RASTER_LOG	diagnostica	spento	Fase 2e: una riga [gs:raster] ogni 500 immagini con quello che il GS emulato rasterizza ancora (draw/vertici per motivo) e le immagini senza rasterizzazione GS (docs/GS_OFF.md).
+PES6_GS_RASTER_LOG	diagnostica	spento	Fase 2e: (`=1`, o `=after` che con PES6_OT_DUMP_HD salva anche le immagini con un draw rasterizzato dopo le corse) una riga [gs:raster] ogni 500 immagini con quello che il GS emulato rasterizza ancora (draw/vertici per motivo) e le immagini senza rasterizzazione GS (docs/GS_OFF.md).
+PES6_GS_READBACK_DUMP	diagnostica	spento	Fase 2e: `=<file>` accoda ogni lettura local->host del gioco (intestazione + byte), per vedere cosa rilegge (il fermo immagine dopo l'ingresso).
 PES6_GS_RECORD_SCENE	diagnostica	spento	`=<scena>[.<liv1>][+<vblank>]`: con PS2X_GS_RECORD_START=armed avvia la registrazione GS a quella scena.
 PES6_GS_RENDERER	utente	exact (app: fast)	Renderer GS: `fast` (stile PCSX2, buffer in texture GPU) o `exact` (riferimento, più lento).
 PES6_HARNESS_BUILD	prova	work/harness-build	play.sh: cartella di build dell'harness da usare (es. una build di prova).

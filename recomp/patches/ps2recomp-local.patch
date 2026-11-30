@@ -6881,7 +6881,7 @@ index 0000000..d3311c9
 +    return true;
 +}
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f0ad507..74649ad 100644
+index f0ad507..808da12 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -1,4 +1,5 @@
@@ -7641,7 +7641,25 @@ index f0ad507..74649ad 100644
                                    dsax + (secondPixel % rrw),
                                    m_transfer.trxpos.dsay + (secondPixel / rrw),
                                    (packed >> 4u) & 0x0Fu);
-@@ -1978,3 +2501,472 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -1692,6 +2215,17 @@ void GSCpuBackend::PerformLocalToHostTransfer()
+ 
+     m_transferState.copiedPixels = total;
+     m_transferState.localToHostPendingBytes = m_localToHostBuffer.size();
++    // pes6-recomp phase 2e (docs/GS_OFF.md): PES6_GS_READBACK_DUMP=<file> appends every local->host read (a 12-byte
++    // header: sbp, sbw|spsm<<8, ssax, ssay, rrw, rrh as u16; then the bytes), to see what the game reads back
++    if (const char *dump = std::getenv("PES6_GS_READBACK_DUMP"); dump && *dump)
++        if (std::FILE *f = std::fopen(dump, "ab"))
++        {
++            const uint16_t h[6] = {uint16_t(m_transfer.bitbltbuf.sbp), uint16_t(sbw | (uint32_t(spsm) << 8)), uint16_t(m_transfer.trxpos.ssax),
++                                   uint16_t(m_transfer.trxpos.ssay), uint16_t(rrw), uint16_t(rrh)};
++            std::fwrite(h, sizeof h, 1, f);
++            std::fwrite(m_localToHostBuffer.data(), 1, m_localToHostBuffer.size(), f);
++            std::fclose(f);
++        }
+ }
+ 
+ uint32_t GSCpuBackend::ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes)
+@@ -1978,3 +2512,472 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      result.sourceFbp = selected.fbp;
      return result;
  }
@@ -12235,10 +12253,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..7fdb52d
+index 0000000..96a24cd
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4650 @@
+@@ -0,0 +1,4700 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -14082,6 +14100,14 @@ index 0000000..7fdb52d
 +        {
 +            PageSet all;
 +            all.set();
++            {
++                // (phase 2e: the game reading local memory back, e.g. the freeze frame after the entrance)
++                static int told = 0;
++                if (told++ < 6 && (rasterLogOn() || noRasterOn()))
++                    std::fprintf(stderr, "[gs:raster] local->host read: sbp 0x%x sbw %u psm %u at %u,%u size %ux%u (display copies filled from our picture %llu, our frames %llu)\n",
++                                 unsigned(b.sbp), unsigned(b.sbw), unsigned(b.spsm), unsigned(c.trxpos.ssax), unsigned(c.trxpos.ssay),
++                                 unsigned(c.trxreg.rrw), unsigned(c.trxreg.rrh), (unsigned long long)m_nrFills, (unsigned long long)(m_statOtFrames + m_statOtFallback + m_statMenuFrames));
++            }
 +            m_waitSite = 4;
 +            cpuReads(all);
 +            m_waitSite = 0;
@@ -16304,6 +16330,30 @@ index 0000000..7fdb52d
 +                        {
 +                            const bool toDisplay = (m_states[st0 + GSW_FRAME] & 511u) == gsHwDisplayFbp();
 +                            const int why = toDisplay ? RsDisplay : op.menuLean ? RsMenu : (alphaOnly && m_otGsFrame && op.t == m_otGsFrame) ? RsAlpha : -1;
++                            if (why == RsDisplay && !m_nrFilled && m_nrLastPub && m_nrFillPipe)
++                            {
++                                // the frame's copy to the display, once: our published picture into the display buffer
++                                endRender();
++                                endCompute();
++                                m_nrFilled = true;
++                                ++m_nrFills;
++                                const uint32_t fw = m_otGsFrame ? m_otGsFrame->w : op.t->w, fh = m_otGsFrame ? m_otGsFrame->h : op.t->h;
++                                const double vw = double(std::min(fw, op.t->w)) * m_scale, vh = double(std::min(fh, op.t->h)) * m_scale;
++                                MTLRenderPassDescriptor *fp = [MTLRenderPassDescriptor renderPassDescriptor];
++                                fp.colorAttachments[0].texture = op.t->tex;
++                                fp.colorAttachments[0].loadAction = MTLLoadActionLoad;
++                                fp.colorAttachments[0].storeAction = MTLStoreActionStore;
++                                id<MTLRenderCommandEncoder> fe = [cmd renderCommandEncoderWithDescriptor:fp];
++                                const float r[4] = {0.0f, 0.0f, float(vw), float(vh)};
++                                [fe setViewport:(MTLViewport){0.0, 0.0, vw, vh, 0.0, 1.0}];
++                                [fe setRenderPipelineState:m_nrFillPipe];
++                                [fe setFragmentTexture:m_nrLastPub atIndex:0];
++                                [fe setFragmentBytes:r length:sizeof(r) atIndex:0];
++                                const uint32_t tpsm = op.t->psm;
++                                [fe setFragmentBytes:&tpsm length:sizeof(tpsm) atIndex:1];
++                                [fe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++                                [fe endEncoding];
++                            }
 +                            if (why >= 0)
 +                            {
 +                                ++m_rasterSkipped[why];
@@ -16312,8 +16362,26 @@ index 0000000..7fdb52d
 +                            }
 +                        }
 +                        if (rasterLogOn())
-+                            rasterNote(op.menuFrame ? RwMenu : !m_otGsFrame ? RwNoFrame : op.t != m_otGsFrame ? RwOther : alphaOnly ? RwAlpha
-+                                       : op.own ? RwInPlace : m_rasterSeenRun ? RwAfter : RwSeed, op.vCount);
++                        {
++                            const RasterWhy why = op.menuFrame ? RwMenu : !m_otGsFrame ? RwNoFrame : op.t != m_otGsFrame ? RwOther : alphaOnly ? RwAlpha
++                                                  : op.own ? RwInPlace : m_rasterSeenRun ? RwAfter : RwSeed;
++                            rasterNote(why, op.vCount);
++                            static const bool askAfter = std::strcmp(std::getenv("PES6_GS_RASTER_LOG"), "after") == 0;
++                            if (why == RwAfter && askAfter)
++                                m_rasterAskDump = true; // (PES6_OT_DUMP_HD: dump this frame's pair)
++                            // (the first few of the rarer reasons, with their state: what they are)
++                            static int told[RwCount] = {};
++                            if (why != RwMenu && why != RwSceneCopy && told[why]++ < 6 && st0 < m_states.size())
++                            {
++                                const uint32_t *w = &m_states[st0];
++                                std::fprintf(stderr, "[gs:raster] %s draw: %s %u vertices, target bp %u psm %u w %u, frame=0x%x test=0x%x alpha=0x%x flags=0x%x "
++                                                     "tex0=0x%x fbmsk=0x%x lastBad=%d\n",
++                                             why == RwAfter ? "after" : why == RwOther ? "other-target" : why == RwSeed ? "seed" : why == RwNoFrame ? "no-frame-yet" : "other",
++                                             op.own ? "ours in place" : op.lean ? "GS lean" : "GS", op.vCount, op.t ? op.t->bp : 0u, op.t ? op.t->psm : 0u,
++                                             op.t ? op.t->w : 0u, w[GSW_FRAME], w[GSW_TEST], w[GSW_ALPHA], w[GSW_FLAGS], w[GSW_TEX0A], w[GSW_FBMSK],
++                                             m_otLastBad.load() ? 1 : 0);
++                            }
++                        }
 +                    }
 +                    if (op.kind == Op::Draw)
 +                    {
@@ -16891,10 +16959,10 @@ index 0000000..7fdb52d
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
 new file mode 100644
-index 0000000..5311647
+index 0000000..d351247
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
-@@ -0,0 +1,581 @@
+@@ -0,0 +1,593 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1, PES6_RENDERER=own:players): our shading for the lit model parts the GPU
 +// transforms (native_skin): light per pixel with the game's formula and the interpolated normal, float colour, mipmapped
 +// trilinear/anisotropic texture; then the same GS pixel pipeline as lean_fs (alpha test, emulated Z, GS blend) on the
@@ -17475,13 +17543,25 @@ index 0000000..5311647
 +    const float2 q = (in.pos.xy - r.xy) / r.zw;
 +    return float4(t.sample(s, q).xyz, 1.0);
 +}
++// phase 2e (PES6_GS_NORASTER): the published target into a GS target (R32Uint, the pixel packed in the target's format:
++// 16-bit 5551 or 32-bit RGBA, alpha 1.0 = 0x80), rectangle r as above
++fragment uint nr_fill_fs(OwnTri in [[stage_in]], texture2d<float> t [[texture(0)]], constant float4 &r [[buffer(0)]],
++                         constant uint &psm [[buffer(1)]])
++{
++    constexpr sampler s(filter::linear, address::clamp_to_edge);
++    const float2 q = (in.pos.xy - r.xy) / r.zw;
++    const uint3 c = uint3(round(saturate(t.sample(s, q).xyz) * 255.0));
++    if ((psm & 0xFu) == 2u || (psm & 0xFu) == 10u)
++        return (c.r >> 3u) | ((c.g >> 3u) << 5u) | ((c.b >> 3u) << 10u) | 0x8000u;
++    return c.r | (c.g << 8u) | (c.b << 16u) | (0x80u << 24u);
++}
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..6d0e36f
+index 0000000..b42bfe7
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,1322 @@
+@@ -0,0 +1,1341 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -17951,6 +18031,12 @@ index 0000000..6d0e36f
 +    v.fragmentFunction = [lib newFunctionWithName:@"own_tshow_fs"];
 +    v.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
 +    m_otShowPipe = [m_dev newRenderPipelineStateWithDescriptor:v error:&e];
++    // (phase 2e, PES6_GS_NORASTER: the same into a GS target, packed in its format: our picture as the copy to the display)
++    v.fragmentFunction = [lib newFunctionWithName:@"nr_fill_fs"];
++    v.colorAttachments[0].pixelFormat = MTLPixelFormatR32Uint;
++    m_nrFillPipe = [m_dev newRenderPipelineStateWithDescriptor:v error:&e];
++    v.fragmentFunction = [lib newFunctionWithName:@"own_tshow_fs"];
++    v.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
 +    // (the same over the GS picture with a constant alpha: the cross-fade when the frames start coming from our target)
 +    v.colorAttachments[0].blendingEnabled = YES;
 +    v.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorBlendAlpha;
@@ -18101,6 +18187,13 @@ index 0000000..6d0e36f
 +}
 +enum RasterSkip { RsDisplay, RsMenu, RsAlpha, RsCount };
 +uint64_t m_rasterSkipped[RsCount] = {}, m_rasterSkippedVerts[RsCount] = {};
++// the copy to the display is not rasterized, but the display buffer still gets the frame: our published picture scaled
++// into it (one quad, m_nrFillPipe), so what the game reads back from it (the freeze frame after the entrance, textures
++// taken from it) is the picture that was shown
++id<MTLRenderPipelineState> m_nrFillPipe = nil;
++id<MTLTexture> m_nrLastPub = nil;
++bool m_nrFilled = true;
++uint64_t m_nrFills = 0;
 +static bool rasterLogOn()
 +{
 +    static const bool on = [] { const char *e = std::getenv("PES6_GS_RASTER_LOG"); return e && *e && std::strcmp(e, "0") != 0; }();
@@ -18108,7 +18201,7 @@ index 0000000..6d0e36f
 +}
 +uint64_t m_rasterDraws[RwCount] = {}, m_rasterVerts[RwCount] = {};
 +uint64_t m_rasterFrames = 0, m_rasterFramesClean = 0;
-+bool m_rasterSeenRun = false, m_rasterFrameAny = false;
++bool m_rasterSeenRun = false, m_rasterFrameAny = false, m_rasterAskDump = false;
 +void rasterNote(RasterWhy why, uint64_t verts)
 +{
 +    ++m_rasterDraws[why];
@@ -18129,6 +18222,7 @@ index 0000000..6d0e36f
 +        s += std::string(" ") + names[i] + " " + std::to_string(m_rasterDraws[i]) + "/" + std::to_string(m_rasterVerts[i]);
 +    if (noRasterOn())
 +        s += "; not rasterized: display-copy " + std::to_string(m_rasterSkipped[RsDisplay]) + "/" + std::to_string(m_rasterSkippedVerts[RsDisplay]) +
++             " (filled from our picture " + std::to_string(m_nrFills) + ")" +
 +             " menu " + std::to_string(m_rasterSkipped[RsMenu]) + "/" + std::to_string(m_rasterSkippedVerts[RsMenu]) + " alpha-only " +
 +             std::to_string(m_rasterSkipped[RsAlpha]) + "/" + std::to_string(m_rasterSkippedVerts[RsAlpha]);
 +    std::fprintf(stderr, "[gs:raster] frames %llu, without GS raster %llu; draws/vertices:%s\n", (unsigned long long)m_rasterFrames,
@@ -18436,6 +18530,8 @@ index 0000000..6d0e36f
 +                     (unsigned long long)m_statWideKept, (unsigned long long)m_statWideFull, (unsigned long long)m_statWideFullTex, (unsigned long long)m_statLeanLines);
 +    const int slot = m_otPubNext;
 +    m_otPubNext = (m_otPubNext + 1) % 3;
++    m_nrLastPub = m_ot.res; // (PES6_GS_NORASTER: the picture the display buffer gets)
++    m_nrFilled = false;
 +    ownTargetDebugDump(cmd);
 +    std::atomic<int> *latest = &m_otPubLatest;
 +    std::atomic<uint64_t> *serial = &m_otPubSerial;
@@ -18549,7 +18645,10 @@ index 0000000..6d0e36f
 +    static uint64_t n = 0;
 +    static int pairs = 0;
 +    static const bool onlyHd = std::getenv("PES6_OT_DUMP_HD") != nullptr; // only frames with a glare from drawn pages
-+    if (onlyHd && !m_otHdPending)
++    // (PES6_GS_RASTER_LOG=after: also the frames with a draw the GS rasterized after the runs, phase 2e)
++    const bool askedAfter = m_rasterAskDump;
++    m_rasterAskDump = false;
++    if (onlyHd && !m_otHdPending && !askedAfter)
 +        return;
 +    const uint64_t k = n++;
 +    static const int maxPairs = std::getenv("PES6_OT_DUMP_MAX") ? std::max(1, std::atoi(std::getenv("PES6_OT_DUMP_MAX"))) : 4;

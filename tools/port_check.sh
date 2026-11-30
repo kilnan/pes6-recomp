@@ -166,7 +166,7 @@ profile_noraster() {
      [ -s "$D/pictures.txt" ] || { echo "  no pictures"; exit 1; }
      { grep -a '^\[own:menus\] 2D frames' "$D/log.txt" | tail -1
        grep -a '^\[own:target\] frames shown' "$D/log.txt" | tail -1 | sed 's/, side triangles.*//'
-       grep -a '^\[gs:raster\]' "$D/log.txt"
+       grep -a '^\[gs:raster\] frames' "$D/log.txt"
      } > "$D/counters.txt"
      grep -q '^\[gs:raster\]' "$D/counters.txt" || { echo "  no [gs:raster] lines"; exit 1; }
      rm -f "$D/statehash.txt")

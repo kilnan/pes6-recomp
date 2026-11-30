@@ -98,3 +98,44 @@ l'interruttore quel buffer non è aggiornato), i primi piani con sfondo sfocato 
 ma la sorgente è la copia GS della scena, già saltata da prima), Edit, l'effetto dopo il gol; un frame che non entra
 dopo uno che è entrato mostra la nostra immagine precedente (non quella GS, che non ha i frame prima). Prossimi passi:
 4 (seme), 5 (pagine non valide: decide blur e fermo immagine), 6.
+
+## 4. Fermo immagine, copia al display riempita dalla nostra immagine (30/11 notte) [F]
+
+- **La lettura**: dopo l'ingresso in campo il gioco rilegge il display buffer (FBP 0x080 = sbp 0x1000, CT16S, 256 righe
+  da 512 alternate, `[gs:raster] local->host read`). Contenuto salvato con `PES6_GS_READBACK_DUMP` e decodificato, run
+  deterministica con l'ingresso (`work/native/pads/full_match_entrance.txt`):
+  - con `PES6_OT_KEEPGS=1` (il GS disegna tutto: il riferimento): il tunnel con i giocatori;
+  - **con le impostazioni dell'utente di oggi (senza l'interruttore): nero**. La copia GS della scena è saltata dal
+    30/11 quando l'immagine entra nel nostro target, quindi il frame GS e la sua copia al display sono vuoti: il gioco
+    rilegge un'immagine nera (bug già presente, non della 2e);
+  - **con `PES6_GS_NORASTER=1`: la stessa immagine del riferimento.** La copia al display non è rasterizzata, ma il
+    display buffer riceve una volta per frame la nostra immagine pubblicata scalata nel rettangolo del frame (un quad,
+    `nr_fill_fs`, pixel impacchettato nel formato del target: 5551 per CT16S, RGBA per CT32).
+- Primo tentativo sbagliato (colori a bande): i target GS sono texture R32Uint col pixel già impacchettato, non RGBA.
+
+## 5. Gli altri casi (30/11 notte)
+
+- **Seme del nostro target (passo 4)** [F contatori]: con l'interruttore i draw `seed` rasterizzati compaiono solo nei
+  frame dopo uno che non è entrato (`lastBad=1`: lì il GS disegna tutto apposta, è la rete di sicurezza); con
+  `lastBad=0` nessuno. Sostituire il seme non toglie quindi rasterizzazione in uso normale: rimandato. Dove il seme
+  conta è Edit (sotto).
+- **Edit con il giocatore 3D** [F, run deterministica `edit.txt` + CROSS fino al giocatore, scena 6]: 0 ricadute; le
+  immagini dei menu identiche; nelle immagini col giocatore 3D il centro 4:3 è identico, ma la banda sinistra del
+  16:9 è nera con l'interruttore e riempita senza l'interruttore (il seme dal target GS, dove i draw 2D del fondo
+  sono disegnati; la banda destra è nera in entrambi). Difetto della banda già presente (metà sì, metà no), da
+  risolvere col seme sostituito o con le bande del 2D come nei menu; un tentativo (rasterizzare i draw 2D dopo un
+  frame misto) non ha cambiato nulla ed è stato tolto.
+- **I ~800 draw `after`** [F]: ci sono anche senza l'interruttore (822 nella stessa run senza, 767 con), tutti con
+  `lastBad=0` e 0 ricadute: strisce texturizzate T8, ATST NEVER + FB_ONLY, 42–66 vertici, dopo le corse, in partita
+  (quando l'attacco arriva verso la porta). Le immagini salvate con `PES6_GS_RASTER_LOG=after` + `PES6_OT_DUMP_HD`
+  nella run dopo ne avevano solo 3 (all'inizio): stadio coi riflettori, gli aloni ci sono nel nostro target. Natura
+  esatta [?]: probabilmente aloni/riflessi; restano rasterizzati dal GS anche con l'interruttore.
+- **Sfondo sfocato dei primi piani, effetto dopo il gol** [?, non riprodotti]: nessuna delle run (`goals2`,
+  `goal_then_start` deterministiche, `toward_goal_usercard` in tempo reale, con e senza l'interruttore) ha mostrato
+  un primo piano col fondo sfocato (nessun draw CT16 a schermo intero in `PES6_FULLTEX_LOG`) né l'effetto. Il fondo
+  sfocato, se legge il display buffer (l'unico render-to-texture misurato), con l'interruttore riceve la nostra
+  immagine (§4), senza l'interruttore il frame GS vuoto [I]. Serve uno script che segni un gol con la config
+  dell'utente.
+- **Stato**: interruttore verificato su menu, partita (pioggia inclusa), replay del profilo, ingresso con fermo
+  immagine, Edit (con la differenza della banda); **non** su primi piani sfocati ed effetto del gol. L'app non è
+  ricostruita con la 2e.

@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 335: utente 52, prova 67, diagnostica 195, interno 10, da rimuovere 11.
+Totale 336: utente 52, prova 67, diagnostica 196, interno 10, da rimuovere 11.
 
 ## utente (52)
 
@@ -143,7 +143,7 @@ Totale 335: utente 52, prova 67, diagnostica 195, interno 10, da rimuovere 11.
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (195)
+## diagnostica (196)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -170,7 +170,8 @@ Totale 335: utente 52, prova 67, diagnostica 195, interno 10, da rimuovere 11.
 | `PES6_GAME_PROBE` | spento | `=cam,2d,2d+,hud`: verifica dal vivo dei dati del gioco (camera e proiezione, liste 2D, dati dell'HUD; pes6_game_types.h, docs/GAME_*.md). | `recomp/runtime/pes6_gameprobe.cpp` |
 | `PES6_GAME_PROBE_EVERY` | 250 | Con PES6_GAME_PROBE: un resoconto ogni n vblank. | `recomp/runtime/pes6_gameprobe.cpp` |
 | `PES6_GRAIN_AB` | spento | `=<vblank>`: misura A/B, grana dell'erba accesa e spenta a turno. | `rt/gs/hw/gs_fast_own_class.inl` |
-| `PES6_GS_RASTER_LOG` | spento | Fase 2e: una riga [gs:raster] ogni 500 immagini con quello che il GS emulato rasterizza ancora (draw/vertici per motivo) e le immagini senza rasterizzazione GS (docs/GS_OFF.md). | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_GS_RASTER_LOG` | spento | Fase 2e: (`=1`, o `=after` che con PES6_OT_DUMP_HD salva anche le immagini con un draw rasterizzato dopo le corse) una riga [gs:raster] ogni 500 immagini con quello che il GS emulato rasterizza ancora (draw/vertici per motivo) e le immagini senza rasterizzazione GS (docs/GS_OFF.md). | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
+| `PES6_GS_READBACK_DUMP` | spento | Fase 2e: `=<file>` accoda ogni lettura local->host del gioco (intestazione + byte), per vedere cosa rilegge (il fermo immagine dopo l'ingresso). | `rt/gs/gs_cpu_backend.cpp` |
 | `PES6_GS_RECORD_SCENE` | spento | `=<scena>[.<liv1>][+<vblank>]`: con PS2X_GS_RECORD_START=armed avvia la registrazione GS a quella scena. | `recomp/runtime/pes6_scene.cpp` |
 | `PES6_HUD_CHECK` | spento | Controllore dell'HUD: quad del gioco contro quelli fatti da HudState, righe `[pes6:hud] check` (anche senza `PES6_HUD=own`). | `recomp/runtime/pes6_hud.cpp` |
 | `PES6_HUD_DUMP` | spento | `=<vb>`: scrive nel log il pacchetto delle due liste dell'HUD al primo frame di partita da quel vblank. | `recomp/runtime/pes6_hud.cpp` |
