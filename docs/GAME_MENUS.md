@@ -355,3 +355,19 @@ limitano a 128): senza, la dissolvenza dal bianco dei loghi era grigia.
   Settings" (tabella centrata, "OK" a sinistra), selezione squadre (colonne ai lati, radar e bandiera al centro),
   divise, formazione (pannelli delle due squadre ai lati), opzioni ("MODE SELECT", lista a sinistra), copia su memory
   card, dissolvenze su tutto il quadro.
+
+### 9.4 Cosa è nostro, cosa resta del gioco, cosa non è verificato
+
+- **Nostro**: dove sta ogni oggetto 2D nel quadro largo (ancore dal gioco), il disegno nel nostro target alla
+  risoluzione d'uscita con MSAA, lo scissor e il bordo del frame rifatti sulla x GS, il passaggio da un tipo di
+  immagine all'altro (2D dal nostro target, 3D come prima).
+- **Del gioco**: i quad (vertici, UV, colori) sono quelli del pacchetto GIF, con le texture del gioco (anche l'atlante
+  dei font): non rifatti dalle strutture del §2/§3 (che servono alle ancore). Font nostro (TTF/SDF) e sostituzione delle
+  texture per nome non fatti: il testo è nitido solo quanto l'atlante del gioco ingrandito.
+- **Ricade sul GS** (4:3): un'immagine 2D con un draw che il passaggio non sa fare (`ownSceneOk`: maschera di colore,
+  Z a 32 bit) dopo la prima corsa; 0 nelle run fatte. Il filmato introduttivo (saltato di default) non è stato visto.
+- **Non verificato**: schermate di fine partita e intro/scheda giocatore (nella partita completa
+  `full_match_entrance.txt` le immagini 2D dopo la partita sono solo passaggi neri; quelle sopra il 3D restano del
+  presentatore come prima), modalità non Exhibition (Master League, Edit, coppe), 16:10 visto solo sul menu principale
+  (`PES6_WIDE_ASPECT=16:10`, corretto), interpolazione dal vivo in tempo reale con i menu (in headless le immagini 2D
+  non sono rigiocabili e si mostra l'ultima immagine del gioco).
