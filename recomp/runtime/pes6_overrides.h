@@ -1,0 +1,51 @@
+// Game-specific overrides for SLES-54203, split by topic (30/11). Addresses are for this exact ELF only.
+// installOverrides (pes6_overrides.cpp) calls the modules in a fixed order: the order in which overrides of the same
+// guest function are installed decides which wrapper runs first.
+//   pes6_hle.cpp      platform HLE: no BIOS kernel, no network adapter, movies, SDK bindings, ISO file search, multitap
+//   pes6_pacing.cpp   frame interval of the main loop, load turbo
+//   pes6_camera.cpp   camera and visibility: 16:9 culling (PES6_WIDE)
+//   pes6_scene.cpp    scene dispatcher 0x17A3C0: one hook, modules subscribe to its per-frame event
+//   pes6_input.cpp    scripted input: intro skip (PES6_SKIP_INTRO), one player per pad (PES6_LOCK)
+//   pes6_probes.cpp   diagnostics: PES6_PROBE
+#pragma once
+#include "ps2_runtime.h"
+
+#include <cstdint>
+#include <iosfwd>
+
+namespace pes6
+{
+    // what the scene dispatcher sees at the start of each main-loop frame
+    struct SceneTick
+    {
+        uint8_t *rdram;
+        PS2Runtime *rt;
+        uint64_t vb;     // current vblank
+        uint32_t st[6];  // scene stack 0x510FD0: {id, frames} for levels 0, 1, 2
+    };
+    using SceneHandler = void (*)(const SceneTick &);
+
+    // pes6_hle.cpp
+    void ret0(uint8_t *, R5900Context *ctx, PS2Runtime *);
+    void installPlatformHle(PS2Runtime &runtime);  // kernel scan, dev9, movie loop
+    void installSdkBindings(PS2Runtime &runtime);  // generated SDK bindings, sceCdSearchFile, libmtap
+    void dumpSdkCalls(std::ostream &os);
+
+    // pes6_pacing.cpp
+    void installFrameInterval(PS2Runtime &runtime); // PES6_FRAME_INTERVAL_MAX / _LOG
+    SceneHandler loadTurboHandler();                 // PES6_LOAD_TURBO (nullptr when off)
+
+    // pes6_camera.cpp
+    void installWideCulling(PS2Runtime &runtime);   // PES6_WIDE with PES6_OWN_TARGET
+
+    // pes6_scene.cpp
+    void installSceneEvents(PS2Runtime &runtime);
+
+    // pes6_input.cpp
+    SceneHandler skipIntroHandler();                 // PES6_SKIP_INTRO (nullptr when off)
+    void installLock(PS2Runtime &runtime);           // PES6_LOCK, when game.ovl is activated (pes6_images.cpp)
+
+    // pes6_probes.cpp
+    void installProbes(PS2Runtime &runtime);         // PES6_PROBE=hexaddr,hexaddr,...
+    void dumpProbes(std::ostream &os);
+}

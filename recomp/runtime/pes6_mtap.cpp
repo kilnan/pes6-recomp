@@ -20,7 +20,7 @@ namespace pes6
         template <void (*Fn)(uint8_t *, R5900Context *, PS2Runtime *)>
         void bound(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
-            ctx->pc = GPR_U32(ctx, 31); // same contract as the SDK thunks in pes6_overrides.cpp
+            ctx->pc = GPR_U32(ctx, 31); // same contract as the SDK thunks in pes6_hle.cpp
             Fn(rdram, ctx, runtime);
         }
     }

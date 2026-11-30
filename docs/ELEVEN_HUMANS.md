@@ -41,7 +41,7 @@ Idea: il gioco continua a credere di avere ≤ 8 controller; l'host decide quale
 #### Prototipo di A (29/11): `PES6_LOCK` [F]
 
 `PES6_LOCK=<pad>:<squadra>:<posto>[,...]` (pad 0..7 = voce della tabella dei cursori, squadra 0/1, posto 1..11 in
-formazione, 1 = portiere; id del giocatore = posto + 11·squadra), in `recomp/runtime/pes6_overrides.cpp`, agganciato
+formazione, 1 = portiere; id del giocatore = posto + 11·squadra), in `recomp/runtime/pes6_input.cpp`, agganciato
 all'attivazione di `game.ovl`. Senza la variabile nulla cambia (`OUTHASH`/`heavy` identici).
 - **Come funziona:** prima della decisione per giocatore (`0xAD0A20`) scrive `cursore[pad].+0x10 = id`; dopo
   `0x9983C0` (cambio per evento) e `0x999150` (L1) rimette il giocatore bloccato e logga il cambio annullato

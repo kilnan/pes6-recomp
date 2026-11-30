@@ -1722,7 +1722,7 @@ Opzione separata, attiva solo con il target nostro (`PES6_OWN_TARGET=1`); nel pa
   AND dei flag in `0x4FDF0C`: diverso da 0 = tutto fuori da un piano → il modello non si disegna.
 - **Test per parte:** `0x142090` → `0x134120` (scatola della parte, matrice `ctx+0x50` costruita da `0x1423D0` con la
   copia di `0x4FE030`), chiamato da `0x144470` prima di ogni `0x1435B0` e da `0x143410`.
-- **Correzione** (`pes6_overrides.cpp`, solo con `PES6_WIDE` e `PES6_OWN_TARGET`): dopo `0x142B80` le due scale x
+- **Correzione** (`pes6_camera.cpp`, già `pes6_overrides.cpp`; solo con `PES6_WIDE` e `PES6_OWN_TARGET`): dopo `0x142B80` le due scale x
   (`0x4FDFF0`, `0x4FE030`) si moltiplicano per 0,75. Allarga anche il clipping dei kernel a clipping completo (che usano
   lo stesso frustum "schermo"); proiezione e banda di guardia invariate. `PES6_WIDE_CULL=0` tiene il culling 4:3.
 - **Pre-test dei giocatori** (29/11, segnalazione dell'utente: "nelle bande laterali i giocatori non ci sono mai,

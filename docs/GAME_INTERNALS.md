@@ -19,7 +19,7 @@ Convenzioni di unità (da `MEMORY_MAP.md`, tutte [F]): unità logiche ~255/metro
 ## 1. Stack delle scene
 
 **Stack a 3 livelli a `0x510FD0`**: 3 coppie `{u32 id, u32 frames}` (`MEMORY_MAP.md` §1; letto in
-`pes6_overrides.cpp` con `memcpy(st, rdram+0x510FD0, ...)` e in `pes6_state.cpp`). Il livello 0 è la scena corrente;
+`pes6_scene.cpp` con `memcpy(t.st, rdram+0x510FD0, ...)` e in `pes6_state.cpp`). Il livello 0 è la scena corrente;
 `0x510FD8` è il sotto-stato della scena 0 (boot a 10 passi, `PHASE2_STATUS.md` Session 2) [F].
 
 **Dispatcher `0x17A3C0`** [F: `work/gen/main/raw/func_0017a3c0_0x17a3c0.cpp`]: una catena di `beq` sul valore di
@@ -29,9 +29,9 @@ disassemblato:
 | id scena | funzione | cosa è | prova |
 |---|---|---|---|
 | 0 | `0x1B4850` | boot (10 passi, caricamento file, upload suono); passa a 1 | [F] disasm + `PHASE2_STATUS.md` Session 2 |
-| 1 | `0x2CBE20` | dialogo PAL 50/60 Hz (`bootset.ovl`); passa a 2 | [F] disasm; `PHASE2_STATUS.md` ~l.1184-1195, `pes6_overrides.cpp` commento "level 0 = 1" |
+| 1 | `0x2CBE20` | dialogo PAL 50/60 Hz (`bootset.ovl`); passa a 2 | [F] disasm; `PHASE2_STATUS.md` ~l.1184-1195, `pes6_scene.cpp` commento "level 0 = 1" |
 | 2 | `0x17AA60` | boot/memory card/logo: carica `defaultdataset`, `memorycard`, `ime` | [F] `LOADING_TIMES.md` ("2 boot/memory card"), Session 3 |
-| 3 | `0x17A780` | titolo (`title.ovl`: logo KONAMI/JFA, "PRESS ANY BUTTON") | [F] `pes6_overrides.cpp` ("3 title.ovl") |
+| 3 | `0x17A780` | titolo (`title.ovl`: logo KONAMI/JFA, "PRESS ANY BUTTON") | [F] `pes6_scene.cpp` ("3 title.ovl") |
 | 4 | `0x2404C0` | menu (principale, impostazioni, selezione squadra) | [F] `LOADING_TIMES.md`, `MEMORY_MAP.md` |
 | 5 | `0x2F79A0` | selezione/pre-partita (select1, formazione); anche livello 1 sotto la 9 | [F] stack `(9),(5),(0)` in `PHASE2_STATUS.md` Session 23 |
 | 8 | `0x1F8860` | **partita** (anche calcio d'inizio, intervallo) | [F] `MEMORY_MAP.md` §1 ("8 = match"), `pes6_state.cpp` |
@@ -77,7 +77,7 @@ cleanup 0x120240
   quando viene costruita la lista del frame è da chiarire, §10).
 - **`0x13EA20`** [F, disasm: legge `0x4FDC12`/`0x4FDC11`, chiama ripetutamente `0x14AAA0`] è l'attesa: il main loop
   aspetta che siano passati `interval` vblank dall'ultimo frame. `0x14AAA0` legge il contatore vblank; il runtime lo
-  sostituisce per limitare il byte (`PES6_FRAME_INTERVAL_MAX`, `pes6_overrides.cpp`). Byte `0x4FDC11` = intervallo,
+  sostituisce per limitare il byte (`PES6_FRAME_INTERVAL_MAX`, `pes6_pacing.cpp`). Byte `0x4FDC11` = intervallo,
   `0x4FDC12` = modo, setter `0x13E2D0` [F, `PHASE2_STATUS.md` Session 39].
 - **Handler vblank `0x134750`** (`Pes6Vblank_Handler`, swap dei buffer [D]); chiamate osservate: `0x101EF8`, `0x1388D0`,
   `0x101D18`, `0x101098`, `0x102228` [F, disasm]. Il thread principale cede ai thread di caricamento a ogni frame

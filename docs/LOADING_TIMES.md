@@ -49,7 +49,7 @@ Phases (wall time):
 ## Loading turbo (`PES6_LOAD_TURBO`, 28/11)
 
 Opt-in (`PES6_LOAD_TURBO=1` = 300 Hz, or a rate in Hz up to 2000; panel: Avvio → «Caricamenti veloci»). In the scene
-dispatcher override (`pes6_overrides.cpp`, 0x17A3C0) the scene stack decides: level 0 = 0/1/2 (boot, PAL dialog,
+dispatcher override (`pes6_scene.cpp` + `pes6_pacing.cpp`, 0x17A3C0) the scene stack decides: level 0 = 0/1/2 (boot, PAL dialog,
 memory card, logos) and 9 (pre-match) → the vblank period is set at run time (`ps2xSetVblankTurboPeriod`,
 EeScheduler.cpp: an override with no 10..120 Hz limit, 0 = back to the configured rate) and the speakers are muted
 (`pes6::setAudioMuted`: the SPU2 output stops reaching the ring buffer; the WAV, if any, keeps it). Title screen,

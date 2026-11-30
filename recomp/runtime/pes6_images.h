@@ -44,10 +44,10 @@ namespace pes6
     // Returns the image, or nullptr for data-only / unknown overlays (overlapping images are still evicted).
     const Image *activateFromHeader(PS2Runtime &runtime, const uint8_t *rdram, uint32_t header);
 
-    // Game-specific replacements (recomp/runtime/pes6_overrides.cpp).
+    // Game-specific replacements (recomp/runtime/pes6_overrides.cpp; the modules are listed in pes6_overrides.h).
     void installOverrides(PS2Runtime &runtime);
-    void dumpSdkCalls(std::ostream &os);
-    void installProbes(PS2Runtime &runtime); // PES6_PROBE=hexaddr,hexaddr,...
+    void dumpSdkCalls(std::ostream &os);     // pes6_hle.cpp
+    void installProbes(PS2Runtime &runtime); // pes6_probes.cpp: PES6_PROBE=hexaddr,hexaddr,...
     void dumpProbes(std::ostream &os);
 
     const Image *findByName(const char *name);
