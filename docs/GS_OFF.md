@@ -149,3 +149,19 @@ dopo uno che è entrato mostra la nostra immagine precedente (non quella GS, che
   `port_check`: tutti i profili identici salvo `user`, dove le immagini e le scene sono identiche e l'hash della RAM
   EE e della memoria GS cambia da vb4100 (la lettura del fermo immagine finisce nella RAM del gioco: non è più nera);
   con `PES6_DISPLAY_FILL=0` anche `user` è IDENTICO al riferimento vecchio. Riferimento di `user` registrato di nuovo.
+
+## 7. Il gol: primi piani, sfondo sfocato, replay (1/12) [F]
+
+- Script: `work/native/pads/cpu_vs_cpu.txt` (CPU contro CPU, CROSS ogni 250 vblank), run deterministica con le
+  opzioni dell'utente, gol a vb≈20.900. Sequenza: primo piano del marcatore col pubblico sfocato dietro, pannello del
+  punteggio, compagni che esultano, replay dalla rete.
+- Con `PES6_GS_NORASTER=1`: le 9 immagini del nostro target da vb≈20.900 a 23.000 **identiche bit per bit** alla run
+  senza l'interruttore; 0 ricadute in entrambe. Lo sfondo sfocato del primo piano esce dal nostro target a tutto il
+  16:9. Durante la sequenza il GS rasterizza di nuovo (copie della scena, semi, draw verso altri target: i frame dopo
+  quelli senza la nostra scena, `lastBad`), come senza l'interruttore: è la rete di sicurezza, non un difetto.
+- Differiscono solo le immagini del display buffer di 3 vblank del primo piano (non mostrate: si mostra il nostro
+  target più l'HUD).
+- L'effetto dopo il gol: nessuna ricaduta nella sequenza; non isolato come tale.
+- Edit, banda sinistra: la banda piena senza l'interruttore è il seme che estende ai lati il contenuto del target GS
+  (la destra è nera in entrambi i casi): un artefatto, non il fondo giusto. Con l'interruttore le due bande sono nere
+  e simmetriche. Il fondo di Edit allargato al 16:9 è un lavoro dei menu (2c), non del GS.
