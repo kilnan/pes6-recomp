@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 323: utente 52, prova 63, diagnostica 187, interno 10, da rimuovere 11.
+Totale 325: utente 52, prova 63, diagnostica 189, interno 10, da rimuovere 11.
 
 ## utente (52)
 
@@ -139,7 +139,7 @@ Totale 323: utente 52, prova 63, diagnostica 187, interno 10, da rimuovere 11.
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (187)
+## diagnostica (189)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -179,7 +179,9 @@ Totale 323: utente 52, prova 63, diagnostica 187, interno 10, da rimuovere 11.
 | `PES6_INTERP_OFFSCREEN_SIZE` | 2560x1440 | `=<w>x<h>`: dimensione della texture di PES6_INTERP_OFFSCREEN. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_INTERP_SCREEN` | spento | `=fastest` (test): sposta la finestra sullo schermo con la frequenza più alta. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_IOP_PROBE` | spento | Fase 3: conta per scena cosa l'EE chiede all'IOP (bind/call RPC per sid e funzione, SIF DMA, caricamento moduli, sceSdRemote, comandi del driver audio, ADXT e decoder ADX con tempo host); tabella a fine run (docs/IOP_AUDIO.md). | `recomp/runtime/pes6_iopprobe.cpp` |
+| `PES6_IOP_PROBE_DUMP` | spento | Con PES6_IOP_PROBE: `=<dir>` salva ogni trasferimento di dati sonori verso AUDIO.IRX (SIF DMA di SoundUpload), un file per trasferimento; li legge tools/konami_sound.py (docs/IOP_AUDIO.md §10). | `recomp/runtime/pes6_iopprobe.cpp` |
 | `PES6_IOP_PROBE_LOG` | 3 | Con PES6_IOP_PROBE: quante chiamate loggare per ogni tipo (sid/funzione, comando, chiamante) mentre succedono. | `recomp/runtime/pes6_iopprobe.cpp` |
+| `PES6_IOP_PROBE_SND` | spento | Con PES6_IOP_PROBE: logga tutti i comandi del driver audio (SoundDriver_Command), non solo i primi di ogni tipo. | `recomp/runtime/pes6_iopprobe.cpp` |
 | `PES6_LEAN_DISCARD_ALL` | spento | Solo misura: scarta ogni frammento lean all'ingresso (immagini sbagliate). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_LINES_AB` | spento | `=<vblank>`: linee lean accese e spente a turno, per confrontare le due resa in una run. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_WHY` | spento | Logga perché un draw non passa sul percorso lean. | `rt/gs/hw/gs_fast_metal.mm` |

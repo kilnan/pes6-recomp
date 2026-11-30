@@ -166,6 +166,20 @@ namespace pes6
                 if (firstFew(kind, ra, 0))
                     std::fprintf(stderr, "[iopprobe] vb%llu scene %u %s ee=0x%x -> iop=0x%x size=%u mode=0x%x ra=0x%x\n", (unsigned long long)vb(),
                                  scene(), kind, src, dst, size, rd32(desc + i * 16u + 12u), ra);
+                // PES6_IOP_PROBE_DUMP=<dir>: the sound banks sent to AUDIO.IRX (SoundUpload, sceSifSetDma from 0x255BF8),
+                // one file per transfer, with the vblank and the IOP address in the name (docs/IOP_AUDIO.md §10)
+                static const char *dumpDir = std::getenv("PES6_IOP_PROBE_DUMP");
+                if (dumpDir && *dumpDir && ra == 0x00255BF8u && size > 0u && size < 0x01000000u)
+                {
+                    static unsigned n = 0;
+                    char path[1024];
+                    std::snprintf(path, sizeof path, "%s/bank_%04u_vb%llu_iop%06x.bin", dumpDir, n++, (unsigned long long)vb(), dst);
+                    if (FILE *f = std::fopen(path, "wb"))
+                    {
+                        std::fwrite(g_ram + (src & 0x01FFFFFFu), 1, std::min<uint32_t>(size, 0x02000000u - (src & 0x01FFFFFFu)), f);
+                        std::fclose(f);
+                    }
+                }
             }
             g_orig[slot](r, c, rt);
         }
@@ -206,7 +220,8 @@ namespace pes6
             Stat &s = stat("sndcmd", cmd, 0);
             ++s.calls; s.ra = GPR_U32(c, 31);
             s.minA = std::min(s.minA, GPR_U32(c, 5)); s.maxA = std::max(s.maxA, GPR_U32(c, 5));
-            if (firstFew("sndcmd", cmd, 0))
+            static const bool allSnd = std::getenv("PES6_IOP_PROBE_SND") != nullptr; // every command, not the first few
+            if (allSnd || firstFew("sndcmd", cmd, 0))
                 std::fprintf(stderr, "[iopprobe] vb%llu scene %u SoundDriver_Command 0x%08x %d %d %d ra=0x%x\n", (unsigned long long)vb(), scene(), cmd,
                              (int)GPR_U32(c, 5), (int)GPR_U32(c, 6), (int)GPR_U32(c, 7), s.ra);
             g_orig[kSnd](r, c, rt);

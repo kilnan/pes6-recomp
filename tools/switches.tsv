@@ -56,7 +56,9 @@ PES6_INTERP_OFFSCREEN_SIZE	diagnostica	2560x1440	`=<w>x<h>`: dimensione della te
 PES6_INTERP_SCREEN	diagnostica	spento	`=fastest` (test): sposta la finestra sullo schermo con la frequenza più alta.
 PES6_IOP_MODULES	prova	tutti	Fase 3a: `=min` non carica i moduli IOP che nessuno usa (SIO2MAN, MTAPMAN, PADMAN, MCMAN, MCSERV, USBD, USBKEYBD, CDVDSTM, DEV9, AVE*) e risponde «nessuna tastiera USB» lato EE (docs/IOP_AUDIO.md §9).
 PES6_IOP_PROBE	diagnostica	spento	Fase 3: conta per scena cosa l'EE chiede all'IOP (bind/call RPC per sid e funzione, SIF DMA, caricamento moduli, sceSdRemote, comandi del driver audio, ADXT e decoder ADX con tempo host); tabella a fine run (docs/IOP_AUDIO.md).
+PES6_IOP_PROBE_DUMP	diagnostica	spento	Con PES6_IOP_PROBE: `=<dir>` salva ogni trasferimento di dati sonori verso AUDIO.IRX (SIF DMA di SoundUpload), un file per trasferimento; li legge tools/konami_sound.py (docs/IOP_AUDIO.md §10).
 PES6_IOP_PROBE_LOG	diagnostica	3	Con PES6_IOP_PROBE: quante chiamate loggare per ogni tipo (sid/funzione, comando, chiamante) mentre succedono.
+PES6_IOP_PROBE_SND	diagnostica	spento	Con PES6_IOP_PROBE: logga tutti i comandi del driver audio (SoundDriver_Command), non solo i primi di ogni tipo.
 PES6_ISO	utente	primo .iso in disc/	Immagine del disco da usare (setup.sh, play.sh, build_app.py).
 PES6_JOBS	utente	3	Thread per ogni passo di build di setup.sh (build_app.py lo passa).
 PES6_LANG	utente	lingua del sistema	Lingua del pannello delle impostazioni: `it` o `en`.

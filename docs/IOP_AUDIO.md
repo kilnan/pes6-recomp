@@ -553,3 +553,110 @@ Una chiamata per campione (48.000/s) costa poco; se serve, la si porta a blocchi
 - Il profilo `audio` non è agganciato a `tools/port_check.sh` (lo fa l'utente) e non è stato fatto girare dentro
   port_check: provato da solo (`work/iopaudio/runs/pc-audio`, build di default), stessi hash di stato (53 punti), scene
   e clip di `e0`.
+
+## 10. Fase 3, passo 4: AUDIO.IRX (effetti, jingle) — analisi (30/11)
+
+Strumenti nuovi: con `PES6_IOP_PROBE=1`, `PES6_IOP_PROBE_SND=1` logga **tutti** i comandi del driver (non solo i primi) e
+`PES6_IOP_PROBE_DUMP=<dir>` salva ogni trasferimento di dati sonori verso l'IOP (SIF DMA di SoundUpload da 0x255BF8),
+un file per trasferimento con vblank e indirizzo IOP nel nome. `tools/konami_sound.py` li legge. Run di riferimento
+`a0` (emulata, fino a vb5400, con `PS2X_SPU2_TRACE`/`_REGS`): 477 comandi, 49 diversi, 60 trasferimenti (1,8 MB).
+
+### 10.1 Il modulo
+
+- ELF IRX rilocabile (`.rel.text`, `.rel.data`), segmento di 0xA760 byte (testo 0x9730, poi i dati), caricato a 0xC7400
+  nelle run normali; ~62 funzioni, «MW MIPS C Compiler 2.4.1.01» [F].
+- Import [F, tabella degli stub]: sysmem 6/7/8 (AllocSysMemory, FreeSysMemory, …), intrman 17/18 (CpuSuspendIntr,
+  CpuResumeIntr), sifcmd 14/17/19/22 (sceSifInitRpc, sceSifRegisterRpc, sceSifSetRpcQueue, sceSifRpcLoop), stdio 4
+  (printf), thbase 4/6/20/24/26/33/34/39 (thread, sleep/wakeup, attese), thsemap 4/6/8 (semafori), timrman 4/20/22/23
+  (un timer hardware: il sequencer va a tick), libsd 4/5/6/7/9/11/12/17/19/23 (sceSdInit, Set/GetParam, SetSwitch,
+  SetAddr, Set/GetCoreAttr, VoiceTrans, VoiceTransStatus, SetEffectAttr).
+- Server RPC 0x770, funzione 0x6378 [F]. Un pacchetto porta più comandi: `fno >> 21 & 0xF` = quanti, 16 byte l'uno
+  (parola di comando + 3 argomenti). Parola: tipo nei bit 29–31, **classe** nei bit 25–28, codice nei bit 0–9.
+  - Classe 1 (`0x22…`, `0x82…`): 48 codici sono eseguiti subito nel thread RPC (0x6970, catena di confronti): 0x0B,
+    0x1B–0x1F, 0x21, 0x23–0x27, 0x2B, 0x2C, 0x2E–0x39, 0x64–0x66, 0x102–0x106, 0x108–0x10E, 0x110, 0x112–0x116, 0x11A,
+    0x11B. Quasi tutti si limitano a scrivere un valore (3–5 istruzioni); fanno di più 0x116 (8 × sceSdSetParam),
+    0x10B (284 istruzioni), 0x10C, 0x10A, 0x31, 0x33/0x34, 0x2C, 0x23 (avvio del trasferimento: semaforo), 0x102–0x106
+    (Get/SetParam e Get/SetCoreAttr diretti, con printf), 0x38, 0x39, 0x0B. Gli altri codici di classe 1 vanno in coda
+    al thread del suono (0x680C, flag 1).
+  - Classi 2–9 (`0x84…`, `0x86…`, `0x8C…`, `0x8E…`): suoni da far partire; bit 16–24 e 0–15 della parola = banca e
+    suono [I], gli argomenti si spezzano in metà da 16 bit (volume, pan, …) e vanno in coda (0x680C, flag 0) dopo
+    un'allocazione (0x1BA0).
+  - Classi 0 e 10–15: ignorate.
+- Caricamento di una banca (sequenza vista in `a0`) [F]: 0x1E = numero della banca, 0x1F = sotto-tipo, 0x24/0x25/0x26 =
+  indirizzo IOP di destinazione (0x14AF80 HD, 0x16AF80 buffer di passaggio del BD, 0x14F180 tabella SdDt), 0x30 =
+  dimensione totale; poi per ogni pezzo da 32 KB: SIF DMA nel buffer, 0x21 = dimensione del pezzo, 0x23 = trasferisci
+  (sceSdVoiceTrans nella RAM SPU2), 0x1B/0x1C = stato e conferma. All'avvio 0x27 viene interrogato 101 volte finché il
+  driver è pronto.
+
+### 10.2 Formato dei dati
+
+Tre tipi di dati [F, `tools/konami_sound.py` sui file di `a0`]:
+
+1. **HD, il formato standard Sony delle banche** (non Konami): chunk «SCEI» (letti come parole little-endian appaiono come
+   `IECSsreV`, `IECSdaeH`, …): Vers, Head (dimensioni di HD e BD, posizione degli altri chunk), Vagi (per campione:
+   offset nel BD, frequenza, loop), Smpl (parametri per campione), Sset (gruppi), Prog (programmi/strumenti). Due banche
+   viste: sistema (10 campioni, BD 127.440 byte, frequenze 4–44,1 kHz) e partita (102 campioni, 128 Smpl, 131 Sset,
+   87 Prog, BD 1.628.736 byte). È lo stesso formato che leggono gli strumenti pubblici per PS2 (HD/BD): il reverse
+   delle banche **non serve**.
+2. **BD**: i campioni PS-ADPCM, in pezzi da 32 KB verso la RAM della SPU2.
+3. **SdDt, la tabella dei suoni di Konami**: chunk `sdtr` con una voce di 32 byte per suono, di due tipi:
+   - `tvag`: un campione suonato direttamente, 3 byte di parametri [I: campione, nota base, volume];
+   - `tmid`: una sequenza **KDT1** (formato Konami simile allo SMF): «KDT1», dimensione, 480 tick per semiminima,
+     numero di tracce, una lunghezza a 16 bit per traccia, poi le tracce (le dimensioni tornano in tutte le 64 sequenze
+     viste). La traccia 0 è sempre `00 f6 90 cc f8 ff ff` [I: tempo e fine traccia]; le altre sono «delta, evento» con
+     codici di un byte (0x87, 0x8A, 0x8B, 0xC6, 0xC8, 0xC9, 0xCA, 0xCB, note sotto 0x80, `ff ff` fine) [?: significato
+     dei singoli eventi, da leggere nell'interprete].
+   - Tabelle viste: sistema (4 tmid + 5 tvag), menu e partita (29 tmid + 62 tvag; 27; 31 voci). Anche gli effetti
+     brevi sono sequenze di 2–3 tracce; i jingle sono sequenze fino a 9 tracce e ~1,3 KB.
+   - La stringa «MIDI DATA FORMAT ERROR! SMF format0:NG format1:OK» dice che il driver sa leggere anche SMF formato 1 [I:
+     non usato da PES6, nessun «MThd» nei dati].
+- Lookup [F, 0x638]: la funzione cerca nella tabella la voce col numero chiesto; per `tvag` copia i 3 byte di parametri,
+  per `tmid` restituisce il puntatore alla sequenza.
+
+### 10.3 Il sequencer e le voci
+
+- Thread del suono (prio 40/41) svegliato dal timer hardware; la coda dei comandi arriva dal thread RPC [I].
+- Allocazione delle voci a gruppi con indice circolare (0x2F80–0x3300: tabelle di 48 byte per gruppo a 0x162F8 e di
+  124 byte per voce a 0x171F8) [I].
+- Uscita sulla SPU2 solo via libsd: key on/off, pitch, ADSR, volumi per voce, indirizzi; riverbero e mix per core con
+  SetCoreAttr/SetEffectAttr («MIX_SET», «REV_ENABLE_SET»). `PS2X_SPU2_TRACE` in `a0`: 122 key-on fino a vb5400.
+
+### 10.4 Servizio nativo sul sid 0x770: fattibile?
+
+Non in questo giro, e non con i vincoli di adesso (niente modifiche a ext) [valutazione]:
+
+1. **Dove suonare.** Il servizio nativo deve far suonare le voci. La SPU2 sta dentro l'emulatore IOP in ext e da
+   `recomp/runtime` non c'è modo di scriverne i registri o le voci. Restano due strade, tutte e due con ext:
+   a. un aggancio che dia all'host le operazioni di libsd sulla SPU2 emulata (SetParam/SetSwitch/SetAddr/VoiceTrans/
+      CoreAttr): il driver nativo pilota la stessa SPU2, il confronto è sui registri (`PS2X_SPU2_TRACE_REGS`) e sul WAV;
+   b. un sintetizzatore sull'host (copia del codice voci/ADSR/riverbero della SPU2) che somma come il renderer CRI;
+      più lavoro e confronto meno diretto.
+2. **Cosa scrivere.** HD/BD è standard (giorni). Restano senza documentazione l'interprete KDT1 (eventi, tempo,
+   controlli), l'allocazione delle voci con le priorità, i 48 comandi immediati e quelli in coda, i volumi di gruppo:
+   reverse di ~60 funzioni e ~38 KB di codice. Per il confronto bit a bit con la via interpretata serve replicare anche
+   l'ordine delle scritture sulla SPU2 e i tick del timer. Stima: settimane, non ore.
+3. **Guadagno.** AUDIO + LIBSD = ~2,6% del thread di gioco attivo (§6); con la SPU2 tolta del tutto, altri ~4,8%.
+
+### 10.5 Alternativa: ricompilazione statica di AUDIO.IRX (e LIBSD)
+
+Toglie l'interprete senza capire il driver; la SPU2 resta quella emulata. Come si farebbe:
+
+1. **Traduzione.** MIPS-I (R3000) → C++, una funzione C per funzione IOP, come per l'EE (stessa pipeline di PS2Recomp,
+   con un back-end R3000: niente istruzioni a 128 bit, delay slot di load). 62 funzioni, 3 tabelle di salto nei dati
+   (0x9730, 16 voci: classi del server RPC; 0x9770, 10 voci verso 0x84EC–0x8534; 0x9798, 6 voci verso 0x9520–0x9708), puntatori a funzione noti dagli argomenti di
+   CreateThread, sceSifRegisterRpc e del timer. LIBSD.IRX allo stesso modo (o un libsd HLE che scrive i registri SPU2).
+2. **Rilocazione.** Il modulo è rilocabile e la base cambia con l'ordine di caricamento (con `PES6_IOP_MODULES=min` non
+   è più 0xC7400). Le coppie HI16/LO16 di `.rel.text` diventano `base + costante` nel codice generato; la base si legge
+   quando loadcore carica il modulo.
+3. **Aggancio nell'IOP (ext).** Oggi l'emulatore IOP smista in C++ solo gli import (sysmem, intrman, timrman, …
+   `dispatchImport`). Serve in più: «quando il PC IOP entra nel testo di AUDIO.IRX, esegui la funzione ricompilata con lo
+   stato della CPU IOP» (come `replaceFunction` dell'EE), con ritorno all'interprete per i salti fuori dal modulo e per
+   gli import, che restano HLE. I thread e il timer del driver restano quelli del kernel IOP emulato: nessun cambio di
+   tempi, quindi confronto diretto con la via interpretata (registri SPU2, key-on, WAV; deterministico).
+4. **Verifica.** Stessi `PS2X_SPU2_TRACE_REGS` e stessi hash IOP della via interpretata, vblank per vblank; poi WAV.
+5. **Guadagno.** Il codice IOP passa da interpretato a nativo: ~2,6% del thread di gioco (le istruzioni AUDIO+LIBSD),
+   meno il costo del codice tradotto. La SPU2 (4,8%) resta.
+
+Raccomandazione: (1) ricompilazione statica di AUDIO.IRX + LIBSD con l'aggancio IOP in ext (lavoro meccanico, verifica
+esatta), oppure (2) driver nativo sopra l'aggancio libsd di 10.4a, partendo dal parser HD e da `konami_sound.py` per
+le sequenze. In tutti e due i casi il lavoro in ext è di chi lavora su ext.
