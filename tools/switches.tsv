@@ -116,19 +116,20 @@ PES6_TEX_DUMP	diagnostica	spento	`=<dir>`: salva una volta ogni texture usata da
 PES6_TEX_REPLACE	utente	spento	`=<dir>`: texture pack, <hash>.png in quella cartella sostituisce la texture del gioco.
 PES6_TRACE_SDK	diagnostica	spento	Logga le chiamate degli handler SDK collegati.
 PES6_WATCH_MEM	diagnostica	spento	`=<addr hex>`: riporta tra quali dispatch cambia quella parola (serve PES6_RANGE_TRACE).
-PES6_WIDE	utente	spento	Partita in 16:9: visuale allargata ai lati (richiede PES6_OWN_TARGET).
+PES6_WIDE	utente	spento	Partita larga (16:9 o PES6_WIDE_ASPECT; richiede PES6_OWN_TARGET): dal 30/11 la vista larga la fa la proiezione del gioco (PES6_WIDE_SOURCE).
 PES6_WIDE_ASPECT	utente	16:9	Formato della partita larga: `16:9` (default), `16:10`, `auto`, `<w>:<h>` o un rapporto.
-PES6_WIDE_CULL	prova	acceso	`=0` tiene il culling 4:3 del gioco in 16:9 (per confronto).
+PES6_WIDE_CULL	prova	acceso	`=0`: nessun allargamento del culling oltre l'immagine (via vecchia: culling 4:3; alla fonte: senza margine).
 PES6_WIDE_CULL_LOG	diagnostica	spento	Conta i modelli che il gioco scarta in 4:3 ma che sono nella vista 16:9.
 PES6_WIDE_CULL_MARGIN	prova	0.15	Margine di culling oltre i lati dell'immagine larga (frazione di mezza larghezza).
 PES6_WIDE_CULL_MARGIN_AB	diagnostica	spento	`=<vblank>`: misura A/B, margine di culling e nessun margine a turno.
-PES6_WIDE_FULLFLAT	prova	acceso	`=0`: i draw piatti a tutto schermo (dissolvenze, lampi) non vengono allargati al 16:9.
-PES6_WIDE_FULLTEX	prova	spento	Allarga al 16:9 anche i draw texturizzati a tutto schermo (sfondo sfocato dei primi piani).
+PES6_WIDE_FULLFLAT	prova	acceso	`=0`: i draw piatti a tutto schermo (dissolvenze, lampi) non vengono allargati al 16:9 (solo con PES6_WIDE_SOURCE=0).
+PES6_WIDE_FULLTEX	prova	spento	Allarga al 16:9 anche i draw texturizzati a tutto schermo (solo con PES6_WIDE_SOURCE=0; alla fonte coprono già tutto).
 PES6_WIDE_FULLTEX_DUMP	diagnostica	spento	Test: salva un'immagine dei primi draw allargati da PES6_WIDE_FULLTEX.
 PES6_WIDE_NOCULL	diagnostica	spento	Test di modello e parte dicono sempre "visibile": mostra se altro nasconde oggetti ai lati.
-PES6_WIDE_PLAYERS	prova	acceso	`=0`: il pre-test di visibilità dei giocatori resta in 4:3.
-PES6_WIDE_PLAYERS_AB	diagnostica	spento	`=<vblank>`: misura A/B, pre-test giocatori allargato e 4:3 a turno.
-PES6_WIDE_SOURCE	prova	spento	`=16:9`, `16:10`, `<w>:<h>` o un rapporto: prototipo, proiezione allargata alla fonte (0x12A110, immagine anamorfica 3D; docs/GAME_CAMERA.md §5). Non con PES6_WIDE.
+PES6_WIDE_PLAYERS	prova	acceso	`=0`: il pre-test di visibilità dei giocatori resta in 4:3 (solo con PES6_WIDE_SOURCE=0).
+PES6_WIDE_PLAYERS_AB	diagnostica	spento	`=<vblank>`: misura A/B, pre-test giocatori allargato e 4:3 a turno (solo con PES6_WIDE_SOURCE=0).
+PES6_WIDE_SOURCE	prova	acceso	Con PES6_WIDE: la proiezione del gioco allargata alla fonte (0x12A110, pre-partita e partita; docs/GAME_CAMERA.md §5). `=0`: la via vecchia (allargamento nel renderer e toppe del culling).
+PES6_WIDE_SOURCE_AB	diagnostica	spento	`=<vblank>`: misura A/B nella stessa run, partita larga dalla proiezione del gioco e via vecchia a turno.
 PES6_WIDE_XS	prova	dal formato (0.75 a 16:9)	Fattore x di allargamento della vista (test: guardare oltre i lati).
 PES6_WINDOWED	interno	spento (app: 1)	Impostato da launcher e play.sh: finestra raylib con pad reali invece del ciclo headless.
 PS2X_AA	utente	off	Antialiasing della presentazione: `off` o `fxaa` (F2 in gioco).

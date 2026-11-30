@@ -10,6 +10,10 @@
 #   user    the same with the user's options of the panel (native layer on the GPU, our renderer with its target, 16:9
 #           culling, in-between frames, multitap, VU1 thread/fast, x2): statehash + scenes + 4 pictures of
 #           our target and 4 of the GS target (PES6_OT_DUMP, half size, hashed then deleted)
+#   wide    the user's options with the wide match made from the game's projection (the default PES6_WIDE, phase 2a,
+#           docs/GAME_CAMERA.md §5): 4 pictures of our target (half size, hashed then deleted) + counters (fallbacks to
+#           the GS picture, models/parts tested and culled per 250 vblanks, the probe's projection ratios). The game
+#           state is not compared: a change in what is drawn moves the emulated time (GAME_CAMERA.md §4)
 #   native  native layer on the host (PES6_NATIVE=all, no GPU transform) and PES6_LOCK=0:0:9: statehash + scenes +
 #           PES6_NATIVE_OUTHASH (one hash per part the native layer emitted)
 #   replay  gs_replay of the recorded GS trace work/native/runs/heavy.trace.gz (fast renderer, x1): hash of every picture
@@ -21,7 +25,7 @@
 # Exit code: 0 = identical, 1 = different, 2 = could not run.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODE="${1:-check}"; [ $# -gt 0 ] && shift
-PROFILES="${*:-base user native replay patch}"
+PROFILES="${*:-base user wide native replay patch}"
 BIN="${BIN:-$ROOT/work/harness-build/pes6_headless}"
 REPLAY="${REPLAY:-$ROOT/work/harness-build/gs_replay}"
 TRACE="${TRACE:-$ROOT/work/native/runs/heavy.trace.gz}"
@@ -33,7 +37,7 @@ case "$MODE" in
 ref) OUT="$PC/ref" ;;
 check) OUT="$PC/run" ;;
 list) sed -n '/^# Profiles/,/^# Binary/p' "$0" | sed '$d'; exit 0 ;;
-*) echo "usage: $0 ref|check|list [base user native replay patch]"; exit 2 ;;
+*) echo "usage: $0 ref|check|list [base user wide native replay patch]"; exit 2 ;;
 esac
 
 mkdir -p "$PC"
@@ -77,13 +81,31 @@ profile_user() {
      # the user's settings panel (30/11), as the launcher expands it; not the presenter's screen pacing or the neural filter,
      # nor PES6_LOAD_TURBO (it leaves a scene that waits for input after 2 s of wall time: not deterministic)
      export PES6_NATIVE=all PES6_NATIVE_SKIN=all PES6_NATIVE_GPU=all PES6_RENDERER=own:players:msaa:scene:grain
-     export PES6_OWN_TARGET=1 PES6_WIDE=1 PES6_FINAL=1 PES6_PRESENT_FRAME=1 PES6_INTERP=1 PES6_INTERP_NOBACK=1
+     # (16:9 the older way, PES6_WIDE_SOURCE=0: it stays behind that switch; the default way is the wide profile)
+     export PES6_OWN_TARGET=1 PES6_WIDE=1 PES6_WIDE_SOURCE=0 PES6_FINAL=1 PES6_PRESENT_FRAME=1 PES6_INTERP=1 PES6_INTERP_NOBACK=1
      export PS2X_GS_SCALE=2 PS2X_VU1_THREAD=1 PS2X_VU1_MODE=fast PS2X_MULTITAP=both PS2X_AA=off PS2X_DEINTERLACE=off
      mkdir -p "$D/ot"; export PES6_OT_DUMP="$D/ot" PES6_OT_DUMP_FROM=400 PES6_OT_DUMP_EVERY=150
      run_game || exit 1
      (cd "$D/ot" && for f in $(ls | sort -t_ -k2 -n); do printf '%s %s\n' "$f" "$(shasum "$f" | cut -c1-16)"; done) > "$D/pictures.txt"
      rm -rf "$D/ot"
      [ -s "$D/pictures.txt" ] || { echo "  no pictures of our target (PES6_OT_DUMP)"; exit 1; })
+}
+profile_wide() {
+    (game_env
+     export PES6_NATIVE=all PES6_NATIVE_SKIN=all PES6_NATIVE_GPU=all PES6_RENDERER=own:players:msaa:scene:grain
+     export PES6_OWN_TARGET=1 PES6_WIDE=1 PES6_FINAL=1 PES6_PRESENT_FRAME=1 PES6_INTERP=1 PES6_INTERP_NOBACK=1
+     export PS2X_GS_SCALE=2 PS2X_VU1_THREAD=1 PS2X_VU1_MODE=fast PS2X_MULTITAP=both PS2X_AA=off PS2X_DEINTERLACE=off
+     export PES6_GAME_PROBE=cam
+     mkdir -p "$D/ot"; export PES6_OT_DUMP="$D/ot" PES6_OT_DUMP_FROM=400 PES6_OT_DUMP_EVERY=150
+     run_game || exit 1
+     (cd "$D/ot" && for f in $(ls ot_* | sort -t_ -k2 -n); do printf '%s %s\n' "$f" "$(shasum "$f" | cut -c1-16)"; done) > "$D/pictures.txt"
+     rm -rf "$D/ot"
+     [ -s "$D/pictures.txt" ] || { echo "  no pictures of our target (PES6_OT_DUMP)"; exit 1; }
+     { grep -a '^\[own:target\] frames shown' "$D/log.txt" | tail -1 | sed 's/, side triangles.*//'
+       grep -a '^\[pes6:cam\].*| models' "$D/log.txt" | sed 's/^\[pes6:cam\] \(vb[0-9]*\).*| models/\1 models/'
+       grep -a '^\[pes6:cam\].*ratios' "$D/log.txt" | tail -1 | sed 's/^\[pes6:cam\] \(vb[0-9]*\).*ratios/\1 ratios/'
+     } > "$D/counters.txt"
+     rm -f "$D/statehash.txt")
 }
 profile_native() {
     (game_env
@@ -115,7 +137,7 @@ firstdiff() {
 compare() { # <profile>: prints the verdict, returns 1 when different
     R="$PC/ref/$1"; N="$PC/run/$1"; bad=0
     [ -d "$R" ] || { echo "  no reference for $1: run '$0 ref $1' first"; return 1; }
-    for f in statehash.txt scenes.txt pictures.txt outhash.sha hashes.txt; do
+    for f in statehash.txt scenes.txt pictures.txt counters.txt outhash.sha hashes.txt; do
         [ -f "$R/$f" ] || continue
         if ! cmp -s "$R/$f" "$N/$f"; then
             bad=1
@@ -125,7 +147,7 @@ compare() { # <profile>: prints the verdict, returns 1 when different
             esac
         fi
     done
-    [ $bad = 0 ] && echo "  identico ($(cd "$R" && ls statehash.txt scenes.txt pictures.txt outhash.sha hashes.txt 2>/dev/null | tr '\n' ' '))"
+    [ $bad = 0 ] && echo "  identico ($(cd "$R" && ls statehash.txt scenes.txt pictures.txt counters.txt outhash.sha hashes.txt 2>/dev/null | tr '\n' ' '))"
     return $bad
 }
 
@@ -136,7 +158,7 @@ for p in $PROFILES; do
     echo "[$p] $(date +%H:%M:%S) $MODE"
     start=$(date +%s)
     case "$p" in
-    base) profile_base ;; user) profile_user ;; native) profile_native ;; replay) profile_replay ;; patch) profile_patch ;;
+    base) profile_base ;; user) profile_user ;; wide) profile_wide ;; native) profile_native ;; replay) profile_replay ;; patch) profile_patch ;;
     *) echo "  unknown profile $p"; verdict=2; continue ;;
     esac
     rc=$?

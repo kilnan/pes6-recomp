@@ -3,7 +3,7 @@
 // guest function are installed decides which wrapper runs first.
 //   pes6_hle.cpp      platform HLE: no BIOS kernel, no network adapter, movies, SDK bindings, ISO file search, multitap
 //   pes6_pacing.cpp   frame interval of the main loop, load turbo
-//   pes6_camera.cpp   camera and visibility: 16:9 culling (PES6_WIDE)
+//   pes6_camera.cpp   camera and visibility: the wide match (PES6_WIDE), projection widened at the source
 //   pes6_scene.cpp    scene dispatcher 0x17A3C0: one hook, modules subscribe to its per-frame event
 //   pes6_input.cpp    scripted input: intro skip (PES6_SKIP_INTRO), one player per pad (PES6_LOCK)
 //   pes6_probes.cpp   diagnostics: PES6_PROBE
@@ -37,8 +37,9 @@ namespace pes6
     SceneHandler loadTurboHandler();                 // PES6_LOAD_TURBO (nullptr when off)
 
     // pes6_camera.cpp
-    void installWideCulling(PS2Runtime &runtime);   // PES6_WIDE with PES6_OWN_TARGET
-    void installWideSource(PS2Runtime &runtime);    // PES6_WIDE_SOURCE (prototype: anamorphic projection at the source)
+    void installWideCulling(PS2Runtime &runtime);   // PES6_WIDE with PES6_OWN_TARGET: culling margin (+ the older way's frustums)
+    void installWideSource(PS2Runtime &runtime);    // PES6_WIDE: the projection widened at the source (PES6_WIDE_SOURCE=0: off)
+    SceneHandler wideSourceHandler();                // ... switched on in the pre-match and the match (nullptr when off)
 
     // pes6_scene.cpp
     void installSceneEvents(PS2Runtime &runtime);

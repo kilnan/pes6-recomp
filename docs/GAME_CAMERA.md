@@ -91,7 +91,7 @@ Valori dal vivo [F, `PES6_GAME_PROBE=cam`, run deterministica boot → partita]:
    L'unico dato che non deriva da `viewScreen` è la clip `0x3FB330`, che usa la focale. Va scalata a parte, ma è la
    stessa riga di codice.
 
-**Prototipo `PES6_WIDE_SOURCE=<aspetto>`** (`pes6_camera.cpp`, interruttore nuovo in `SWITCHES.md`).
+**Prototipo della fase 1** (allora `PES6_WIDE_SOURCE=<aspetto>`; dalla fase 2a è la via predefinita di `PES6_WIDE`, §6).
 - **Cosa fa.** Dopo `0x12A110` moltiplica per `k` gli m00 di `viewScreen`/`viewScreen0`, la colonna x di
   `worldScreen`/`worldScreen0` (`P[i][0] += view[i][0]·Δ`) e m00 della clip. Non va usato insieme a `PES6_WIDE`.
 - **Verifica dal vivo [F]** (run deterministica, partita):
@@ -153,3 +153,33 @@ pacchetti VIF/GS spostano il vblank di un frame.
      cull/kernel = 1).
    - Foglio di 8 immagini allargate contro le attuali `PES6_WIDE` dello stesso vblank (2 run).
    - Costo GPU A/B nella stessa run, come `PES6_WIDE_PLAYERS_AB`.
+
+## 6. Fase 2a fatta (30/11): `PES6_WIDE` dalla proiezione del gioco [F]
+
+**Gioco** (`pes6_camera.cpp`, `installWideSource` + `wideSourceHandler`).
+- Con `PES6_WIDE` e il target nostro, dopo `0x12A110` le scale x di `viewScreen`/`viewScreen0`, le colonne x di
+  `worldScreen`/`worldScreen0` si moltiplicano per `k = (4/3)/aspetto` (`PES6_WIDE_ASPECT`, stesso calcolo del
+  renderer); la clip `0x3FB330` per `k/(1+margine)`.
+- Solo nel pre-partita e in partita (livello 0 della pila delle scene = 9 o 8): un iscritto al dispatcher delle scene
+  accende/spegne, alza il byte sporco `0x3FB402` (le matrici si ricostruiscono subito) e lo dice al renderer
+  (`gsHwSetWideSource(k)`). Menu e titoli restano 4:3 come prima.
+- Il margine di culling (`PES6_WIDE_CULL_MARGIN`, 0,15) resta solo sul culling: `0x4FDFF0`/`0x4FE030` dopo `0x142B80`
+  (fattore `1/(1+m)`) e la clip; mai su `viewScreen`. Il pre-test dei giocatori (`0x143040`) non ha più toppe.
+- Dal vivo (sonda `cam`): rapporti vs 0,7500, clip 0,6522 (= 0,75/1,15), cull 0,8696 (= 1/1,15), kernel 1,0000.
+- La via vecchia resta dietro `PES6_WIDE_SOURCE=0` (toppe di `0x142B80` e `0x143040`, `x·k` nel renderer).
+  `PES6_WIDE_SOURCE_AB=<vb>` alterna le due vie nella stessa run (misura).
+
+**Renderer** (`gs_fast_metal.mm`, `gs_fast_own_class.inl`, `gs_fast_interp.inl`), quando il gioco dice `k > 0`:
+- il 3D nel target largo con la x di clip com'è (niente `x·k`): l'immagine compressa del gioco si stira di `1/k`;
+- seme dal target GS stirato su tutta la larghezza; niente `wideRect` né dissolvenze/sfondi allargati a mano (un draw a
+  tutto schermo copre già tutto, anche lo sfondo sfocato dei primi piani);
+- HUD: gruppi nelle bande come prima (lati / centro in 4:3); in più i gruppi in mezzo (segnalino del giocatore,
+  didascalie) tengono la dimensione 4:3 ma il loro centro va dove il 3D sotto di loro è mostrato (`x' = x` nel quadro
+  stirato), i gruppi centrati restano al centro;
+- un'immagine GS (primi secondi dell'intro, eventuale fallback) è anch'essa compressa: la si mostra nel rettangolo
+  largo, il suo HUD non ancorato nel rettangolo 4:3.
+
+**Verifica.** `tools/port_check.sh`: profili esistenti IDENTICO (il profilo `user` fissa `PES6_WIDE_SOURCE=0`);
+profilo nuovo `wide` (immagini del target + contatori, riferimento in `work/portcheck/ref/wide`). Dettagli e misure in
+`NATIVE_PORT.md` §3.10d.
+

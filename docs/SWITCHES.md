@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 300: utente 50, prova 58, diagnostica 171, interno 10, da rimuovere 11.
+Totale 301: utente 50, prova 58, diagnostica 172, interno 10, da rimuovere 11.
 
 ## utente (50)
 
@@ -42,7 +42,7 @@ Totale 300: utente 50, prova 58, diagnostica 171, interno 10, da rimuovere 11.
 | `PES6_RENDERER` | spento | `own:players[:msaa][:shadows][:stadium][:scene][:grain]`: giocatori e scena dal nostro renderer. | `rt/gs/hw/gs_fast_metal.mm` (+3) |
 | `PES6_SKIP_INTRO` | spento | `1` risponde al dialogo PAL e accorcia i loghi fino al titolo; `title` arriva al menu. | `recomp/runtime/pes6_input.cpp` (+2) |
 | `PES6_TEX_REPLACE` | spento | `=<dir>`: texture pack, <hash>.png in quella cartella sostituisce la texture del gioco. | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
-| `PES6_WIDE` | spento | Partita in 16:9: visuale allargata ai lati (richiede PES6_OWN_TARGET). | `rt/gs/hw/gs_fast_own_class.inl` (+2) |
+| `PES6_WIDE` | spento | Partita larga (16:9 o PES6_WIDE_ASPECT; richiede PES6_OWN_TARGET): dal 30/11 la vista larga la fa la proiezione del gioco (PES6_WIDE_SOURCE). | `rt/gs/hw/gs_fast_own_class.inl` (+2) |
 | `PES6_WIDE_ASPECT` | 16:9 | Formato della partita larga: `16:9` (default), `16:10`, `auto`, `<w>:<h>` o un rapporto. | `rt/gs/hw/gs_fast_metal.mm` (+2) |
 | `PS2X_AA` | off | Antialiasing della presentazione: `off` o `fxaa` (F2 in gioco). | `rt/ps2_present_post.inl` (+1) |
 | `PS2X_ASPECT_43` | spento (app: 1) | Mostra il frame in 4:3 (aspetto TV della PS2) invece che a pixel quadrati. | `rt/ps2_runtime.cpp` (+3) |
@@ -96,12 +96,12 @@ Totale 300: utente 50, prova 58, diagnostica 171, interno 10, da rimuovere 11.
 | `PES6_RT_BUILD` | work/ps2runtime-build | play.sh: cartella di build del runtime da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_SCENE_LEAN` | acceso | `=0`: i draw lean non entrano nel passaggio scena del nostro renderer. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_SCENE_NOAFAIL` | spento | Niente pipeline per i frammenti che falliscono il test alfa nella scena nostra. | `rt/gs/hw/gs_fast_own_class.inl` |
-| `PES6_WIDE_CULL` | acceso | `=0` tiene il culling 4:3 del gioco in 16:9 (per confronto). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_WIDE_CULL` | acceso | `=0`: nessun allargamento del culling oltre l'immagine (via vecchia: culling 4:3; alla fonte: senza margine). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_CULL_MARGIN` | 0.15 | Margine di culling oltre i lati dell'immagine larga (frazione di mezza larghezza). | `recomp/runtime/pes6_camera.cpp` |
-| `PES6_WIDE_FULLFLAT` | acceso | `=0`: i draw piatti a tutto schermo (dissolvenze, lampi) non vengono allargati al 16:9. | `rt/gs/hw/gs_fast_metal.mm` |
-| `PES6_WIDE_FULLTEX` | spento | Allarga al 16:9 anche i draw texturizzati a tutto schermo (sfondo sfocato dei primi piani). | `rt/gs/hw/gs_fast_metal.mm` |
-| `PES6_WIDE_PLAYERS` | acceso | `=0`: il pre-test di visibilità dei giocatori resta in 4:3. | `recomp/runtime/pes6_camera.cpp` |
-| `PES6_WIDE_SOURCE` | spento | `=16:9`, `16:10`, `<w>:<h>` o un rapporto: prototipo, proiezione allargata alla fonte (0x12A110, immagine anamorfica 3D; docs/GAME_CAMERA.md §5). Non con PES6_WIDE. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_WIDE_FULLFLAT` | acceso | `=0`: i draw piatti a tutto schermo (dissolvenze, lampi) non vengono allargati al 16:9 (solo con PES6_WIDE_SOURCE=0). | `rt/gs/hw/gs_fast_metal.mm` |
+| `PES6_WIDE_FULLTEX` | spento | Allarga al 16:9 anche i draw texturizzati a tutto schermo (solo con PES6_WIDE_SOURCE=0; alla fonte coprono già tutto). | `rt/gs/hw/gs_fast_metal.mm` |
+| `PES6_WIDE_PLAYERS` | acceso | `=0`: il pre-test di visibilità dei giocatori resta in 4:3 (solo con PES6_WIDE_SOURCE=0). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_WIDE_SOURCE` | acceso | Con PES6_WIDE: la proiezione del gioco allargata alla fonte (0x12A110, pre-partita e partita; docs/GAME_CAMERA.md §5). `=0`: la via vecchia (allargamento nel renderer e toppe del culling). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_XS` | dal formato (0.75 a 16:9) | Fattore x di allargamento della vista (test: guardare oltre i lati). | `rt/gs/hw/gs_fast_metal.mm` (+1) |
 | `PS2X_EE_SLOW_CHECKPOINT` | spento | Torna al vecchio percorso lento dei checkpoint EE. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_EE_STARVATION_RELIEF` | spento | Esperimento: a fine time slice fa girare il miglior thread EE pronto di priorità più bassa. | `rt/Kernel/EeScheduler.cpp` |
@@ -132,7 +132,7 @@ Totale 300: utente 50, prova 58, diagnostica 171, interno 10, da rimuovere 11.
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (171)
+## diagnostica (172)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -207,7 +207,8 @@ Totale 300: utente 50, prova 58, diagnostica 171, interno 10, da rimuovere 11.
 | `PES6_WIDE_CULL_MARGIN_AB` | spento | `=<vblank>`: misura A/B, margine di culling e nessun margine a turno. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_FULLTEX_DUMP` | spento | Test: salva un'immagine dei primi draw allargati da PES6_WIDE_FULLTEX. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_WIDE_NOCULL` | spento | Test di modello e parte dicono sempre "visibile": mostra se altro nasconde oggetti ai lati. | `recomp/runtime/pes6_camera.cpp` |
-| `PES6_WIDE_PLAYERS_AB` | spento | `=<vblank>`: misura A/B, pre-test giocatori allargato e 4:3 a turno. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_WIDE_PLAYERS_AB` | spento | `=<vblank>`: misura A/B, pre-test giocatori allargato e 4:3 a turno (solo con PES6_WIDE_SOURCE=0). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_WIDE_SOURCE_AB` | spento | `=<vblank>`: misura A/B nella stessa run, partita larga dalla proiezione del gioco e via vecchia a turno. | `recomp/runtime/pes6_camera.cpp` |
 | `PS2X_BENCH` | spento | `=<da>:<a>`: lavoro del processo (cicli, istruzioni, energia) per vblank in quella finestra, poi esce. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_DETERMINISTIC` | spento | Modalità deterministica per run ripetibili (test A/B, hash di stato). | `rt/Kernel/ps2_deterministic.h` |
 | `PS2X_EE_FAST_CHECK` | spento | Verifica: confronta a ogni chiamata il percorso veloce dei checkpoint EE con un modello del vecchio. | `rt/Kernel/EeScheduler.cpp` |

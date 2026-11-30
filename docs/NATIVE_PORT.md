@@ -1699,7 +1699,7 @@ risoluzione d'uscita viene con il target nostro (pezzo 3).
 - **Prepartita:** l'intervallo 2 (25 img/s) sospende sempre l'interpolazione, che riparte circa 5 s dopo il calcio
   d'inizio.
 
-### 3.9 Il 16:9 vero (`PES6_WIDE=1`, 28/11) [F]
+### 3.9 Il 16:9 vero (`PES6_WIDE=1`, 28/11) [F] (dal 30/11 via vecchia, `PES6_WIDE_SOURCE=0`: §3.10d)
 
 Opzione separata, attiva solo con il target nostro (`PES6_OWN_TARGET=1`); nel pannello "Partita in 16:9 (sperimentale)".
 
@@ -1892,6 +1892,36 @@ tutte nella prima parte; «draw (GS, 2000–9000 vertici) not in our target: tes
   budget tieni l'immagine" teneva anche attraverso i tick nuovi: 8 Hz mostrati in una partita di controllo. Ora tiene
   solo dentro lo stesso tick (un tick nuovo può mostrare la sua snapshot, in avanti): 44 Hz, sempre 0 passi indietro
   (`h1` tra due `h3` uguali: 0).
+
+### 3.10d Partita larga dalla proiezione del gioco (fase 2a, 30/11) [F]
+
+Da oggi `PES6_WIDE` (con il target nostro) allarga la vista **alla fonte**: il gioco moltiplica la scala x della sua
+proiezione per `k = 4/3 / aspetto` (`0x12A110`, solo nel pre-partita e in partita) e ricava da sé culling, clipping,
+banda di guardia, pre-test dei giocatori e posizioni a schermo; il renderer stira il 3D di `1/k` e tiene il 2D in 4:3
+(`GAME_CAMERA.md` §6 per il come). La via di §3.9/§3.10c resta dietro `PES6_WIDE_SOURCE=0`.
+- **Cosa non serve più** (solo via vecchia): `x·k` nel vertex shader, `wideRect` (triangoli tenuti nelle bande),
+  dissolvenze e sfondi a tutto schermo allargati a mano (`PES6_WIDE_FULLFLAT`/`FULLTEX`), toppe di `0x142B80` (salvo il
+  margine) e di `0x143040`. Lo sfondo sfocato dei primi piani copre ora tutto il 16:9 da solo.
+- **HUD:** come prima nelle bande; i gruppi in mezzo (segnalino del giocatore, frecce dei giocatori fuori schermo,
+  menu di pausa) tengono la dimensione 4:3 con il centro dove il 3D è mostrato. Il menu di pausa quindi si sposta un
+  po' verso sinistra (era nel 4:3 centrale).
+- **Immagini GS** nel pre-partita/partita (primi secondi dell'intro, fallback): compresse anch'esse, mostrate larghe.
+- **Verifica.** `port_check`: base/user/native/replay/patch IDENTICO (`user` ora fissa `PES6_WIDE_SOURCE=0`); profilo
+  nuovo `wide` con riferimento. Run deterministica (vb5148): rapporti della sonda vs 0,75, clip 0,6522, cull 0,8696,
+  kernel 1. Realtime (config dell'utente, carta vuota con intro e carta dell'utente in modo camera 3, 16:9 e 16:10):
+  nessuna banda, HUD agli angoli, cerchio di centrocampo rotondo, giocatori interi ai bordi, segnalino sopra il
+  giocatore, replay a 16:10 con l'oscuramento su tutto il quadro, **0 fallback** in tutte le run (fino a 29.000
+  immagini).
+- **Costo.** Contatori deterministici nella stessa finestra (vb4148–4398, prima che le partite divergano): modelli uguali
+  (5.339), parti 115.012 contro 115.613; dopo le partite divergono (via nuova 6.582–8.698 modelli/250 vb, vecchia
+  7.860–9.286). Area dei draw del
+  target (`PES6_OT_BLENDLOG`, ~1.000 immagini): 20,0 M contro 22,0 M (−9%). GPU delle intermedie, alternando le due vie
+  nella stessa run (`PES6_WIDE_SOURCE_AB`, 3 run, 32 coppie di blocchi vicini): rapporto nuova/vecchia mediana 1,16,
+  ma molto disperso (0,46–3,7): nei tratti a macchina fresca 0,9–1,0, i rapporti alti cadono tutti nel tratto in cui
+  l'Air rallenta (Hz da 58 a 1–10 in entrambe le vie). Nessun costo dimostrato, ma la misura dal vivo resta rumorosa:
+  da ripetere in finestra/su schermo esterno.
+- **Non visto:** pioggia (nessuna run con lo stadio piovoso: "lines as quads" 0), scheda del giocatore e volo
+  sullo stadio dell'intro (saltati dai tasti dello script), primo piano del marcatore con lo sfondo sfocato.
 
 ### 3.11 Costo del target nostro (28/11 notte) [F, misure dal vivo rumorose]
 

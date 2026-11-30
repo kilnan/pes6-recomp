@@ -9839,10 +9839,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..23645cc
+index 0000000..b70daf3
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2030 @@
+@@ -0,0 +1,2057 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -11064,6 +11064,7 @@ index 0000000..23645cc
 +            r[0] = (float(dw) - r[2]) * 0.5f;
 +            r[1] = (float(dh) - r[3]) * 0.5f;
 +        }
++        float r43[4] = {r[0], r[1], r[2], r[3]}; // (the 4:3 rectangle: a HUD not anchored for the wide picture)
 +        // 3.7: our own scene target instead of the GS picture: the interpolation's frame rebuilt in our target
 +        // (step 3), else the newest published game frame
 +        id<MTLTexture> showTex = nil;
@@ -11093,6 +11094,17 @@ index 0000000..23645cc
 +                fade = float((nowS - fadeStart) / 0.4);
 +            else
 +                fadeStart = -1.0;
++        }
++        // wide from the game's projection (phase 2a): in the pre-match and the match the GS picture is the squeezed
++        // wide view too (the first seconds of the intro, a fallback): it is shown in the wide rectangle like our target
++        if (ownTargetOn() && ownWide() && pes6WideSource())
++        {
++            const float asp = float(pes6WideAspect());
++            const float sc = std::min(float(dw) / asp, float(dh));
++            r[3] = sc;
++            r[2] = sc * asp;
++            r[0] = (float(dw) - r[2]) * 0.5f;
++            r[1] = (float(dh) - r[3]) * 0.5f;
 +        }
 +        // the GS picture scaled to the drawable (bicubic with PES6_FINAL): only when it is what is shown (our target
 +        // covers the same rectangle, or a wider one; the bars are cleared by its pass), or under the fade
@@ -11137,7 +11149,7 @@ index 0000000..23645cc
 +                                     (unsigned long long)nRep, (unsigned long long)nPubInterp, (unsigned long long)nPub, (unsigned long long)nGs);
 +                }
 +            }
-+            if (showTex && ownWide())
++            if (showTex && ownWide() && !pes6WideSource())
 +            {
 +                // wide: our target at the wide aspect, shown as wide as the drawable allows, centred (a GS picture stays 4:3)
 +                const float asp = float(pes6WideAspect());
@@ -11169,7 +11181,7 @@ index 0000000..23645cc
 +                [se endEncoding];
 +            }
 +        }
-+        finalDrawHud(cmd, dt, r);
++        finalDrawHud(cmd, dt, r, pes6WideSource() ? r43 : r);
 +        finalDumpOutput(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        flightRecord(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        edgeWatch(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
@@ -11447,14 +11459,19 @@ index 0000000..23645cc
 +        std::function<size_t(size_t)> root = [&](size_t t) { return parent[t] == t ? t : (parent[t] = root(parent[t])); };
 +        // (only triangles in the bands are grouped: a full-screen triangle would join everything)
 +        auto band = [&](size_t t) { return (b[t][2] > 0.55f || b[t][3] < -0.55f) && b[t][1] - b[t][0] < 1.0f; };
++        // wide from the game's projection (phase 2a): the HUD between the bands (the marker over the controlled player,
++        // captions) is grouped too; a group there keeps its 4:3 size but its centre goes where the 3D under it is shown
++        // (the game drew it on the squeezed screen, x' = x in the stretched picture); centred groups stay centred
++        const bool src = pes6WideSource();
++        auto mid = [&](size_t t) { return src && !band(t) && b[t][1] - b[t][0] < 1.0f && b[t][3] - b[t][2] < 1.0f; };
 +        for (size_t i2 = 0; i2 < nt; ++i2)
-+            if (band(i2))
++            if (band(i2) || mid(i2))
 +                for (size_t j2 = i2 + 1; j2 < nt; ++j2)
-+                    if (band(j2) && b[i2][0] - 0.01f <= b[j2][1] && b[j2][0] - 0.01f <= b[i2][1] && b[i2][2] - 0.01f <= b[j2][3] && b[j2][2] - 0.01f <= b[i2][3])
++                    if (band(j2) == band(i2) && (band(j2) || mid(j2)) && b[i2][0] - 0.01f <= b[j2][1] && b[j2][0] - 0.01f <= b[i2][1] && b[i2][2] - 0.01f <= b[j2][3] && b[j2][2] - 0.01f <= b[i2][3])
 +                        parent[root(i2)] = root(j2);
 +        std::map<size_t, std::array<float, 2>> gx;
 +        for (size_t t = 0; t < nt; ++t)
-+            if (band(t))
++            if (band(t) || mid(t))
 +            {
 +                auto it = gx.find(root(t));
 +                if (it == gx.end())
@@ -11480,6 +11497,13 @@ index 0000000..23645cc
 +            // groups of their own (centred / at the sides)
 +            const bool full = (b[t][1] - b[t][0] > 1.6f && b[t][3] - b[t][2] > 1.6f) ||
 +                              (b[t][1] - b[t][0] >= 1.0f && (b[t][2] > 0.55f || b[t][3] < -0.55f));
++            float centre = 0.0f; // (phase 2a: the group's centre, kept where the stretched 3D puts it)
++            if (mid(t))
++            {
++                const auto &g = gx[root(t)];
++                centre = 0.5f * (g[0] + g[1]);
++                shift = centre * (1.0f - pes6WideXs());
++            }
 +            for (int k = 0; k < 3; ++k)
 +            {
 +                LeanVertex &lv = f->v[3 * t + k];
@@ -11524,8 +11548,10 @@ index 0000000..23645cc
 +      *latest = done;
 +    }];
 +}
-+void finalDrawHud(id<MTLCommandBuffer> cmd, id<MTLTexture> dt, const float *r)
++void finalDrawHud(id<MTLCommandBuffer> cmd, id<MTLTexture> dt, const float *rWide, const float *r43)
 +{
++    // (r43: the rectangle of a HUD not anchored for the wide picture; the same as rWide but with the wide picture
++    // made at the source, whose GS pictures are shown wide)
 +    if (!m_hudPipe || !dt)
 +        return;
 +    std::shared_ptr<HudFrame> f;
@@ -11535,6 +11561,7 @@ index 0000000..23645cc
 +    }
 +    if (!f || f->draws.empty() || !f->vb)
 +        return;
++    const float *r = f->wide ? rWide : r43;
 +    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
 +    rp.colorAttachments[0].texture = dt;
 +    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
@@ -11984,10 +12011,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..e310c2d
+index 0000000..1ae8ac1
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4528 @@
+@@ -0,0 +1,4547 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -12078,6 +12105,23 @@ index 0000000..e310c2d
 +        return f > 0.0f ? f : float((4.0 / 3.0) / pes6WideAspect());
 +    }();
 +    return xs;
++}
++
++// pes6-recomp (phase 2a, 30/11): the wide picture made at the source (docs/GAME_CAMERA.md §5). The game side
++// (recomp/runtime/pes6_camera.cpp) multiplies the x scale of the game's projection by k = 4/3 / aspect while the game
++// is in the pre-match or the match, and says so here (k; 0 = off). The game then draws the whole wide field of view
++// squeezed into its 512 columns: our target stretches the 3D by 1/k (clip x as drawn, no x * k), the 2D keeps its
++// 4:3 size (the HUD anchoring), and the game's own culling, clipping and guard band already cover the wide view.
++static std::atomic<float> g_pes6WideSourceK{0.0f};
++void gsHwSetWideSource(float k)
++{
++    const float old = g_pes6WideSourceK.exchange(k);
++    if (old != k)
++        std::fprintf(stderr, "[gs:fast] wide picture from the game's projection %s (k %.4f)\n", k > 0.0f ? "on" : "off", k);
++}
++static bool pes6WideSource()
++{
++    return g_pes6WideSourceK.load(std::memory_order_relaxed) > 0.0f;
 +}
 +
 +// pes6-recomp (PES6_FLIGHTREC=1, 29/11): F9 in the window (ps2_pad.cpp) asks the presenter to save the last ~3 s
@@ -13557,7 +13601,9 @@ index 0000000..e310c2d
 +    }
 +    void drawLean(const GSDrawState &st, const GSVertex *tris, uint32_t count)
 +    {
-+        const bool wide = ownWide() && ownTargetOn();
++        // (wide from the game's projection, phase 2a: the game draws the wide view inside its scissor; nothing to keep
++        // past it, and a full-screen draw already covers the whole picture)
++        const bool wide = ownWide() && ownTargetOn() && !pes6WideSource();
 +        GSPrimitiveBatch b{};
 +        b.vertexCount = 3;
 +        b.state = st;
@@ -17076,10 +17122,10 @@ index 0000000..c586783
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..14190d5
+index 0000000..3b0a8e3
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,974 @@
+@@ -0,0 +1,976 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -17629,7 +17675,8 @@ index 0000000..14190d5
 +        uint32_t sp[4] = {fpsm, zmask, 0u, 0u};
 +        std::memcpy(&sp[2], &zdiv, 4);
 +        [e setFragmentBytes:sp length:sizeof(sp) atIndex:0];
-+        const float sc[4] = {(ownWide() ? -1.0f : 1.0f) * float(ftex.width) / float(W), float(ftex.height) / float(H), pes6WideXs(), 0.0f};
++        // (wide from the game's projection: the GS frame holds the whole wide view, stretched over the target)
++        const float sc[4] = {(ownWide() ? -1.0f : 1.0f) * float(ftex.width) / float(W), float(ftex.height) / float(H), pes6WideSource() ? 1.0f : pes6WideXs(), 0.0f};
 +        [e setFragmentBytes:sc length:sizeof(sc) atIndex:1];
 +        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 +        m_otFresh = false;
@@ -17647,9 +17694,10 @@ index 0000000..14190d5
 +    id<MTLBuffer> curVb = skOut;
 +    [e setVertexBuffer:skOut offset:0 atIndex:0];
 +    [e setVertexBytes:&zdiv length:sizeof(zdiv) atIndex:1];
-+    // (wide: 4:3 / the wide aspect, 0.75 at 16:9; PES6_WIDE_XS=<f>: another factor, for tests)
++    // (wide: 4:3 / the wide aspect, 0.75 at 16:9; PES6_WIDE_XS=<f>: another factor, for tests; wide from the game's
++    // projection, phase 2a: 1, the game already drew the wide view into its columns and our target stretches it)
 +    static const float wxs = pes6WideXs();
-+    const float xs = ownWide() ? wxs : 1.0f;
++    const float xs = ownWide() && !pes6WideSource() ? wxs : 1.0f;
 +    [e setVertexBytes:&xs length:sizeof(xs) atIndex:2];
 +    [e setFragmentBytes:&zdiv length:sizeof(zdiv) atIndex:1];
 +    [e setFragmentBuffer:sb offset:0 atIndex:6];
@@ -18206,10 +18254,10 @@ index 0000000..5c28cd8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
 new file mode 100644
-index 0000000..54a2840
+index 0000000..b145291
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,50 @@
 +// pes6-recomp patch (session 37): presentation that does not wait for the GPU. Private to the runtime (not seen by
 +// the generated code).
 +#pragma once
@@ -18257,6 +18305,9 @@ index 0000000..54a2840
 +void gsHwNoteFrameStart();
 +bool gsHwTakeFrameStart(double &seconds); // oldest pending start (steady clock, s); false if none
 +double gsHwSteadySeconds();
++// pes6-recomp phase 2a (gs_fast_metal.mm): the game layer says the game's projection is widened at the source by k
++// (4/3 / aspect; 0 = not now), so our wide target stretches the 3D instead of widening it (docs/GAME_CAMERA.md §5)
++void gsHwSetWideSource(float k);
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp b/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp
 new file mode 100644
 index 0000000..0f4411d
