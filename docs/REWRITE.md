@@ -9,6 +9,7 @@ Codice:
 - `recomp/game/rewrite.h`, `rewrite.cpp`: registro, interruttori, involucro di sostituzione, confronto differenziale;
 - `recomp/game/ps2_math.h`: l'aritmetica della PS2 come la fa il codice ricompilato (FPU, VU0, routine SDK pure);
 - `recomp/game/game_camera.cpp`: il primo gruppo (camera e proiezione);
+- `recomp/game/game_hud.cpp`: lo stato della partita letto dall'HUD (in `game.ovl`);
 - `tools/rewrite_check.sh`: `port_check` su una build e un riferimento privati.
 
 Interruttori (`docs/SWITCHES.md`): `PES6_REWRITE`, `PES6_REWRITE_VERIFY`, `PES6_REWRITE_VERIFY_FULL`,
@@ -117,9 +118,19 @@ In ordine di peso:
 4. **attenzione ai "salti spezzati"**: dove il ricompilatore ha diviso una funzione (es. logf a `0x1199C0`), il ritorno
    passa dallo scheduler e la funzione chiamante si ferma sempre lì (vedi `0x142B80`, §5): o si riscrive anche il pezzo
    spezzato, o si accetta che la riscrittura finisca in quel punto;
-5. **overlay** (`0xC6xxxx` ecc., es. l'HUD in `game.ovl`): le loro funzioni si registrano quando l'overlay viene
-   attivato (`pes6_images.cpp`), quindi la sostituzione va rifatta all'attivazione: l'infrastruttura non lo fa ancora
-   (primo lavoro del gruppo HUD, §7).
+5. **overlay** (`0xC6xxxx`, `0x9xxxxx` ecc., es. l'HUD in `game.ovl`): le loro funzioni entrano nella tabella quando
+   l'overlay viene attivato (`pes6_images.cpp`). Una riscrittura di overlay dichiara `Rewrite::image` (il nome
+   dell'immagine, es. `"game"`): `installRewrites` le prepara e `onImageActivated` (chiamata da
+   `activateFromHeader` subito dopo `writeEntries`, prima degli altri agganci dell'overlay) le installa a ogni
+   attivazione, prendendo l'originale dalla tabella appena scritta. Quando l'overlay viene tolto, la voce sparisce con
+   le altre;
+6. **testa riscritta, coda all'originale**: quando la parte utile è l'inizio (calcolo dei dati) e il resto sono
+   chiamate di disegno, `Guest::continueInOriginal(label)` passa il resto al codice originale da una delle sue etichette
+   di ripresa (indirizzo di ritorno di una chiamata o testa di ciclo: i `case 0x...:` dello `switch` iniziale della
+   funzione generata), con lo stato che l'originale ha lì. Queste riscritture si confrontano su tutta la RAM a ogni
+   chiamata (`Rewrite::wholeRam`), perché la coda scrive fuori dalle regioni dichiarate.
+7. **funzioni con chiamate al kernel o attese sull'hardware** (es. `0x142090`, che aspetta VIF1 con `0x1216F0` →
+   `0x1024C8`): il confronto le eseguirebbe due volte, con effetti fuori dalla RAM salvata; si lasciano all'originale.
 
 ## 4. Come riscrivere
 
@@ -199,16 +210,32 @@ Contatori della run `base` (5.200 vblank): `0x12A110` 5.001 chiamate (4.641 risc
 controllo del percorso veloce), getter 168.801 tutte riscritte, `0x143040` 22.294 (21.350 riscritte, 944 al gate),
 `0x142B80` 4.831 tutte fermate nel logf come l'originale.
 
-## 8. Prossimi gruppi, in ordine
+## 8. Secondo gruppo: stato della partita per l'HUD (30/11)
 
-1. **Stato della partita letto dall'HUD** (`GAME_HUD.md`): `0xC70810` (punteggio/cronometro → `0xCCBD04..14`),
-   `0xC916B0` (radar), `0xC82DB0`/`0xC82300` (segnalino). Sono in `game.ovl`: serve prima la sostituzione
-   all'attivazione dell'overlay (aggancio in `pes6_images.cpp`, dopo `activate`).
-2. **Culling dei modelli e delle parti**: `0x1420F0` (modello contro `DrawProjection::screen`), `0x142090` →
-   `0x134120` (scatola della parte), `0x142ED0`/`0x1428B0` (copia nel contesto di disegno). Decine di migliaia di
-   chiamate per immagine, dati letti dal layer nativo.
-3. **libm del gioco**: `0x119770` (logf, con il pezzo spezzato `0x1199C0`), `0x11D550` (tan): `0x142B80` diventa
-   intera e la camera può riscrivere anche i modi FOV.
+| Indirizzo | Nome | Modo | Note |
+|---|---|---|---|
+| `0x99FF80` | `Pes6Match_ClockShown` | foglia, senza checkpoint | minuti e secondi mostrati da tick rimasti, tick per tempo e scala (`GAME_HUD.md` §3); a tempo scaduto 44:59/89:59 o :00 nei supplementari; impronta: f0-f2, condizione di `c.le.s` in FCR31, HI/LO delle due `divu`, v0/v1/a2 secondo il ramo |
+| `0xC70810` | `Pes6Hud_ScoreClockUpdate` | riprendibile, coda all'originale | gol a sinistra/destra secondo il lato `0x591DCC`, orologio con +45 nel secondo tempo e +15 nei supplementari, copiati in `0xCCBD04..14`; chiama `0x99FF80` e `0xC70A50` attraverso la tabella, poi il disegno resta all'originale da `0xC708F8` |
+
+**Verifica** (run base, 5.200 vblank, la partita dura da vb4179):
+- `PES6_REWRITE_VERIFY=hud`: `0xC70810` 628 chiamate confrontate su tutta la RAM (con dentro la gamba riscritta di
+  `0x99FF80`), `0x99FF80` altre 355 chiamate dirette, **0 differenze**; `[statehash]` identico al riferimento.
+  Il limite di cicli di `0xC70810` è 6.000 (la prima chiamata della partita ne fa 5.664): il 36% delle chiamate salta
+  il confronto per il controllo del percorso veloce;
+- `PES6_REWRITE=all` (camera + HUD): `[statehash]` identico; `tools/rewrite_check.sh check base user wide`: **IDENTICO**
+  (riferimento: quello del primo gruppo, stessa build con gli interruttori spenti, invariata dal codice nuovo).
+- Non coperto dalla partita di prova: punteggio diverso da 0-0, secondo tempo, supplementari, tempo scaduto
+  (rami scritti e semplici, ma da verificare con `cpu_vs_cpu.txt`, gol a vb≈21.300).
+
+**Costo**: `0x99FF80` 470-670 ns per chiamata in entrambe le versioni (una per immagine), `0xC70810` 3,4-4,3 µs
+contro 2,0-2,8 µs per la parte riscritta più la coda.
+
+## 9. Prossimi gruppi, in ordine
+
+1. **Culling dei modelli e delle parti**: `0x1420F0` (modello contro `DrawProjection::screen`), `0x134120` (scatola
+   della parte). Decine di migliaia di chiamate per immagine, dati letti dal layer nativo.
+2. **libm del gioco**: `0x119770` (logf), `0x11D550` (tan). Bloccato: vedi §10.
+3. **HUD, il resto**: radar `0xC916B0`, segnalino `0xC82DB0`/`0xC82300` (stesso metodo del §8).
 4. **Camera per frame**: `0x1A4150` (`Pes6Camera_UpdateFrame`), `0x1A3940` (CameraWork → modulo), i setter
    `0x129DD0..0x12A0D0`, `0x1AFDD0` (posizione a schermo dei nodi, `+0x1CC`).
 5. **Effetti**: `0x1839A0` (test sfera degli emettitori), `0x183590` (dimensione a schermo).

@@ -67,6 +67,27 @@ namespace pes6::rewrite::ps2
         return out;
     }
 
+    // vclipw.xyz q, q.w: the 6 CLIP judgement bits (-x, +x, -y, +y, -z, +z outside |w|... as the runtime: q > w, q < -w)
+    inline uint32_t clipBits(__m128 q)
+    {
+        const __m128 w = bc<3>(q), negW = _mm_xor_ps(w, _mm_castsi128_ps(_mm_set1_epi32(int(0x80000000u))));
+        const uint32_t gt = uint32_t(_mm_movemask_ps(_mm_cmpgt_ps(q, w))), lt = uint32_t(_mm_movemask_ps(_mm_cmplt_ps(q, negW)));
+        return (lt & 1u) | ((gt & 1u) << 1) | ((lt & 2u) << 1) | ((gt & 2u) << 2) | ((lt & 4u) << 2) | ((gt & 4u) << 3);
+    }
+    // the CLIP flag register after one more vclipw (it keeps the last 4 judgements, 24 bits)
+    inline uint32_t clipShift(uint32_t clipFlags, __m128 q) { return ((clipFlags << 6) | clipBits(q)) & 0xFFFFFFu; }
+    // a point through a matrix as the culling code does it: ACC = m3*1, += m2*z, += m1*y, out = ACC + m0*x
+    // (vmulaw/vmaddaz/vmadday/vmaddx); accOut = ACC after the third step
+    inline __m128 transformWzyx(const __m128 m[4], __m128 p, __m128 one, __m128 *accOut = nullptr)
+    {
+        __m128 acc = vmul(m[3], bc<3>(one));
+        acc = vadd(acc, vmul(m[2], bc<2>(p)));
+        acc = vadd(acc, vmul(m[1], bc<1>(p)));
+        if (accOut)
+            *accOut = acc;
+        return vadd(acc, vmul(m[0], bc<0>(p)));
+    }
+
     // sceVu0UnitMatrix (0x103EB0): the identity, made from vf0 = (0,0,0,1)
     inline Mat4 unitMatrix()
     {

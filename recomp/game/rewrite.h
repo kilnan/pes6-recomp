@@ -37,11 +37,17 @@ namespace pes6::rewrite
     // the undo log of a differential check (rewrite.cpp); nothing when no check runs
     void recordUndo(uint8_t *rdram, uint32_t addr, uint32_t size);
 
+    enum class Result
+    {
+        Done,     // finished, pc = ra
+        Declined, // not handled (nothing changed): the original runs
+        Resumed,  // stopped at a checkpoint or a call: the original continues from ctx->pc
+    };
     // The machine as a rewrite sees it: guest memory, registers, the emulated clock.
     class Guest
     {
     public:
-        Guest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) : rdram_(rdram), ctx_(ctx), rt_(rt) {}
+        Guest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) : rdram_(rdram), ctx_(ctx), rt_(rt), entryRa_(uint32_t(_mm_cvtsi128_si32(ctx->r[31]))) {}
 
         uint8_t *rdram() const { return rdram_; }
         R5900Context *ctx() const { return ctx_; }
@@ -85,20 +91,21 @@ namespace pes6::rewrite
         void ret();
         // charge the cycles counted so far (before a real checkpoint or call)
         void flush();
+        // hand the rest of the function to the original from one of its resume labels (a return address of one of its
+        // calls, or a loop head: the `case 0x...:` of its switch in work/gen). The guest state must be the original's
+        // at that label. Done when it returned to the caller, Resumed when it stopped.
+        Result continueInOriginal(uint32_t label);
+        void setOriginal(PS2Runtime::RecompiledFunction f) { orig_ = f; }
 
     private:
         uint8_t *rdram_;
         R5900Context *ctx_;
         PS2Runtime *rt_;
         uint32_t cycles_ = 0, checkpoints_ = 0;
+        PS2Runtime::RecompiledFunction orig_ = nullptr;
+        uint32_t entryRa_;
     };
 
-    enum class Result
-    {
-        Done,     // finished, pc = ra
-        Declined, // not handled (nothing changed): the original runs
-        Resumed,  // stopped at a checkpoint or a call: the original continues from ctx->pc
-    };
     using RewriteFn = Result (*)(Guest &);
 
     struct Region
@@ -121,13 +128,24 @@ namespace pes6::rewrite
         // optional: a tighter bound for this call from the state at entry (the fast-path check is then less often
         // refused near an IOP turn or an event)
         uint32_t (*cyclesFor)(const uint8_t *rdram, const R5900Context *ctx) = nullptr;
+        // the overlay the function belongs to (pes6_images.cpp names: "game", ...); nullptr = the resident ELF. An
+        // overlay's rewrite is installed each time the overlay is activated (onImageActivated)
+        const char *image = nullptr;
+        // the check compares (and restores) the whole RAM at every call: for functions that write more than the
+        // declared regions, e.g. those handing their tail to the original (continueInOriginal)
+        bool wholeRam = false;
+        // bytes it writes through the pointers in a0..a3 (outputs in the caller's frame), checked as declared regions
+        uint8_t argOutBytes[4] = {0, 0, 0, 0};
     };
 
     // pes6_rewrite.cpp: the registry and the switches. installRewrites runs before the other overrides
     // (pes6_overrides.cpp), so their wrappers sit on top of the rewrites.
     void add(const Rewrite &r);
     void installRewrites(PS2Runtime &runtime);
+    // pes6_images.cpp, after an overlay's table entries are written: (re)installs that overlay's rewrites
+    void onImageActivated(PS2Runtime &runtime, const char *image);
 
-    // game_camera.cpp
+    // game_camera.cpp, game_hud.cpp
     void addCameraRewrites();
+    void addHudRewrites();
 }

@@ -25,6 +25,11 @@ PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[(pes6::kTableEnd - p
 #include "runtime/ps2_savestate.h"
 #define PES6_HAS_SAVESTATE 1
 #endif
+namespace pes6::rewrite
+{
+    void onImageActivated(PS2Runtime &runtime, const char *image); // recomp/game/rewrite.cpp (phase 4)
+}
+
 namespace pes6
 {
     void installLock(PS2Runtime &runtime); // pes6_input.cpp (PES6_LOCK)
@@ -283,6 +288,7 @@ namespace pes6
                 for (auto it = g_traceOrig.begin(); it != g_traceOrig.end();)
                     it = (it->first >= load && it->first < end) ? g_traceOrig.erase(it) : std::next(it);
                 writeEntries(im);
+                rewrite::onImageActivated(runtime, im.name); // phase 4 (recomp/game): first, under the other overrides
                 // PES6_SKIP_ENTRANCE=1: enter.ovl's skip check (0x9087F0, returns 1 for Cross / 2 for Start) reports
                 // Cross at once, so the entrance scene is skipped as if the player had pressed it.
                 if (std::getenv("PES6_SKIP_ENTRANCE") && std::string(im.name) == "enter" && runtime.hasFunction(0x009087F0u))

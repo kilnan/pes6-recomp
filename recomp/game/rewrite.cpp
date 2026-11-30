@@ -80,7 +80,7 @@ namespace pes6::rewrite
             // differential check
             uint64_t vCompared = 0, vFull = 0, vSame = 0, vDiff = 0;
             uint64_t vResult = 0, vScratch = 0, vStack = 0, vTime = 0, vCalls = 0, vUndeclared = 0;
-            uint64_t vSkipGate = 0, vDeclined = 0, vAtStop = 0;
+            uint64_t vSkipGate = 0, vDeclined = 0, vAtStop = 0, vOverBound = 0, vMaxCycles = 0;
             uint64_t nsOrig = 0, nsRew = 0;
             std::vector<std::string> scratchSeen;
         };
@@ -197,8 +197,6 @@ namespace pes6::rewrite
             PES6_RW_FIELD(vu0_p, scratch)
             PES6_RW_FIELD(vu0_i, scratch)
             PES6_RW_FIELD(vu0_r, scratch)
-            PES6_RW_FIELD(in_delay_slot, scratch)
-            PES6_RW_FIELD(branch_pc, scratch)
 #undef PES6_RW_FIELD
             // everything else (COP0, VU0 control registers, ...): never touched by these functions; any change is a result
             R5900Context x, y;
@@ -246,6 +244,8 @@ namespace pes6::rewrite
                                  (unsigned long long)s.vSkipGate, (unsigned long long)s.vDeclined,
                                  s.vCompared ? double(s.nsOrig) / double(s.vCompared) : 0.0,
                                  s.vCompared ? double(s.nsRew) / double(s.vCompared) : 0.0);
+                    if (final)
+                        std::fprintf(stderr, "; most cycles of one call %llu (bound %u)", (unsigned long long)s.vMaxCycles, e.r.maxCycles);
                     if (final && !s.scratchSeen.empty())
                     {
                         std::fprintf(stderr, "; scratch registers that differed at least once:");
@@ -285,6 +285,7 @@ namespace pes6::rewrite
         Result runRewrite(Entry &e, uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         {
             Guest g(rdram, ctx, rt);
+            g.setOriginal(e.orig);
             const Result res = e.r.run(g);
             if (res == Result::Declined)
                 e.orig(rdram, ctx, rt);
@@ -368,10 +369,13 @@ namespace pes6::rewrite
             using clock = std::chrono::steady_clock;
             const uint64_t vb = rt->eeScheduler().currentVSyncTick();
             const uint32_t sp = GPR_U32(ctx, 29), ra = GPR_U32(ctx, 31);
-            const bool full = (s.vCompared % g_fullEvery) == 0u;
+            const bool full = e.r.wholeRam || (s.vCompared % g_fullEvery) == 0u;
             std::vector<Region> regions = e.r.writes;
             const uint32_t stackLo = sp - e.r.stackBytes;
             regions.push_back({stackLo, e.r.stackBytes});
+            for (int a = 0; a < 4; ++a)
+                if (e.r.argOutBytes[a])
+                    regions.push_back({GPR_U32(ctx, 4 + a), e.r.argOutBytes[a]});
 
             // the state before: context, RAM (regions or all), scratchpad, clock, dispatch history
             static std::unique_ptr<uint8_t[]> ramPre, ramOrig;
@@ -413,6 +417,11 @@ namespace pes6::rewrite
                 saveRegions(regions, rdram, regOrig);
             std::memcpy(sprOrig.data(), spr, PS2_SCRATCHPAD_SIZE);
             const uint64_t cycOrig = *k.eeCycle;
+            const uint32_t bound = e.r.cyclesFor ? e.r.cyclesFor(rdram, &ctxPre) : e.r.maxCycles;
+            s.vMaxCycles = std::max<uint64_t>(s.vMaxCycles, cycOrig - cyc0);
+            if (cycOrig - cyc0 > bound && s.vOverBound++ < 3) // (the gate was too small: the original may have run the IOP)
+                std::fprintf(stderr, "[rewrite] 0x%X: the original took %llu cycles, over the bound %u: raise maxCycles\n", e.r.addr,
+                             (unsigned long long)(cycOrig - cyc0), bound);
             const uint32_t probeOrig = k.realtimeProbe;
             const Ps2xDispatchHistory histOrig = g_ps2xDispatchHistory;
 
@@ -431,6 +440,7 @@ namespace pes6::rewrite
             const auto t2r = clock::now();
             g_leg = Leg::Rewrite;
             Guest g(rdram, ctx, rt);
+            g.setOriginal(e.orig);
             const Result res = e.r.run(g);
             g_leg = Leg::None;
             g_undo = nullptr;
@@ -664,6 +674,14 @@ namespace pes6::rewrite
         ctx_->pc = target;
         return rt_->dispatchGuestBranch(rdram_, ctx_, target, callSite, callSite + 8u, PS2Runtime::GuestBranchKind::DirectCall, "JAL");
     }
+    Result Guest::continueInOriginal(uint32_t label)
+    {
+        flush();
+        ctx_->pc = label;
+        orig_(rdram_, ctx_, rt_);
+        return ctx_->pc == entryRa_ ? Result::Done : Result::Resumed;
+    }
+
     void Guest::ret()
     {
         flush();
@@ -700,11 +718,21 @@ namespace pes6::rewrite
         g_fullEvery = std::max<uint64_t>(1u, envU64("PES6_REWRITE_VERIFY_FULL", 32u));
         g_diffLines = envU64("PES6_REWRITE_DIFFS", 20u);
         addCameraRewrites();
+        addHudRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);
             if (!v && !x)
                 continue;
+            if (r.image && g_count < kSlots) // an overlay's: installed when the overlay is activated
+            {
+                Entry &e = g_entries[g_count++];
+                e.r = r;
+                e.verify = v;
+                std::fprintf(stderr, "[rewrite] 0x%X %s: %s when %s is activated\n", r.addr, r.name,
+                             v ? "differential check" : "rewritten", r.image);
+                continue;
+            }
             if (g_count >= kSlots || !runtime.hasFunction(r.addr))
             {
                 std::fprintf(stderr, "[rewrite] 0x%X %s: not installed (%s)\n", r.addr, r.name, g_count >= kSlots ? "no slot" : "no function");
@@ -721,5 +749,17 @@ namespace pes6::rewrite
         }
         g_rt = &runtime;
         std::atexit(finalReport);
+    }
+
+    void onImageActivated(PS2Runtime &runtime, const char *image)
+    {
+        for (int i = 0; i < g_count; ++i)
+        {
+            Entry &e = g_entries[i];
+            if (!e.r.image || std::strcmp(e.r.image, image) != 0 || !runtime.hasFunction(e.r.addr))
+                continue;
+            e.orig = runtime.lookupFunction(e.r.addr); // the overlay's function just written into the table
+            runtime.replaceFunction(e.r.addr, kSlotFns[i]);
+        }
     }
 }
