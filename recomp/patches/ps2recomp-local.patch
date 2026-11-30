@@ -9839,10 +9839,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..6449297
+index 0000000..31e8b34
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2021 @@
+@@ -0,0 +1,2029 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -10776,14 +10776,20 @@ index 0000000..6449297
 +}
 +
 +// PES6_INTERP_OFFSCREEN=<hz> (measurements without a visible display, e.g. a locked screen or headless): a thread
-+// paced at <hz> draws the same frames into an offscreen 2560x1440 texture, presentation time = the next deadline
++// paced at <hz> draws the same frames into an offscreen 2560x1440 texture (PES6_INTERP_OFFSCREEN_SIZE), presentation
++// time = the next deadline
 +void interpOffscreenStart()
 +{
 +    const char *e = std::getenv("PES6_INTERP_OFFSCREEN");
 +    if (!m_present || !e || !interpOutKernel())
 +        return;
 +    const double hz = std::max(1.0, std::strtod(e, nullptr));
-+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:2560 height:1440 mipmapped:NO];
++    // (PES6_INTERP_OFFSCREEN_SIZE=<w>x<h>, tests: another drawable, e.g. 2560x1600 for a 16:10 screen)
++    unsigned ow = 2560, oh = 1440;
++    if (const char *sz = std::getenv("PES6_INTERP_OFFSCREEN_SIZE"))
++        if (std::sscanf(sz, "%ux%u", &ow, &oh) != 2 || ow < 64 || oh < 64)
++            ow = 2560, oh = 1440;
++    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:ow height:oh mipmapped:NO];
 +    d.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
 +    d.storageMode = MTLStorageModePrivate;
 +    id<MTLTexture> tex = [m_dev newTextureWithDescriptor:d];
@@ -11132,10 +11138,11 @@ index 0000000..6449297
 +            }
 +            if (showTex && ownWide())
 +            {
-+                // 16:9: our target is 16:9, shown as wide as the drawable allows, centred (a GS picture stays 4:3)
-+                const float sc = std::min(float(dw) / (16.0f / 9.0f), float(dh));
++                // wide: our target at the wide aspect, shown as wide as the drawable allows, centred (a GS picture stays 4:3)
++                const float asp = float(pes6WideAspect());
++                const float sc = std::min(float(dw) / asp, float(dh));
 +                r[3] = sc;
-+                r[2] = sc * 16.0f / 9.0f;
++                r[2] = sc * asp;
 +                r[0] = (float(dw) - r[2]) * 0.5f;
 +                r[1] = (float(dh) - r[3]) * 0.5f;
 +            }
@@ -11464,7 +11471,8 @@ index 0000000..6449297
 +            {
 +                const auto &g = gx[root(t)];
 +                const float cx = 0.5f * (g[0] + g[1]);
-+                shift = cx < -0.3f ? -0.25f : cx > 0.3f ? 0.25f : 0.0f;
++                const float side = 1.0f - pes6WideXs(); // (0.25 at 16:9: the 4:3 edge to the wide edge)
++                shift = cx < -0.3f ? -side : cx > 0.3f ? side : 0.0f;
 +            }
 +            // a full-screen triangle (fades, flashes) covers the whole 16:9 picture; a bar across the top or bottom band
 +            // (half the width or more: the pre-match intro's caption strip) spans it too, its text and end caps are
@@ -11476,7 +11484,7 @@ index 0000000..6449297
 +                LeanVertex &lv = f->v[3 * t + k];
 +                const float w = lv.pos[3] != 0.0f ? lv.pos[3] : 1.0f;
 +                if (!full)
-+                    lv.pos[0] = (lv.pos[0] / w * 0.75f + shift) * w;
++                    lv.pos[0] = (lv.pos[0] / w * pes6WideXs() + shift) * w;
 +            }
 +        }
 +    }
@@ -11712,7 +11720,7 @@ index 0000000..6449297
 +        uint64_t pics = 0;
 +    };
 +    static State *st = new State();
-+    const NSUInteger W = dt.width, H = dt.height, bw = std::min<NSUInteger>(W / 8 + 16, W / 2);
++    const NSUInteger W = dt.width, H = dt.height, bw = std::min<NSUInteger>(NSUInteger(double(W) * (1.0 - pes6WideXs()) * 0.5) + 16, W / 2);
 +    const NSUInteger cw = 16; // + a strip in the centre: a black centre with lit bands asks for a full dump
 +    id<MTLBuffer> buf = [m_dev newBufferWithLength:(2 * bw + cw) * H * 4 options:MTLResourceStorageModeShared];
 +    id<MTLBlitCommandEncoder> b = [cmd blitCommandEncoder];
@@ -11975,10 +11983,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..d09a40d
+index 0000000..e310c2d
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4488 @@
+@@ -0,0 +1,4528 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -11994,6 +12002,7 @@ index 0000000..d09a40d
 +// CPU backend on the same memory, then drop the targets and textures whose pages they wrote.
 +#import <Metal/Metal.h>
 +#import <Foundation/Foundation.h>
++#include <CoreGraphics/CoreGraphics.h>
 +#include "gs_fast_interp_objc.inl" // PES6_INTERP presentation (2.19)
 +#include "gs_fast_own.inl"         // PES6_RENDERER=own (3.1)
 +
@@ -12030,6 +12039,45 @@ index 0000000..d09a40d
 +#include <vector>
 +
 +using namespace GSHw;
++
++// pes6-recomp (30/11): the wide picture's aspect (PES6_WIDE): PES6_WIDE_ASPECT = 16:9 (default) | 16:10 | auto (the main
++// display's at start) | <w>:<h> | <ratio>; the scene is drawn with x * (4/3 / aspect) in clip space, unless
++// PES6_WIDE_XS sets that factor (tests: to look past the sides)
++static double pes6WideAspect()
++{
++    static const double a = [] {
++        const char *e = std::getenv("PES6_WIDE_ASPECT");
++        double v = 16.0 / 9.0;
++        if (e && *e)
++        {
++            double x = 0.0, y = 0.0;
++            if (std::strcmp(e, "auto") == 0)
++            {
++                const CGDirectDisplayID d = CGMainDisplayID();
++                const size_t w = CGDisplayPixelsWide(d), h = CGDisplayPixelsHigh(d);
++                if (w && h)
++                    v = double(w) / double(h);
++            }
++            else if (std::sscanf(e, "%lf:%lf", &x, &y) == 2 && x > 0.0 && y > 0.0)
++                v = x / y;
++            else if (std::atof(e) > 0.0)
++                v = std::atof(e);
++        }
++        v = std::min(std::max(v, 4.0 / 3.0), 3.0);
++        std::fprintf(stderr, "[gs:fast] wide picture aspect %.4f (PES6_WIDE_ASPECT=%s)\n", v, e && *e ? e : "16:9");
++        return v;
++    }();
++    return a;
++}
++static float pes6WideXs()
++{
++    static const float xs = [] {
++        const char *e = std::getenv("PES6_WIDE_XS");
++        const float f = e ? float(std::atof(e)) : 0.0f;
++        return f > 0.0f ? f : float((4.0 / 3.0) / pes6WideAspect());
++    }();
++    return xs;
++}
 +
 +// pes6-recomp (PES6_FLIGHTREC=1, 29/11): F9 in the window (ps2_pad.cpp) asks the presenter to save the last ~3 s
 +std::atomic<int> g_flightRecReq{0};
@@ -13493,7 +13541,7 @@ index 0000000..d09a40d
 +            maxY = std::max(maxY, batch.vertices[i].y - ofy);
 +        }
 +        const int sx0 = ctx.scissor.x0, sx1 = ctx.scissor.x1;
-+        const int extra = (sx1 - sx0 + 1) / 6 + 8;
++        const int extra = int(float(sx1 - sx0 + 1) * (1.0f / pes6WideXs() - 1.0f) * 0.5f) + 8; // (the side band's width)
 +        if (int(maxX) + 1 < sx0 - extra || int(minX) - 1 > sx1 + extra)
 +            return false;
 +        const int iy0 = std::max<int>(static_cast<int>(minY) - 1, ctx.scissor.y0);
@@ -13582,7 +13630,7 @@ index 0000000..d09a40d
 +            // sides continue the picture by the texture's wrap mode; opt-in PES6_WIDE_FULLTEX=1, not yet seen on a close-up)
 +            static const bool texOff = !(std::getenv("PES6_WIDE_FULLTEX") && std::strcmp(std::getenv("PES6_WIDE_FULLTEX"), "0") != 0);
 +            static const bool off = std::getenv("PES6_WIDE_FULLFLAT") && std::strcmp(std::getenv("PES6_WIDE_FULLFLAT"), "0") == 0;
-+            static const float wxs = std::getenv("PES6_WIDE_XS") ? float(std::atof(std::getenv("PES6_WIDE_XS"))) : 0.75f;
++            static const float wxs = pes6WideXs();
 +            // (textured: only the 16-bit copies, PSMCT16, as the close-ups' blurred background; the paletted full-screen
 +            // draws are page tricks on the frame and must stay as they are)
 +            bool flat = !off && wxs > 0.0f && (!st.prim.tme || (!texOff && ctx.tex0.psm == 2u));
@@ -16469,7 +16517,7 @@ index 0000000..d09a40d
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
 new file mode 100644
-index 0000000..7b47264
+index 0000000..c586783
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
 @@ -0,0 +1,552 @@
@@ -16984,14 +17032,14 @@ index 0000000..7b47264
 +// (what was drawn before the first draw of ours: the clear, the backgrounds), read at the scaled position
 +static const char *kOwnEntry5 = R"MSL(
 +fragment OwnSeedOut own_tseed_fs(OwnTri in [[stage_in]], texture2d<uint, access::read> f [[texture(0)]], texture2d<uint, access::read> z [[texture(1)]],
-+                                 constant uint4 &p [[buffer(0)]], constant float2 &sc [[buffer(1)]])
++                                 constant uint4 &p [[buffer(0)]], constant float4 &sc [[buffer(1)]])
 +{
-+    // (sc.x < 0: 16:9 target, x = the widened clip position mapped back to the GS frame, clamped at its sides)
-+    float2 q = in.pos.xy * abs(sc);
++    // (sc.x < 0: wide target, x = the widened clip position mapped back to the GS frame, clamped at its sides)
++    float2 q = in.pos.xy * abs(sc.xy);
 +    if (sc.x < 0.0)
 +    {
 +        const float W = float(f.get_width()) / abs(sc.x); // our target's width
-+        const float cx = (in.pos.x / W * 2.0 - 1.0) / 0.75;
++        const float cx = (in.pos.x / W * 2.0 - 1.0) / sc.z; // (sc.z: the wide factor, 0.75 at 16:9)
 +        q.x = (cx + 1.0) * 0.5 * float(f.get_width());
 +    }
 +    const uint2 g = uint2(clamp(q, float2(0.0), float2(f.get_width() - 1u, f.get_height() - 1u)));
@@ -17027,10 +17075,10 @@ index 0000000..7b47264
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..7cef0e4
+index 0000000..14190d5
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,973 @@
+@@ -0,0 +1,974 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -17547,8 +17595,9 @@ index 0000000..7cef0e4
 +        return v >= 64 ? uint32_t(v) : 1440u;
 +    }();
 +    const uint32_t H = std::max<uint32_t>(std::min<uint32_t>(m_otWantH.load(), std::max<uint32_t>(maxH, 64u)), 64u);
-+    // 16:9 (PES6_WIDE=1): our target as wide as a 16:9 picture of that height (the game's frame is shown 4:3)
-+    const uint32_t W = ownWide() ? uint32_t(double(H) * 16.0 / 9.0 + 0.5) : uint32_t(double(H) * double(ftex.width) / double(ftex.height) + 0.5);
++    // wide (PES6_WIDE=1): our target as wide as a picture of that height at the wide aspect (16:9 by default; the game's
++    // frame is shown 4:3)
++    const uint32_t W = ownWide() ? uint32_t(double(H) * pes6WideAspect() + 0.5) : uint32_t(double(H) * double(ftex.width) / double(ftex.height) + 0.5);
 +    if (m_ot.w != W || m_ot.h != H)
 +        m_otFresh = true;
 +    ownTargetSize(m_ot, W, H, pub);
@@ -17579,7 +17628,7 @@ index 0000000..7cef0e4
 +        uint32_t sp[4] = {fpsm, zmask, 0u, 0u};
 +        std::memcpy(&sp[2], &zdiv, 4);
 +        [e setFragmentBytes:sp length:sizeof(sp) atIndex:0];
-+        const float sc[2] = {(ownWide() ? -1.0f : 1.0f) * float(ftex.width) / float(W), float(ftex.height) / float(H)};
++        const float sc[4] = {(ownWide() ? -1.0f : 1.0f) * float(ftex.width) / float(W), float(ftex.height) / float(H), pes6WideXs(), 0.0f};
 +        [e setFragmentBytes:sc length:sizeof(sc) atIndex:1];
 +        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 +        m_otFresh = false;
@@ -17597,8 +17646,8 @@ index 0000000..7cef0e4
 +    id<MTLBuffer> curVb = skOut;
 +    [e setVertexBuffer:skOut offset:0 atIndex:0];
 +    [e setVertexBytes:&zdiv length:sizeof(zdiv) atIndex:1];
-+    // (16:9: 4:3 / 16:9; PES6_WIDE_XS=<f>: another factor, to look past the sides in tests: what the game culls)
-+    static const float wxs = std::getenv("PES6_WIDE_XS") ? float(std::atof(std::getenv("PES6_WIDE_XS"))) : 0.75f;
++    // (wide: 4:3 / the wide aspect, 0.75 at 16:9; PES6_WIDE_XS=<f>: another factor, for tests)
++    static const float wxs = pes6WideXs();
 +    const float xs = ownWide() ? wxs : 1.0f;
 +    [e setVertexBytes:&xs length:sizeof(xs) atIndex:2];
 +    [e setFragmentBytes:&zdiv length:sizeof(zdiv) atIndex:1];

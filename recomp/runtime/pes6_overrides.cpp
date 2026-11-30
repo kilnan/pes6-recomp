@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <CoreGraphics/CoreGraphics.h>
 #include <iostream>
 #include <string>
 #include <chrono>
@@ -20,6 +21,11 @@
 extern "C" void ps2xSetVblankTurboPeriod(uint64_t microseconds); // EeScheduler.cpp (pes6-recomp patch)
 void gsHwNoteFrameStart(); // gs_hw_renderer.cpp (runtime, private header gs_hw_present.h)
 extern "C" void ps2xPadHostMute(bool muted); // ps2_pad.cpp (pes6-recomp patch)
+
+// 16:9/wide culling (30/11): the margin past the picture's sides by default (PES6_WIDE_CULL_MARGIN), and the current
+// culling x factor (set when the override is installed)
+static constexpr float kWideCullMarginDefault = 0.15f; // (30/11: +4% player parts, +35% stadium parts, no measurable GPU cost)
+static float (*s_wideCullXs)(PS2Runtime *) = nullptr;
 
 namespace pes6
 {
@@ -527,18 +533,66 @@ namespace pes6
             !(std::getenv("PES6_WIDE_CULL") && std::string(std::getenv("PES6_WIDE_CULL")) == "0"))
         {
             static PS2Runtime::RecompiledFunction s_cullOrig = runtime.lookupFunction(0x00142B80u);
-            static const float s_xs = std::getenv("PES6_WIDE_XS") ? float(std::atof(std::getenv("PES6_WIDE_XS"))) : 0.75f;
+            // the picture's factor as the renderer's (30/11): 4/3 / the wide aspect (PES6_WIDE_ASPECT = 16:9 default |
+            // 16:10 | auto | <w>:<h> | <ratio>; PES6_WIDE_XS overrides it), then a culling margin past the picture's
+            // sides, PES6_WIDE_CULL_MARGIN (a fraction of the half width; 0 = exactly the picture), so the in-between
+            // frames, whose camera moves on from the tick's, find the models at the edges already there
+            static const float s_proj = [] {
+                const char *e = std::getenv("PES6_WIDE_XS");
+                const float f = e ? float(std::atof(e)) : 0.0f;
+                if (f > 0.0f)
+                    return f;
+                const char *a = std::getenv("PES6_WIDE_ASPECT");
+                double v = 16.0 / 9.0, x = 0.0, y = 0.0;
+                if (a && *a)
+                {
+                    if (std::strcmp(a, "auto") == 0)
+                    {
+                        const CGDirectDisplayID d = CGMainDisplayID();
+                        const size_t w = CGDisplayPixelsWide(d), h = CGDisplayPixelsHigh(d);
+                        if (w && h)
+                            v = double(w) / double(h);
+                    }
+                    else if (std::sscanf(a, "%lf:%lf", &x, &y) == 2 && x > 0.0 && y > 0.0)
+                        v = x / y;
+                    else if (std::atof(a) > 0.0)
+                        v = std::atof(a);
+                }
+                v = std::min(std::max(v, 4.0 / 3.0), 3.0);
+                return float((4.0 / 3.0) / v);
+            }();
+            static const float s_margin = [] {
+                const char *e = std::getenv("PES6_WIDE_CULL_MARGIN");
+                return e && *e ? std::max(0.0f, float(std::atof(e))) : kWideCullMarginDefault;
+            }();
+            s_wideCullXs = [](PS2Runtime *rt) -> float {
+                // PES6_WIDE_CULL_MARGIN_AB=<vblanks> (measure): the margin and none in turn ("WIDE" = with the margin)
+                static const uint64_t ab = std::getenv("PES6_WIDE_CULL_MARGIN_AB") ? std::strtoull(std::getenv("PES6_WIDE_CULL_MARGIN_AB"), nullptr, 10) : 0u;
+                if (!ab)
+                    return s_proj / (1.0f + s_margin);
+                const uint64_t vb = rt->eeScheduler().currentVSyncTick();
+                const int on = int((vb / ab) % 2u == 0u);
+                static int last = -1;
+                if (on != last)
+                {
+                    std::fprintf(stderr, "[pes6:marginab] culling margin %s from vb %llu\n", on ? "WIDE" : "4:3", (unsigned long long)vb);
+                    last = on;
+                }
+                return on ? s_proj / (1.0f + s_margin) : s_proj;
+            };
             runtime.replaceFunction(0x00142B80u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
                 s_cullOrig(rdram, ctx, rt);
+                const float xs = s_wideCullXs(rt);
                 for (uint32_t a : {0x004FDFF0u, 0x004FE030u})
                 {
                     float x = 0.0f;
                     std::memcpy(&x, rdram + a, 4);
-                    x *= s_xs;
+                    x *= xs;
                     std::memcpy(rdram + a, &x, 4);
                 }
             });
-            std::cerr << "[pes6] override 0x142B80: culling frustum widened to 16:9 (PES6_WIDE, x scale " << s_xs << ")" << std::endl;
+            std::cerr << "[pes6] override 0x142B80: culling frustum widened (PES6_WIDE, picture factor " << s_proj << ", margin " << s_margin
+                      << ", x scale " << s_proj / (1.0f + s_margin) << ")" << std::endl;
             // the players (and other skinned models) have a pre-test of their own (29/11): 0x1AFDD0 -> 0x1A6B10 hides a
             // node when 0x143040 finds its bounding box outside one plane of node+0x50 x [a1+0x1c] x view 0x3FB270 x
             // clip 0x3FB330 (|x| <= w); 0x17B2C0 then skips the model. 0x3FB330 (m00 = 2*focal/width) is built by
@@ -590,12 +644,12 @@ namespace pes6
                     }
                     float m00 = 0.0f;
                     std::memcpy(&m00, rdram + 0x003FB330u, 4);
-                    const float wide = m00 * s_xs;
+                    const float wide = m00 * s_wideCullXs(rt);
                     std::memcpy(rdram + 0x003FB330u, &wide, 4);
                     s_testOrig(rdram, ctx, rt);
                     std::memcpy(rdram + 0x003FB330u, &m00, 4);
                 });
-                std::cerr << "[pes6] override 0x143040: players' pre-test frustum (0x3FB330) widened to 16:9 (PES6_WIDE)" << std::endl;
+                std::cerr << "[pes6] override 0x143040: players' pre-test frustum (0x3FB330) widened as the culling (PES6_WIDE)" << std::endl;
             }
             // PES6_WIDE_NOCULL=1 (diagnostic): the model and part tests always say "visible" (after running, for their
             // side effects): shows whether something other than these two tests hides objects at the sides
@@ -626,7 +680,7 @@ namespace pes6
                     float xw = 0.0f;
                     std::memcpy(&xw, rdram + dc + 0xF0u, 4);
                     const R5900Context in = *ctx;
-                    const float x43 = xw / s_xs;
+                    const float x43 = xw / s_wideCullXs(rt);
                     std::memcpy(rdram + dc + 0xF0u, &x43, 4);
                     s_testOrig(rdram, ctx, rt);
                     const bool c43 = GPR_U32(ctx, 2) != 0u;
@@ -665,7 +719,7 @@ namespace pes6
                     const R5900Context in = *ctx;
                     for (int r = 0; r < 4; ++r)
                     {
-                        const float x43 = xw[r] / s_xs;
+                        const float x43 = xw[r] / s_wideCullXs(rt);
                         std::memcpy(rdram + dc + 0x50u + 16u * r, &x43, 4);
                     }
                     s_partOrig(rdram, ctx, rt);

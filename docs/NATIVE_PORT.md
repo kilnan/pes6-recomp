@@ -1871,6 +1871,24 @@ tutte nella prima parte; «draw (GS, 2000–9000 vertici) not in our target: tes
   `info.txt` (vblank e tempo di ognuna) e le ultime 300 righe di `play.log`; al massimo 10 catture per sessione.
   `PES6_FLIGHTREC_AT=<vblank>` cattura una volta da solo (prove headless).
 
+### 3.10c Aspetto della partita larga e margine di culling (30/11) [F]
+
+- **Proiezione e culling separati.** `PES6_WIDE_XS` era letto sia dal culling sia dal disegno: con 0,65 (messo per
+  avere più margine) la scena veniva disegnata con un campo più largo del 16:9, schiacciata in orizzontale. Ora:
+  - il fattore del disegno è `4/3 / aspetto` (0,75 a 16:9, 0,833 a 16:10); `PES6_WIDE_XS` resta solo come forzatura
+    per le prove;
+  - il culling (`0x142B80` e il pre-test dei giocatori `0x143040`) usa quel fattore diviso per `1 + PES6_WIDE_CULL_MARGIN`
+    (frazione di mezza larghezza oltre il bordo; default **0,15**). Cambia solo cosa il gioco scarta, non la geometria.
+  - Misura del margine (on/off nella stessa run, `PES6_WIDE_CULL_MARGIN_AB`, 700 s, 22 coppie): GPU delle intermedie
+    −0,07 ms di mediana (nessun costo misurabile), parti di giocatori +4%, dello stadio +35%. Serve alle intermedie:
+    la loro telecamera va oltre quella del tick, e senza margine ai lati comparivano modelli all'ultimo (pop-in).
+- **Aspetto generico:** `PES6_WIDE_ASPECT` = `16:9` (default) | `16:10` | `auto` (lo schermo principale all'avvio) |
+  `<w>:<h>`; voce «Formato della partita larga» nel pannello. Seguono l'aspetto: larghezza del target, presentatore,
+  ancoraggio dell'HUD (spostamento ai lati `1 − fattore`), seme dal target GS, triangoli tenuti nelle bande, dissolvenze
+  allargate, culling. A 16:9 i conti danno esattamente i valori di prima (0,75, `H·16/9`, ±0,25), quindi lo stesso
+  disegno. Prova a 16:10 (realtime, drawable 2560×1600 con `PES6_INTERP_OFFSCREEN_SIZE`, card dell'utente): nessuna banda,
+  HUD agli angoli, cerchio di centrocampo rotondo, 0 fallback, 82,8 Hz; `work/native/shots/wide1610_sheet.png`.
+
 ### 3.11 Costo del target nostro (28/11 notte) [F, misure dal vivo rumorose]
 
 Misure: run headless realtime alternate A/B con la configurazione dell'utente (×2, INTERP 144, 2560×1440), solo le
