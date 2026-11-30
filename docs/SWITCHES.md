@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 327: utente 52, prova 65, diagnostica 189, interno 10, da rimuovere 11.
+Totale 329: utente 52, prova 66, diagnostica 190, interno 10, da rimuovere 11.
 
 ## utente (52)
 
@@ -71,7 +71,7 @@ Totale 327: utente 52, prova 65, diagnostica 189, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (65)
+## prova (66)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -79,6 +79,7 @@ Totale 327: utente 52, prova 65, diagnostica 189, interno 10, da rimuovere 11.
 | `PES6_AUDIO_CRI_LEAD` | 512 | Con PES6_AUDIO_CRI=native: quanti campioni a 48 kHz mescolare in anticipo sull'uscita (come la coda AutoDMA della SPU2). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_SYNC` | 3:0 | Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_VOL` | 0x7fff:0x7ffe | Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata). | `recomp/runtime/pes6_audio_cri.cpp` |
+| `PES6_GS_NORASTER` | spento | Fase 2e (opt-in): mentre l'immagine più recente viene dal nostro target, il GS emulato non rasterizza la copia al display, il secondo disegno dei frame 2D (menu) né i draw a solo alfa; caricamenti, CLUT e trasferimenti restano (docs/GS_OFF.md). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_HARNESS_BUILD` | work/harness-build | play.sh: cartella di build dell'harness da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_HUD_ZALL` | spento | Anche i draw della fase HUD testati contro la Z della scena vanno nell'HUD finale. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_INTERP_GOVERNOR` | acceso | `=0` spegne il regolatore che riduce le immagini intermedie quando il gioco arriva in ritardo. | `rt/gs/hw/gs_fast_interp.inl` |
@@ -141,7 +142,7 @@ Totale 327: utente 52, prova 65, diagnostica 189, interno 10, da rimuovere 11.
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (189)
+## diagnostica (190)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -168,6 +169,7 @@ Totale 327: utente 52, prova 65, diagnostica 189, interno 10, da rimuovere 11.
 | `PES6_GAME_PROBE` | spento | `=cam,2d,2d+,hud`: verifica dal vivo dei dati del gioco (camera e proiezione, liste 2D, dati dell'HUD; pes6_game_types.h, docs/GAME_*.md). | `recomp/runtime/pes6_gameprobe.cpp` |
 | `PES6_GAME_PROBE_EVERY` | 250 | Con PES6_GAME_PROBE: un resoconto ogni n vblank. | `recomp/runtime/pes6_gameprobe.cpp` |
 | `PES6_GRAIN_AB` | spento | `=<vblank>`: misura A/B, grana dell'erba accesa e spenta a turno. | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_GS_RASTER_LOG` | spento | Fase 2e: una riga [gs:raster] ogni 500 immagini con quello che il GS emulato rasterizza ancora (draw/vertici per motivo) e le immagini senza rasterizzazione GS (docs/GS_OFF.md). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_GS_RECORD_SCENE` | spento | `=<scena>[.<liv1>][+<vblank>]`: con PS2X_GS_RECORD_START=armed avvia la registrazione GS a quella scena. | `recomp/runtime/pes6_scene.cpp` |
 | `PES6_HUD_CHECK` | spento | Controllore dell'HUD: quad del gioco contro quelli fatti da HudState, righe `[pes6:hud] check` (anche senza `PES6_HUD=own`). | `recomp/runtime/pes6_hud.cpp` |
 | `PES6_HUD_DUMP` | spento | `=<vb>`: scrive nel log il pacchetto delle due liste dell'HUD al primo frame di partita da quel vblank. | `recomp/runtime/pes6_hud.cpp` |

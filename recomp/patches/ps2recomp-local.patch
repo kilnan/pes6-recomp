@@ -8115,7 +8115,7 @@ index f0ad507..74649ad 100644
 +}
 +
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-index 9281d5f..a714e23 100644
+index 9281d5f..90d8792 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 @@ -1,12 +1,41 @@
@@ -8576,7 +8576,7 @@ index 9281d5f..a714e23 100644
  
 -    if (drawing && m_backend)
 +    if (drawing && m_backend && m_stripCollect)
-+    {
+     {
 +        // nativeStrip: the same triangle (queue order), its state taken once per strip
 +        if (m_stripCollect->empty())
 +        {
@@ -8590,7 +8590,7 @@ index 9281d5f..a714e23 100644
 +        recordDrawDebugEventUnlocked(needed);
 +    }
 +    else if (drawing && m_backend)
-     {
++    {
 +        // pes6-recomp patch (session 45): the raster backends compute triangle set-up on the CPU in float. XGKICK from
 +        // the VU1 interpreter arrives here with the FPU in round-toward-zero (the VU's mode, ps2_vu1_*.cpp), PATH2/3
 +        // from the EE in round-to-nearest: the same primitive gave different edge/texture-coordinate bits depending on
@@ -8662,7 +8662,7 @@ index 9281d5f..a714e23 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      if (m_backend)
          m_backend->WriteVram(psm, base, bw, x, y, value);
-@@ -1699,13 +2003,151 @@ GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const
+@@ -1699,13 +2003,155 @@ GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const
      const uint8_t mmag = static_cast<uint8_t>((tex1 >> 5u) & 0x1u);
      const uint8_t mmin = static_cast<uint8_t>((tex1 >> 6u) & 0x7u);
      batch.state.linearFilter = mmag != 0u || mmin == 1u || (mmin & 0x4u) != 0u;
@@ -8761,6 +8761,10 @@ index 9281d5f..a714e23 100644
  {
      const GSDrawState &state = batch.state;
      const GSContext &ctx = state.context;
++    // pes6-recomp phase 2e (PES6_GS_NORASTER, docs/GS_OFF.md): the renderer recognises the copy to the display by
++    // DISPFB1 (a privileged register the game writes in memory, not through here)
++    if (m_privRegs)
++        gsHwSetDisplayFbp(static_cast<uint32_t>(m_privRegs->dispfb1 & 0x1FFu));
 +    // pes6-recomp (PES6_INTERP, NATIVE_PORT.md 2.19): a game frame ends with the draws into the displayed buffer (for
 +    // PES6 the frame->display copy); the first draw elsewhere after them starts the next one
 +    if (m_privRegs && gsHwFrameEndWanted())
@@ -12231,10 +12235,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..b6f424e
+index 0000000..7fdb52d
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4623 @@
+@@ -0,0 +1,4650 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -16232,8 +16236,11 @@ index 0000000..b6f424e
 +                            m_menuCst = [m_dev newBufferWithLength:kSkinConstBytes options:MTLResourceStorageModePrivate];
 +                        ownTargetRun(cmd, mops, idx, skOut, skCst ? skCst : m_menuCst, sb, m_states.data(), op.t->tex, op.zTex, lvb, fpsm, zmask, zdiv,
 +                                     m_ot, m_otFresh, true, true);
-+                        m_otFrameDrewGs = true; // (the GS target is drawn as usual: a frame that does not fit shows it)
++                        // (the GS target is drawn as usual: a frame that does not fit shows it; not with PES6_GS_NORASTER after a
++                        // frame that fitted, then a frame that does not fit keeps our previous picture)
++                        m_otFrameDrewGs = !(noRasterOn() && !m_otLastBad.load());
 +                        m_otFrameMenu = true;
++                        m_rasterSeenRun = true;
 +                        ++m_statMenuRuns;
 +                    }
 +                    if (op.kind == Op::Draw && (op.ownMs || op.sceneLean) && op.z && skOut && skCst)
@@ -16277,12 +16284,36 @@ index 0000000..b6f424e
 +                        finalRecordHud(cmd, op);
 +                        continue;
 +                    }
++                    if (op.kind == Op::DecodeRT && rasterLogOn())
++                        rasterFrameEnd(); // (phase 2e counters: the copy to the display ends a game frame)
 +                    if (op.kind == Op::DecodeRT && finalOn())
 +                    {
 +                        finalPublishHud(cmd); // the copy to the display: this frame's HUD is complete
 +                        endRender();
 +                        endCompute();
 +                        ownTargetPublish(cmd); // and our scene target (3.7)
++                    }
++                    if (op.kind == Op::Draw && (rasterLogOn() || noRasterOn()))
++                    {
++                        // phase 2e: a draw rasterized by the emulated GS, by reason
++                        const uint32_t st0 = op.lean && op.vCount ? m_lean[op.vStart].st
++                                             : (!op.own && !op.skinOut && op.vStart < m_vertices.size()) ? m_vertices[op.vStart].state : op.ownSt;
++                        const bool alphaOnly = st0 < m_states.size() && (m_states[st0 + GSW_FBMSK] & 0xFFFFFFu) == 0xFFFFFFu;
++                        // PES6_GS_NORASTER: not rasterized while the newest frame came from our target
++                        if (noRasterOn() && ownTargetOn() && !m_otLastBad.load() && st0 < m_states.size())
++                        {
++                            const bool toDisplay = (m_states[st0 + GSW_FRAME] & 511u) == gsHwDisplayFbp();
++                            const int why = toDisplay ? RsDisplay : op.menuLean ? RsMenu : (alphaOnly && m_otGsFrame && op.t == m_otGsFrame) ? RsAlpha : -1;
++                            if (why >= 0)
++                            {
++                                ++m_rasterSkipped[why];
++                                m_rasterSkippedVerts[why] += op.vCount;
++                                continue;
++                            }
++                        }
++                        if (rasterLogOn())
++                            rasterNote(op.menuFrame ? RwMenu : !m_otGsFrame ? RwNoFrame : op.t != m_otGsFrame ? RwOther : alphaOnly ? RwAlpha
++                                       : op.own ? RwInPlace : m_rasterSeenRun ? RwAfter : RwSeed, op.vCount);
 +                    }
 +                    if (op.kind == Op::Draw)
 +                    {
@@ -17447,10 +17478,10 @@ index 0000000..5311647
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..92255c7
+index 0000000..6d0e36f
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,1260 @@
+@@ -0,0 +1,1322 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -18057,6 +18088,52 @@ index 0000000..92255c7
 +bool m_otFrameMenu = false, m_otFrame3D = false; // (this frame had runs of a 2D frame / of 3D)
 +id<MTLBuffer> m_menuCst = nil;
 +std::vector<std::pair<uint32_t, uint32_t>> m_menuSubs; // this submit's sub-draws into our target: {first vertex, count}
++// phase 2e (PES6_GS_RASTER_LOG=1, docs/GS_OFF.md): what the emulated GS still rasterizes, by reason, counted where the
++// draws are encoded into GS targets; a [gs:raster] line every 500 game frames (copies to the display)
++enum RasterWhy { RwSeed, RwAfter, RwAlpha, RwInPlace, RwMenu, RwOther, RwNoFrame, RwSceneCopy, RwRepCopy, RwCount };
++// PES6_GS_NORASTER=1 (opt-in, steps 2-3 of docs/GS_OFF.md §2): while the newest frame was shown from our target, the
++// emulated GS does not rasterize the copy to the display, the 2D frames' second draw (menus) nor alpha-only draws; the
++// VRAM bookkeeping (uploads, CLUT, transfers) goes on. A frame that does not fit is drawn by the GS as before.
++static bool noRasterOn()
++{
++    static const bool on = [] { const char *e = std::getenv("PES6_GS_NORASTER"); return e && *e && std::strcmp(e, "0") != 0; }();
++    return on;
++}
++enum RasterSkip { RsDisplay, RsMenu, RsAlpha, RsCount };
++uint64_t m_rasterSkipped[RsCount] = {}, m_rasterSkippedVerts[RsCount] = {};
++static bool rasterLogOn()
++{
++    static const bool on = [] { const char *e = std::getenv("PES6_GS_RASTER_LOG"); return e && *e && std::strcmp(e, "0") != 0; }();
++    return on;
++}
++uint64_t m_rasterDraws[RwCount] = {}, m_rasterVerts[RwCount] = {};
++uint64_t m_rasterFrames = 0, m_rasterFramesClean = 0;
++bool m_rasterSeenRun = false, m_rasterFrameAny = false;
++void rasterNote(RasterWhy why, uint64_t verts)
++{
++    ++m_rasterDraws[why];
++    m_rasterVerts[why] += verts;
++    m_rasterFrameAny = true;
++}
++void rasterFrameEnd()
++{
++    ++m_rasterFrames;
++    m_rasterFramesClean += m_rasterFrameAny ? 0u : 1u;
++    m_rasterFrameAny = false;
++    m_rasterSeenRun = false;
++    if (m_rasterFrames % 500u != 0u)
++        return;
++    static const char *names[RwCount] = {"seed", "after", "alpha-only", "ours-in-place", "menu", "other-target", "no-frame-yet", "scene-copy", "inbetween-copy"};
++    std::string s;
++    for (int i = 0; i < RwCount; ++i)
++        s += std::string(" ") + names[i] + " " + std::to_string(m_rasterDraws[i]) + "/" + std::to_string(m_rasterVerts[i]);
++    if (noRasterOn())
++        s += "; not rasterized: display-copy " + std::to_string(m_rasterSkipped[RsDisplay]) + "/" + std::to_string(m_rasterSkippedVerts[RsDisplay]) +
++             " menu " + std::to_string(m_rasterSkipped[RsMenu]) + "/" + std::to_string(m_rasterSkippedVerts[RsMenu]) + " alpha-only " +
++             std::to_string(m_rasterSkipped[RsAlpha]) + "/" + std::to_string(m_rasterSkippedVerts[RsAlpha]);
++    std::fprintf(stderr, "[gs:raster] frames %llu, without GS raster %llu; draws/vertices:%s\n", (unsigned long long)m_rasterFrames,
++                 (unsigned long long)m_rasterFramesClean, s.c_str());
++}
 +uint64_t m_statMenuRuns = 0, m_statMenuFrames = 0, m_statMenuFallback = 0, m_statMenuDraws = 0, m_statMenuRefused = 0, m_statMenuTris[6] = {};
 +void menuMark()
 +{
@@ -18535,9 +18612,18 @@ index 0000000..92255c7
 +        // (phase 2c: a frame whose first draws were taken as a 2D frame, in an earlier submit, and that turns out to
 +        // have 3D, the first frame of the pre-match: its GS target already holds the 2D part, so it gets the 3D too,
 +        // else a fall back to the GS picture would show it without the 3D)
++        if (rasterLogOn())
++            m_rasterSeenRun = true;
 +        if (!keepGs && !m_otLastBad.load() && !m_otFrameMenu)
 +            return;
 +        m_otFrameDrewGs = true;
++        if (rasterLogOn())
++        {
++            uint64_t nv = 0;
++            for (size_t k : run)
++                nv += ops[k].vCount;
++            rasterNote(RwSceneCopy, nv);
++        }
 +    }
 +    else if (&m == &m_ownMsRep && ownTargetOn())
 +    {
@@ -18547,6 +18633,13 @@ index 0000000..92255c7
 +        // before the frame's first run seeds our target)
 +        if (m_otRepSkipGs)
 +            return;
++        if (rasterLogOn())
++        {
++            uint64_t nv = 0;
++            for (size_t k : run)
++                nv += ops[k].vCount;
++            rasterNote(RwRepCopy, nv);
++        }
 +    }
 +    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
 +    rp.colorAttachments[0].texture = m.msC;
@@ -19012,10 +19105,10 @@ index 0000000..5c28cd8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
 new file mode 100644
-index 0000000..95d5ce8
+index 0000000..5ff54ba
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,64 @@
 +// pes6-recomp patch (session 37): presentation that does not wait for the GPU. Private to the runtime (not seen by
 +// the generated code).
 +#pragma once
@@ -19053,6 +19146,9 @@ index 0000000..95d5ce8
 +void gsHwSetFrameEndListener(void (*fn)(void *user, const GSPresentationRequest &request), void *user);
 +bool gsHwFrameEndWanted();
 +void gsHwFrameEnd(const GSPresentationRequest &request);
++// pes6-recomp phase 2e (docs/GS_OFF.md): the displayed buffer (DISPFB1.FBP) as the game last set it, for the renderer
++void gsHwSetDisplayFbp(uint32_t fbp);
++uint32_t gsHwDisplayFbp(); // ~0u until set
 +// PES6_INTERP: the window loop (main thread) hands its NSWindow to the presenter each loop; true = the presenter draws
 +// the window (a CAMetalLayer over raylib's view, at the display's refresh), so the loop skips its own picture upload.
 +void gsHwSetInterpPresenter(bool (*fn)(void *user, void *nsWindow), void *user);
@@ -19079,10 +19175,10 @@ index 0000000..95d5ce8
 +uint64_t gsHwMovieShown(); // pictures shown so far
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp b/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp
 new file mode 100644
-index 0000000..0f4411d
+index 0000000..131e692
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp
-@@ -0,0 +1,1630 @@
+@@ -0,0 +1,1639 @@
 +// pes6-recomp patch: hardware GS renderer core (API independent). See gs_hw_renderer.h and docs/GS_METAL.md.
 +#include "runtime/gs/gs_hw_renderer.h"
 +#include "runtime/gs/gs_cpu_backend.h"
@@ -20143,6 +20239,15 @@ index 0000000..0f4411d
 +bool gsHwFrameEndWanted()
 +{
 +    return g_frameEndFn.load(std::memory_order_relaxed) != nullptr;
++}
++static std::atomic<uint32_t> g_gsHwDisplayFbp{~0u};
++void gsHwSetDisplayFbp(uint32_t fbp)
++{
++    g_gsHwDisplayFbp.store(fbp, std::memory_order_relaxed);
++}
++uint32_t gsHwDisplayFbp()
++{
++    return g_gsHwDisplayFbp.load(std::memory_order_relaxed);
 +}
 +void gsHwFrameEnd(const GSPresentationRequest &request)
 +{
