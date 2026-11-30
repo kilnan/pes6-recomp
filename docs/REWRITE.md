@@ -9,9 +9,11 @@ Codice:
 - `recomp/game/rewrite.h`, `rewrite.cpp`: registro, interruttori, involucro di sostituzione, confronto differenziale;
 - `recomp/game/ps2_math.h`: l'aritmetica della PS2 come la fa il codice ricompilato (FPU, VU0, routine SDK pure);
 - `recomp/game/game_camera.cpp`: il primo gruppo (camera e proiezione);
-- `recomp/game/game_hud.cpp`: lo stato della partita letto dall'HUD (in `game.ovl`);
-- `recomp/game/game_cull.cpp`: il culling dei modelli e delle parti;
-- `tools/rewrite_check.sh`: `port_check` su una build e un riferimento privati.
+- `recomp/game/game_hud.cpp` (+ `game_hud_marker.inc`): lo stato della partita letto dall'HUD, radar, cursori e
+  segnalino (in `game.ovl`);
+- `recomp/game/game_cull.cpp`: il culling dei modelli, delle parti e degli effetti, le matrici di disegno;
+- `tools/rewrite_check.sh`: `port_check` su una build e un riferimento privati;
+- `tools/rewrite_run.sh`: una run headless con l'ambiente `base` (anche partite lunghe), con il lock comune (§11).
 
 Interruttori (`docs/SWITCHES.md`): `PES6_REWRITE`, `PES6_REWRITE_VERIFY`, `PES6_REWRITE_VERIFY_FULL`,
 `PES6_REWRITE_EVERY`, `PES6_REWRITE_DIFFS`, `PES6_REWRITE_EXITDUMP`. Tutti spenti di default: senza interruttori
@@ -34,8 +36,9 @@ Cosa riproduce una riscrittura (il "contratto", controllato da `PES6_REWRITE_VER
 | registri "scratch" | at, v0/v1, a0-a3, t0-t9, f0-f19, vf1-vf31, ACC del VU0, comprese le **metà alte a 128 bit** | **trovato in questa sessione**: una riscrittura che lasciava le metà alte di v1/a2/a3 diverse dava la RAM identica a ogni inizio frame ma l'hash diverso al vblank, poi la partita divergeva a vb300. I prologhi del gioco salvano i registri con `sq` (128 bit), così quello che una funzione lascia in un registro temporaneo finisce in RAM più tardi |
 | tempo | i cicli emulati che l'originale addebita (8 per chiamata, 32 per salto all'indietro) e le chiamate che fa, in ordine (la cronologia dei dispatch) | il clock emulato decide quando arrivano vblank, IOP e timer |
 
-Anche `branch_pc` e `in_delay_slot` (stato interno del codice ricompilato, non visibile al gioco) sono nel confronto:
-le riscritture li impostano come l'originale, costa una riga.
+`branch_pc` e `in_delay_slot` (stato interno del codice ricompilato, non visibile al gioco) **non** sono nel confronto
+(`compareCtx` li azzera, insieme a `insn_count`); le riscritture li impostano comunque come l'originale dove costa una
+riga (alle chiamate, ai salti all'indietro, al `jr ra`).
 
 ## 2. L'infrastruttura
 
@@ -225,8 +228,8 @@ controllo del percorso veloce), getter 168.801 tutte riscritte, `0x143040` 22.29
   il confronto per il controllo del percorso veloce;
 - `PES6_REWRITE=all` (camera + HUD): `[statehash]` identico; `tools/rewrite_check.sh check base user wide`: **IDENTICO**
   (riferimento: quello del primo gruppo, stessa build con gli interruttori spenti, invariata dal codice nuovo).
-- Non coperto dalla partita di prova: punteggio diverso da 0-0, secondo tempo, supplementari, tempo scaduto
-  (rami scritti e semplici, ma da verificare con `cpu_vs_cpu.txt`, gol a vb≈21.300).
+- Non coperto dalla partita di prova: punteggio diverso da 0-0, secondo tempo, supplementari, tempo scaduto. Con la
+  partita lunga del §12 coperto il punteggio 0-1; secondo tempo e tempo scaduto restano da coprire (§12).
 
 **Costo**: `0x99FF80` 470-670 ns per chiamata in entrambe le versioni (una per immagine), `0xC70810` 3,4-4,3 µs
 contro 2,0-2,8 µs per la parte riscritta più la coda.
@@ -269,12 +272,155 @@ Cosa servirebbe (fuori dalla fase 4, cambia il codice generato e quindi i riferi
 - poi logf/tanf si riscrivono come funzioni normali, `0x142B80` finisce in C++ e la camera copre anche i modi FOV.
 Nessuna modifica in `ext` è necessaria per questo.
 
-## 11. Prossimi gruppi, in ordine
+## 11. Strumenti e lezioni della seconda sessione (30/11)
 
-1. **HUD, il resto**: radar `0xC916B0`, segnalino `0xC82DB0`/`0xC82300` (stesso metodo del §8).
-2. **Camera per frame**: `0x1A4150` (`Pes6Camera_UpdateFrame`), `0x1A3940` (CameraWork → modulo), i setter
-   `0x129DD0..0x12A0D0`, `0x1AFDD0` (posizione a schermo dei nodi, `+0x1CC`).
-3. **Culling, il resto**: `0x142ED0`/`0x1428B0` (copia di `DrawProjection` nel contesto), `0x1839A0` (effetti).
-4. **libm** dopo la correzione della mappa delle funzioni (§10).
-5. **Liste 2D** (`GAME_2D.md`): `0x1EC140` (render di un layer), `0x1EC650` (ordinamento), `0x1ECAA0` (PrimList).
-6. **Dispatcher delle scene** `0x17A3C0` e i task del frame `0x120E80`.
+- `tools/rewrite_run.sh <nome> [VAR=valore ...]`: una run headless della build privata con l'ambiente del profilo `base`
+  di `port_check` (`PAD=` per un altro script, es. `work/native/pads/cpu_vs_cpu.txt`, `EXIT_VB=`, `T=`, `BIN=`); log,
+  `statehash.txt`, `rewrite.txt` in `work/portcheck-rewrite/runs/<nome>/`. Prende lo stesso lock della copia di
+  `port_check` (`work/portcheck-rewrite/.lock`) e lo aspetta: **un emulatore alla volta** anche con più agenti che
+  lavorano a gruppi diversi, ognuno con la sua build privata (`BIN=`). Aspetta se l'utente gioca: un processo
+  `pes6-game` che non sta sotto la guardia `perl` delle run scriptate dell'app (`pgrep -f` col percorso dell'app trova
+  anche le shell che lo contengono nella riga di comando: falso allarme visto due volte).
+- Più build private in parallelo: una cartella di build clonata per agente; il sorgente privato si compila a mano con
+  il comando di `ninja -t commands` (percorso sostituito) e si **linka a mano** (l'ultimo comando di
+  `ninja -t commands pes6_headless`). Un `ninja` dopo la compilazione a mano ricompila l'oggetto dal tree (trovato
+  perdendo una run: controllare sempre con `strings <bin> | grep <NomeRewrite>`).
+- `kSlots` (numero massimo di riscritture installate) da 32 a 64.
+- **Il limite di cicli (`maxCycles`) è il gate del confronto**, non solo una stima: il confronto gira solo se il percorso
+  veloce dello scheduler regge per tutto il limite. Un limite troppo alto manda **tutte** le chiamate al gate (il radar
+  con 30.000: 984 su 984 saltate; la finestra tra due turni dell'IOP è di ~10-20 mila cicli); uno troppo basso fa
+  girare il confronto anche quando l'originale passa il turno dell'IOP (riga "over the bound"). Si parte da una stima
+  (8 cicli per chiamata + 32 per salto all'indietro + i chiamati), poi si fissa al massimo misurato con un po' di
+  margine. **Alzare il limite non riduce le chiamate saltate, le aumenta**: per `0xC70810` (limite 6.000, massimo
+  misurato 5.664, 36% al gate) il limite è già giusto; le chiamate saltate non sono legate allo stato della partita (è
+  l'orologio dell'IOP), e la copertura dei rami viene dalla partita lunga (§12). Per ridurre davvero il gate servirebbe
+  `cyclesFor` (costo dallo stato, come `0x1420F0`/`0x1423D0`), possibile solo per funzioni senza chiamate a funzioni
+  del gioco dal costo variabile.
+- **Le funzioni che costano più della finestra non sono confrontabili una chiamata per una.** L'IOP gira ogni ~16 mila
+  cicli dell'EE (2048·8), quindi nessuna chiamata più lunga entra nel gate: il radar (14-17 mila cicli, 0 confrontate
+  nella partita lunga con il limite giusto) e `0x1AFDD0` in partita (20-35 mila). Per loro la garanzia è lo
+  `[statehash]`: `tools/rewrite_run.sh` con e senza `PES6_REWRITE` sulla stessa partita lunga, confrontati riga per
+  riga, più `rewrite_check`. Per confrontarle davvero servirebbe un confronto "a finestre": abbassare per le due gambe
+  la scadenza del prossimo evento (`m_nextDeadlineCycle`) alla fine della finestra, così entrambe si fermano allo stesso
+  checkpoint senza far girare l'IOP, confrontarle lì e lasciar finire l'originale; la run di verifica non sarebbe più
+  identica al riferimento (la fermata costa i rimbalzi nello scheduler), ma il confronto resterebbe valido. Da fare.
+- Le funzioni lunghe fatte di chiamate a funzioni del gioco (HUD): modo riprendibile scritto con `Regs` e le macro
+  `PES6_CALL` / `PES6_BACK` di `game_hud.cpp`: ogni riga è un registro come lo lascia l'originale (`s32` = risultato a
+  32 bit esteso col segno, `u64` = risultato a 64 bit; entrambi tengono la metà alta), ogni chiamata passa dalla
+  tabella con `branch_pc` = sito della chiamata, ogni salto all'indietro è un checkpoint vero. `wholeRam` sempre: i
+  chiamati scrivono le liste dell'HUD, e senza il confronto su tutta la RAM la gamba riscritta vedrebbe le scritture
+  della gamba originale (un chiamato non idempotente darebbe differenze finte o, peggio, nessuna).
+- Una funzione che scrive nello scratchpad lo fa direttamente (`Guest::write` è solo RAM): il confronto salva,
+  confronta e ripristina lo scratchpad intero. Le uscite in memoria allocata (il ring dei pacchetti `0x43C880`) si
+  dichiarano come regione dell'intero ring (768 KB): costano poco e risparmiano il confronto su tutta la RAM.
+- `c.lt.s`/`c.le.s` + `bc1t`/`bc1f`: basta riprodurre il bit 0x800000 di FCR31; `mula.s`/`madd.s` passano da `f_acc`.
+
+## 12. Quarto gruppo: l'HUD, il resto (30/11)
+
+Tutte in `game.ovl` (installate a ogni attivazione), riprendibili con `Regs`/`PES6_CALL`/`PES6_BACK` (§11), `wholeRam`.
+
+| Indirizzo | Nome | Modo | Note |
+|---|---|---|---|
+| `0xC916B0` | `Pes6Hud_RadarUpdate` | riprendibile, ~270 chiamate e ~110 salti all'indietro per chiamata | modo `0xCCD8B0` (0..3; 2 e 3 scambiano gli assi: x ← z, z ← −x); per i giocatori 1..22 `0xC77020(i)` (in campo), `0xC76FA0` posizione, `0xC76FF0`/`0xC76F80` stato e squadra; palla `0xC76E80`/`0xC76E60`. Origine (x0 + w/2, y0 + h) e scale c·(w/2)/a, d·h/b dalle tabelle `0xCA8990`/`0xCA89F0`/`0xCA8A10`; 24 punti in pila (+704, 32 byte: x, z, w, h, stato, elemento, squadra): la squadra disegnata sopra si alterna ogni 16 aggiornamenti (contatore gp−19152), palla elemento 32; 8 cursori dei pad (+128, 24 byte) da `0xC76CF0`/`0xC76BC0`/`0xC76900`/`0xC76C90`. Poi ogni elemento nascosto (`0xC897C0(e,0)`, `0xC896E0` a 0,0) o piazzato (`0xC896E0` origine, `0xC89590` il punto, `0xC897C0` visibile se non in dissolvenza, `0xC89450` alfa (`0xCCD8A4`·`0xCCD8A8`)/255 col moltiplicatore 0x80808081); all'accensione (`0xCCD8E0` bit 0) i punti extra `0xC90910`, altrimenti la lista `0xCCD8DC` nascosta una volta (bit 1) |
+| `0xC82DB0` | `Pes6Hud_CursorRecords` | riprendibile | per gli 8 pad il record `0xCCCC30 + 44i`: +4 stato (255 = pad fuori), +16/+20 il nodo del giocatore controllato a schermo (`0xC76AE0`, +20 scalato per `0x1E5410()`/`*(s16*)0x3F7796`), +0/+8 da `0xC76890`/`0xC76A40`, +12 bit (0 `0xC76C90`, 1 `0xC76C10`, 2-3 `0xBBB1A0(+4) & 3`, azzerati se `0x591DB5`), +24 elemento del segnalino (10/11 da `0xC76950`), +28 `0xC76BC0`, +32 tipo (`0xC76850`: 0, 1, 2; oltre 2 → 0), +36/+40 secondo il tipo |
+| `0xC82300` | `Pes6Hud_MarkerDraw` | riprendibile | per gli 8 pad dal record sopra allo stato `0xCCC200 + 320i`. Spento se pad fuori, st+300 = 0 o bit 0 di +12 spento (se `0x591C09` ≠ 7 e `0xBDA3E0()` ≠ 0 serve anche il bit 1). Elemento st+60, lampeggio dai bit 2-3 di +12 (conto alla rovescia st+304 dalla tabella `0xCB4D60`, elemento 11). Posizione: il nodo a schermo bloccato ai bordi (altezza `0x1E5410()`, larghezza `*(s16*)0x3F7794`); fuori schermo diventa una **freccia** sul bordo (1 alto, 2 basso, 3 sinistra, 4 destra) 16 px dentro, dimensione st+32 = 0,51·(500 − max(dx, dy)), minimo 44 (−1 a schermo); a schermo y −16. Cornice st+44 da `0xCB4DB0` o `0xCB4D70 + 8·bordo` (memcpy `0x1C4730` quando cambia il bordo). Disegnato se `0x2DCA30()`: tipo 2/3 (st+40), per la freccia lunghezza `0x1CD9E0` (sqrt) e angolo `0x1CD9D0` (atan2 − π/2 riportato in (−π, π]), a schermo le liste `0xCCCDB0/B4`, `0xCCCDA0/A4`; poi `0xC85CA0`/`0xC85E10`/`0xC85D60`; altrimenti `0xC85950` + `0xC855F0`; in coda `0xC85220`/`0xC84B60`/`0xC84740` (elementi 102+i / 94+i) o `0xC85480`. Liste azzerate con `0x1C48E8` (memset), 3 vettori locali azzerati a byte con un checkpoint a ogni giro. Scritta da un secondo agente nella stessa sessione (`game_hud_marker.inc`, incluso da `game_hud.cpp`) |
+
+**Verifica, run base** (5.200 vblank): radar 287 chiamate confrontate su 984 (limite 12.000, poi portato al massimo
+misurato), cursori 655 su 978, segnalino 468 su 978: **0 differenze** in tutte le classi, `[statehash]` identico al
+riferimento. `tools/rewrite_check.sh check base user wide` con `PES6_REWRITE=all` (camera, culling e tutto l'HUD):
+**IDENTICO** sui tre profili, e di nuovo IDENTICO con tutti e tre i gruppi nuovi accesi (una chiamata del radar si è fermata a metà a un checkpoint e l'originale ha ripreso da
+lì: anche la ripresa è nel controllo).
+
+**Limiti di cicli** (massimo misurato → limite): radar 16.664 → 17.500, cursori 7.952 → 8.500, segnalino 5.464 → 7.000.
+
+**Costo** (ns per chiamata, stessa run, gamba riscritta con il registro di annullamento): radar 23.477 → 20.593,
+cursori 8.269 → 5.806, segnalino 21.223 → 12.188.
+
+**Partita lunga** (`tools/rewrite_run.sh` con `PAD=work/native/pads/cpu_vs_cpu.txt`, CPU contro CPU, 60.000 vblank,
+partita da vb≈6.400 a fine gara; `PES6_REWRITE_VERIFY=hud,camframe,1423d0,1839a0`, `PES6_REWRITE_VERIFY_FULL=1000`,
+~1h40 di run): **0 differenze in tutte le classi** per tutte le funzioni. `0xC70810` 33.762 confrontate su 53.571
+(massimo 1.088 cicli in partita), `0x99FF80` 19.596, cursori 7.562 su 15.515, segnalino 8.727 su 15.515 (massimo
+5.608). Il radar: 0 confrontate su 15.523 (§11: costa più della finestra); la sua garanzia sulla partita intera è lo
+`[statehash]` qui sotto. Sulla stessa partita fino a vb56.000, `PES6_REWRITE=all` (tutti i
+gruppi, 30 funzioni) contro la stessa build senza interruttori: **`[statehash]` identico su tutti i 1.118 campioni**
+(radar 15.522 riscritte e 1 fermata a metà, `0x1AFDD0` 55.104 e 526 fermate, run da 1.288 s come il riferimento).
+Stato a fine run: 0-1 (gol della CPU), 42:50 del primo tempo: con questo script la partita è lentissima (CROSS ogni
+250 vblank, molte interruzioni). Allungando lo script (CROSS ogni 250 vblank fino a 120.000) e la run a
+vb72.000 (`PES6_REWRITE_VERIFY=c70810,99ff80,c82db0,c82300`, 0 differenze, `0xC70810` 41.299 confrontate) lo stato
+resta 0-1, 42:50, ticks rimasti 719 già da vb≈56.000: la partita è ferma (le chiamate dei cursori e del segnalino
+non crescono più), CROSS non la fa ripartire. **Coperti**: punteggio diverso da 0-0 (0-1). **Non coperti**: secondo
+tempo, supplementari, tempo scaduto di `0xC70810`/`0x99FF80`: serve uno script che arrivi al secondo tempo (la sessione
+dell'HUD ci era arrivata a vb≈27.500 con START/CROSS, `GAME_HUD.md` §9.4) e capire cosa ferma `cpu_vs_cpu.txt` a 42:50.
+
+## 13. Quinto gruppo: la camera per frame (30/11)
+
+Gruppo `camframe` (`game_camera.cpp`).
+
+| Indirizzo | Nome | Modo | Note |
+|---|---|---|---|
+| `0x129DD0` | `Pes6Camera_SetAxisScale` | foglia | `lq`/`sq` di axisScale, non sporca la camera; impronta: a0 a 128 bit, v1 |
+| `0x129DE0` / `0x129E30` / `0x129E90` | `SetClipSize` / `SetZRange` / `SetViewport` | foglia (template) | due s32, dirty = 1; a2/a3/v1 |
+| `0x129E50` / `0x129E70` | `SetFar` / `SetNear` | foglia | f12, dirty = 1 |
+| `0x129EB0` | `SetFocal` | foglia | f12, dirty = 1, modo focale 0 |
+| `0x129E00` / `0x12A0B0` | `SetUnk030` (w = 1,0) / `SetUnk000` | foglia | tre float, non sporcano la camera |
+| `0x12A0D0` | `SetMatrix` | foglia | 4 righe `lq`/`sq`, dirty = 1; t0-t2/a0 con le righe a 128 bit |
+| `0x1A3940` | `Pes6Camera_ApplyWork` | riprendibile | il CameraWork più recente → i setter attraverso la tabella; `pitchDepth` (`0x520568`) = (near + lift)/focale, lift = 40t per pitch < 0 (t = 1 + p/(π/2)), altrimenti 90t + 40(1 − t) (t = p/(π/4) fino a 1); `mula`/`madd` con f_acc; il salto all'indietro verso `0x1A3A14` è un checkpoint |
+| `0x1A4150` | `Pes6Camera_UpdateFrame` | riprendibile, `wholeRam` | `0x1A3C90` e `0x1A3AC0` (comportamento della camera, libm spezzata e `jalr`) attraverso la tabella; poi il doppio buffer (indice `0x5203B0`, puntatore `0x5203B4`), copia di 13 quadword con checkpoint a `0x1A41E0`, infine `0x1A3940` |
+| `0x1AFDD0` | `Pes6Node_ScreenUpdate` | riprendibile, `wholeRam`, costo dallo stato (`cyclesFor` a scaglioni) | proiezione dei nodi con la copia di worldScreen (`0x3FB060`), VU0 (`vdiv`/`vmulq`/`vftoi4`/`vitof4`): +0x1CC/+0x1D0 (x, y − 2048, letti dal segnalino dell'HUD) e +0x1D4 (z·1/`0x1A5660`); visibilità, contatori per tipo, dissolvenza per profondità limitata da quella d'angolo (`0x1A3820`/`0x1A55A0`), interpolazione della tabella `*(gp−23196)+140`; secondo giro con angolo (s16 → rad), posizione ×0,2 e `0x1040A0`. Le 9 chiamate passano dalla tabella, i 4 cicli hanno checkpoint |
+
+Restano all'originale: `0x129ED0`/`0x129FD0` (nebbia: min/inizio/fine con `adda`/`madd` e conversione a u8),
+`0x1A3C90`/`0x1A3AC0`.
+
+**Verifica, run base**: `0x1A3940` 1.823 chiamate dirette confrontate (più quelle annidate), `0x1A4150` 2.970 (38% al
+gate), `0x1AFDD0` 3.066, i setter tutte le chiamate dirette (es. `0x129E00` 8.502): **0 differenze**; `[statehash]`
+identico con la verifica e con `PES6_REWRITE=camera,camframe` (`0x1A4150` 4.828 riscritte e 3 fermate a metà,
+`0x1AFDD0` 4.718 e 113 fermate).
+
+**Il limite della finestra.** In partita `0x1AFDD0` costa 20-35 mila cicli (23 nodi, almeno 7 di tipo 2 vivi): più
+della finestra del percorso veloce, quindi quelle chiamate vanno **sempre** al gate. Il confronto copre la proiezione
+(fatta per ogni nodo con un oggetto) e i rami dei pochi nodi visibili prima della partita; la dissolvenza e il secondo
+giro in partita sono garantiti dal `[statehash]` identico delle run con la sostituzione e da `rewrite_check`. Un limite
+fisso sotto il costo vero (9.000 per `0x1AFDD0`, 3.000 per `0x1A4150`) dà differenze in RAM a `0x3965xx`: è l'IOP fatto
+girare nella gamba originale. Limiti: `0x1A3940` 72 (esatto), `0x1A4150` 6.000 (massimo 5.560), `0x1AFDD0` dallo
+stato (1.264 esatti senza nodi, 5.600 senza nodi attivi, 40.000 con i giocatori), setter 8.
+
+**Costo** (ns per chiamata): setter 26-250 → 178-1.228 (3-10 istruzioni: pesa l'involucro), `0x1A3940` 1.820 →
+1.828, `0x1A4150` 10.658 → 6.434, `0x1AFDD0` 3.164 → 4.871.
+
+**Partita lunga** (la stessa del §12): **0 differenze**; `0x1A4150` 13.524 confrontate su 59.630, `0x1AFDD0` 4.423
+(le chiamate fuori dalla partita, sotto la finestra), `0x1A3940` 45.272, `0x12A0D0` 123.818, `0x129E00` 201.779,
+gli altri setter tutte meno qualche decina al gate.
+
+## 14. Sesto gruppo: culling, il resto (30/11)
+
+| Indirizzo | Nome | Modo | Note |
+|---|---|---|---|
+| `0x1423D0` | `Pes6Model_DrawMatrices` | atomica, costo dallo stato (`cyclesFor`: n = modello+0x0C, ricostruzione della camera se sporca) | la parte di calcolo di `Pes6Model_Draw` (`0x142ED0`/`0x1428B0`): LV = locale × vista (getter `0x129C60` dalla tabella), colonna z copiata in w; R = matrice del record (+0x1C) × LV; contesto+0x50 = R × contesto+0x90; poi le n matrici nell'array `*contesto`: con scheletro (gp−23428 ≠ 0) osso × locale, senza osso × LV. L'array è nel ring `0x43C880` o nello scratchpad `0x70002000`. Regioni: modulo camera + ring `0x43C880..0x4FC880`. Impronta di `sceVu0MulMatrix`: a0/a2 oltre le matrici, a3 = 0, vf4-vf9, ACC |
+| `0x1839A0` | `Pes6Effect_BoxCullTest` | atomica, costo dallo stato | la scatola di un emettitore di effetti: 8 angoli (cubo unitario `0x3970B0` se a0 ≠ 0, altrimenti gli 8 punti dopo il punto) × S × vista (`0x129C60`) × clip (`0x129B60`); S = scala per modo (0: 0,2 con x specchiata, 1: 20 con x e y specchiate, 2: 1, altri: i valori già in pila) con la traslazione; fuori da un piano con `abs.s`/`c.le.s`/`c.lt.s` contro \|w\|; 1 = tutti gli angoli fuori dallo stesso piano. Impronta: f0, condizione di FCR31 dell'ultimo confronto, \|w\| in pila a +44 |
+
+**Non fatte: `0x142ED0` e `0x1428B0` intere.** La coda manda pacchetti all'hardware anche nel ramo "scartato"
+(`0x142630` → `0x144CA0`, l'allocatore del ring `0x1398B0` e `0x139C70` toccano i registri `0x1000xxxx`, `0x144470` →
+`0x142090` aspetta VIF1): §3 punto 7, il confronto farebbe l'I/O due volte, quindi nemmeno "testa riscritta, coda
+all'originale" si può verificare. La loro parte di calcolo è `0x1423D0`; la copia di `DrawProjection`
+(`0x4FDFD0..0x4FE078` nel contesto +0x90..+0x140) sono 10 `lq`/`sq` e resta all'originale. Servirebbe nel confronto un
+modo di fermare le due gambe a un'etichetta (es. `0x142FA0`) prima dell'I/O: modifica a `rewrite.cpp`, da fare.
+
+**Verifica, run base**: `0x1423D0` 23.865 chiamate confrontate su 27.972 (15% al gate, 746 su tutta la RAM),
+`0x1839A0` 7.650 su 7.906: **0 differenze**; `[statehash]` identico con la verifica e con `PES6_REWRITE=cull`. Massimo
+misurato: 11.992 e 448 cicli (gate dal costo esatto). Costo: `0x1423D0` 3.119 → 2.768 ns, `0x1839A0` 3.237 → 3.023.
+
+**Partita lunga** (la stessa del §12): **0 differenze**; `0x1423D0` 1.128.772 confrontate su 1.306.182,
+`0x1839A0` 949.825 su 977.642.
+
+## 15. Prossimi gruppi, in ordine
+
+1. **Copertura dell'HUD**: uno script di partita che arrivi al secondo tempo e al fischio finale per `0xC70810`/
+   `0x99FF80` (§12).
+2. **Confronto a finestre** (§11) in `rewrite.cpp`: per confrontare davvero il radar `0xC916B0` e `0x1AFDD0` in partita;
+   con lo stesso meccanismo (fermare le due gambe a un'etichetta) la testa di `0x142ED0`/`0x1428B0` prima dell'I/O.
+3. **libm** dopo la correzione della mappa delle funzioni (§10); poi `0x1A3C90`/`0x1A3AC0` (comportamento della
+   camera) e i modi FOV di `0x12A110`.
+4. **Liste 2D** (`GAME_2D.md`): `0x1EC140` (render di un layer), `0x1EC650` (ordinamento), `0x1ECAA0` (PrimList), e
+   i setter degli elementi che l'HUD chiama di continuo (`0xC896E0`, `0xC89590`, `0xC897C0`, `0xC89450`).
+5. **Dispatcher delle scene** `0x17A3C0` e i task del frame `0x120E80`.
+6. Piccoli: la nebbia `0x129ED0`/`0x129FD0`.

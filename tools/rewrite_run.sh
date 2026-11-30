@@ -21,10 +21,19 @@ D="$PC/runs/$NAME"
 mkdir -p "$PC/runs"
 LOCK="$PC/.lock"
 until mkdir "$LOCK" 2>/dev/null; do sleep 10; done
-trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+trap 'exit 1' INT TERM
 free_kb=$(df -k "$ROOT" | awk 'NR==2{print $4}')
 [ "$free_kb" -lt 4194304 ] && { echo "less than 4 GB free: stop"; exit 2; }
-while pgrep -f 'PES 6.app/Contents/MacOS/pes6-game' >/dev/null; do echo "the user is playing: waiting"; sleep 60; done
+# the user playing = PES 6.app's game process started from the app (not one of the scripted app runs, which sit under a
+# perl timeout guard)
+user_playing() {
+    for p in $(pgrep -x pes6-game); do
+        ps -o command= -p "$(ps -o ppid= -p "$p" | tr -d ' ')" 2>/dev/null | grep -q '^perl' || return 0
+    done
+    return 1
+}
+while user_playing; do echo "the user is playing: waiting"; sleep 60; done
 
 ISO="$(ls "$ROOT"/disc/*.iso | head -1)"
 rm -rf "$D"; mkdir -p "$D"
