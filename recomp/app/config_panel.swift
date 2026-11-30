@@ -331,13 +331,14 @@ struct SettingRow: View {
         .padding(.vertical, 8)
     }
 
-    // many choices (the picture filter) would make a segmented control wider than the window: use a pop-up menu
+    // many or long choices would make a segmented control wider than the window: use a pop-up menu
     @ViewBuilder var picker: some View {
         let p = Picker("", selection: model.binding(setting.key)) {
             ForEach(setting.choices + (model.extra[setting.key].map { [$0] } ?? []), id: \.self) { c in Text(c.label).tag(c.value) }
         }
         .labelsHidden()
-        if setting.choices.count > 4 {
+        let total = setting.choices.reduce(0) { $0 + $1.label.count }
+        if setting.choices.count > 3 || total > 26 {
             p.pickerStyle(.menu).frame(width: 200)
         } else {
             p.pickerStyle(.segmented).fixedSize()
