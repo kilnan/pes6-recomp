@@ -9839,10 +9839,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..c03e3e7
+index 0000000..6449297
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2020 @@
+@@ -0,0 +1,2021 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -10212,6 +10212,7 @@ index 0000000..c03e3e7
 +                std::fprintf(stderr, "[interp] cut at vblank %llu: %u of %u parts jumped%s\n", (unsigned long long)req.vsyncTick, t->nJump,
 +                             t->nPrev, t->nPrev ? "" : " (no previous state: new scene)");
 +        }
++        m_lastFrameVb.store(req.vsyncTick);
 +        t->done = std::chrono::steady_clock::now();
 +        t->doneMT = CACurrentMediaTime();
 +        t->prevDoneMT = m_iLastDoneMT > 0.0 ? m_iLastDoneMT : t->doneMT - 0.02;
@@ -11974,10 +11975,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..bf6a08c
+index 0000000..d09a40d
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4403 @@
+@@ -0,0 +1,4488 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -13197,6 +13198,50 @@ index 0000000..bf6a08c
 +                }
 +            }
 +        }
++        // our target (3.7, 30/11): untextured lines (the rain of some stadiums: thousands of them) as thin quads, two
++        // triangles one GS pixel wide; else every frame with rain fell back to the GS picture (PES6_LEAN_LINES=0: off)
++        if (m_leanAll && ownTargetOn() && !batch.state.prim.tme &&
++            ((batch.vertexCount == 2u && (batch.state.prim.type == GS_PRIM_LINE || batch.state.prim.type == GS_PRIM_LINESTRIP)) ||
++             (batch.vertexCount == 1u && batch.state.prim.type == GS_PRIM_POINT)))
++        {
++            static const bool lines = !(std::getenv("PES6_LEAN_LINES") && std::strcmp(std::getenv("PES6_LEAN_LINES"), "0") == 0);
++            GSDrawState s2 = batch.state;
++            s2.prim.type = GS_PRIM_TRIANGLE;
++            s2.prim.fst = 0;
++            // (PES6_LEAN_LINES_AB=<vblanks>, test: on and off in turn, so the frames with lines fall back to the GS
++            // picture every other period: the two looks side by side in one run)
++            static const uint64_t ab = std::getenv("PES6_LEAN_LINES_AB") ? std::strtoull(std::getenv("PES6_LEAN_LINES_AB"), nullptr, 10) : 0u;
++            if (lines && (!ab || (m_lastFrameVb.load() / ab) % 2u == 0u) && leanEligible(s2))
++            {
++                const GSVertex &a = batch.vertices[0], &c = batch.vertices[batch.vertexCount - 1u];
++                const float dx = c.x - a.x, dy = c.y - a.y, len = std::sqrt(dx * dx + dy * dy);
++                {
++                    // half a pixel each side, perpendicular to the line (the GS draws about one pixel across); a point
++                    // or a line of no length: a one-pixel square
++                    const float nx = len > 0.0f ? -dy / len * 0.5f : 0.5f, ny = len > 0.0f ? dx / len * 0.5f : 0.0f;
++                    GSVertex a0 = a, a1 = a, c0 = c, c1 = c;
++                    if (!batch.state.prim.iip)
++                        for (GSVertex *v : {&a0, &a1})
++                        {
++                            v->r = c.r; v->g = c.g; v->b = c.b; v->a = c.a; // flat: the last vertex's colour
++                        }
++                    a0.x += nx; a0.y += ny; a1.x -= nx; a1.y -= ny;
++                    c0.x += nx; c0.y += ny; c1.x -= nx; c1.y -= ny;
++                    if (len <= 0.0f)
++                    {
++                        a0.y -= 0.5f; a1.y -= 0.5f; c0.y += 0.5f; c1.y += 0.5f;
++                    }
++                    for (GSVertex *v : {&a0, &a1, &c0, &c1})
++                        v->q = 1.0f;
++                    const GSVertex q[6] = {a0, c0, a1, c0, c1, a1};
++                    ++m_statLeanLines;
++                    drawLean(s2, q, 2u);
++                    if (m_lean.size() > 600000u || m_vertices.size() > 600000u)
++                        submit(false);
++                    return;
++                }
++            }
++        }
 +        // PES6_NATIVE_GPU=all: the emulated triangles too (docs/NATIVE_PORT.md 2.10)
 +        if (m_leanAll && batch.vertexCount == 3u &&
 +            (batch.state.prim.type == GS_PRIM_TRIANGLE || batch.state.prim.type == GS_PRIM_TRISTRIP || batch.state.prim.type == GS_PRIM_TRIFAN) &&
@@ -13511,12 +13556,36 @@ index 0000000..bf6a08c
 +        // at one depth, together covering the scissor) must cover the whole 16:9 picture, not be squeezed into the
 +        // 4:3 centre by our target's x * 0.75; its x is pre-divided by that factor (PES6_WIDE_FULLFLAT=0: off)
 +        float fullXs = 1.0f;
-+        if (wide && !st.prim.tme && int(ux0) <= ctx.scissor.x0 + 2 && int(ux1) + 2 >= ctx.scissor.x1 &&
++        // (PES6_FULLTEX_LOG=1, study 30/11: textured draws over the whole 4:3 screen, each combination once)
++        static const bool ftlog = std::getenv("PES6_FULLTEX_LOG") != nullptr;
++        if (ftlog && wide && st.prim.tme && int(ux0) <= ctx.scissor.x0 + 2 && int(ux1) + 2 >= ctx.scissor.x1 &&
 +            (int(uy1) - int(uy0) + 1) * 10 >= (ctx.scissor.y1 - ctx.scissor.y0 + 1) * 9)
 +        {
++            static std::set<std::string> seen;
++            char key[200];
++            std::snprintf(key, sizeof(key), "tbp 0x%x psm %u tw %u th %u fbp 0x%x fpsm %u alpha 0x%llx test 0x%llx fst %u tris %zu z0 %s",
++                          unsigned(ctx.tex0.tbp0), unsigned(ctx.tex0.psm), unsigned(ctx.tex0.tw), unsigned(ctx.tex0.th), unsigned(ctx.frame.fbp),
++                          unsigned(ctx.frame.psm), (unsigned long long)ctx.alpha, (unsigned long long)ctx.test, unsigned(st.prim.fst), keep.size(),
++                          tris[3 * keep[0]].z == tris[3 * keep[0] + 1].z ? "flat" : "varying");
++            if (seen.size() < 60 && seen.insert(key).second)
++            {
++                std::fprintf(stderr, "[fulltex] %s\n", key);
++                m_finalDumpReq.store(1); // (a picture of it, with PES6_FINAL_DUMP)
++            }
++        }
++        bool texWiden = false;
++        if (wide && int(ux0) <= ctx.scissor.x0 + 2 && int(ux1) + 2 >= ctx.scissor.x1 &&
++            (int(uy1) - int(uy0) + 1) * 10 >= (ctx.scissor.y1 - ctx.scissor.y0 + 1) * 9)
++        {
++            // (textured too, 30/11: the blurred background of the close-ups, a 256x256 copy drawn over the screen; its
++            // texture coordinates are extended at the same texel density, so the 4:3 centre stays as it was and the
++            // sides continue the picture by the texture's wrap mode; opt-in PES6_WIDE_FULLTEX=1, not yet seen on a close-up)
++            static const bool texOff = !(std::getenv("PES6_WIDE_FULLTEX") && std::strcmp(std::getenv("PES6_WIDE_FULLTEX"), "0") != 0);
 +            static const bool off = std::getenv("PES6_WIDE_FULLFLAT") && std::strcmp(std::getenv("PES6_WIDE_FULLFLAT"), "0") == 0;
 +            static const float wxs = std::getenv("PES6_WIDE_XS") ? float(std::atof(std::getenv("PES6_WIDE_XS"))) : 0.75f;
-+            bool flat = !off && wxs > 0.0f;
++            // (textured: only the 16-bit copies, PSMCT16, as the close-ups' blurred background; the paletted full-screen
++            // draws are page tricks on the frame and must stay as they are)
++            bool flat = !off && wxs > 0.0f && (!st.prim.tme || (!texOff && ctx.tex0.psm == 2u));
 +            const double z0 = tris[3 * keep[0]].z;
 +            for (uint32_t i : keep)
 +                for (int k = 0; k < 3 && flat; ++k)
@@ -13524,7 +13593,11 @@ index 0000000..bf6a08c
 +            if (flat)
 +            {
 +                fullXs = 1.0f / wxs;
-+                ++m_statWideFull;
++                texWiden = st.prim.tme;
++                ++(texWiden ? m_statWideFullTex : m_statWideFull);
++                static const bool texDump = std::getenv("PES6_WIDE_FULLTEX_DUMP") != nullptr; // (test: a picture of the first ones)
++                if (texWiden && texDump && (m_statWideFullTex == 2u || m_statWideFullTex == 60u || m_statWideFullTex == 400u))
++                    m_finalDumpReq.store(1);
 +                static int told = 0;
 +                if (told++ < 5)
 +                    std::fprintf(stderr, "[own:target] full-screen flat draw (%zu triangles, colour %u,%u,%u,%u) widened to 16:9\n", keep.size(),
@@ -13562,6 +13635,19 @@ index 0000000..bf6a08c
 +                lv.st = pr.stIndex;
 +                m_lean.push_back(lv);
 +            }
++        if (texWiden)
++        {
++            // the u at the screen's centre: the middle of the draw's u range (a quad over the whole width)
++            float u0 = 1e30f, u1 = -1e30f;
++            for (size_t i = vStart; i < m_lean.size(); ++i)
++            {
++                u0 = std::min(u0, m_lean[i].uv[0]);
++                u1 = std::max(u1, m_lean[i].uv[0]);
++            }
++            const float uc = 0.5f * (u0 + u1);
++            for (size_t i = vStart; i < m_lean.size(); ++i)
++                m_lean[i].uv[0] = uc + (m_lean[i].uv[0] - uc) * fullXs;
++        }
 +        Op op{Op::Draw};
 +        op.lean = true;
 +        op.t = pr.ft;
@@ -16146,7 +16232,7 @@ index 0000000..bf6a08c
 +        return m_clutHash[ver] = h | 1u;
 +    }
 +    id<MTLSamplerState> m_leanSmp[2][3][3] = {}; // [linear][wms][wmt]
-+    uint64_t m_statLeanStrips = 0, m_statLeanTris = 0, m_statLeanFallback = 0, m_statLeanSprites = 0;
++    uint64_t m_statLeanStrips = 0, m_statLeanTris = 0, m_statLeanFallback = 0, m_statLeanSprites = 0, m_statLeanLines = 0;
 +    std::vector<uint32_t> m_states;
 +    std::vector<float> m_records;
 +    std::vector<uint32_t> m_clut;
@@ -16941,10 +17027,10 @@ index 0000000..7b47264
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..3e356ce
+index 0000000..7cef0e4
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,956 @@
+@@ -0,0 +1,973 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -17206,6 +17292,23 @@ index 0000000..3e356ce
 +    return (e && std::atoi(e) == 2) ? NSUInteger(2) : NSUInteger(4);
 +}();
 +float m_ownGrain = 0.0f; // phase C: grass grain strength (PES6_RENDERER=...:grain[=k], default 0.35)
++// PES6_GRAIN_AB=<vblanks> (measure, 30/11): the grain on and off in turn ("WIDE" = on, "4:3" = off in the log line,
++// for the same analysis script as PES6_WIDE_PLAYERS_AB)
++float grainNow()
++{
++    static const uint64_t ab = std::getenv("PES6_GRAIN_AB") ? std::strtoull(std::getenv("PES6_GRAIN_AB"), nullptr, 10) : 0u;
++    if (!ab)
++        return m_ownGrain;
++    const uint64_t vb = m_lastFrameVb.load();
++    const int on = int((vb / ab) % 2u == 0u);
++    static int last = -1;
++    if (on != last)
++    {
++        std::fprintf(stderr, "[grainab] grain %s from vb %llu\n", on ? "WIDE" : "4:3", (unsigned long long)vb);
++        last = on;
++    }
++    return on ? m_ownGrain : 0.0f;
++}
 +bool m_ownScene = false; // phase C (PES6_RENDERER=...:scene): the whole 3D scene in seeded MSAA passes
 +id<MTLRenderPipelineState> m_ownMsPipe = nil, m_ownMsBlendPipe = nil, m_ownZInitPipe = nil, m_ownCompPipe = nil;
 +id<MTLRenderPipelineState> m_ownScenePipe = nil, m_ownSceneBPipe = nil, m_ownSeedPipe = nil, m_ownSceneCompPipe = nil, m_ownSceneDPipe = nil;
@@ -17500,7 +17603,7 @@ index 0000000..3e356ce
 +    [e setVertexBytes:&xs length:sizeof(xs) atIndex:2];
 +    [e setFragmentBytes:&zdiv length:sizeof(zdiv) atIndex:1];
 +    [e setFragmentBuffer:sb offset:0 atIndex:6];
-+    [e setFragmentBytes:&m_ownGrain length:sizeof(m_ownGrain) atIndex:2];
++    { const float g = grainNow(); [e setFragmentBytes:&g length:sizeof(g) atIndex:2]; }
 +    const float pxs = (ownWide() ? -1.0f : 1.0f) * float(H) / (float(ftex.height) / float(m_scale)); // output pixels per GS pixel
 +    [e setFragmentBytes:&pxs length:sizeof(pxs) atIndex:3];
 +    for (size_t k : run)
@@ -17511,7 +17614,7 @@ index 0000000..3e356ce
 +}
 +// at the frame's copy to the display: the target as it is now becomes the newest published picture
 +bool m_otFrameBad = false, m_otFrameDrewGs = false, m_otHdFrame = false, m_otHdPending = false;
-+uint64_t m_statOtFrames = 0, m_statOtFallback = 0, m_statOtTrail = 0, m_statWideKept = 0, m_statWideFull = 0;
++uint64_t m_statOtFrames = 0, m_statOtFallback = 0, m_statOtTrail = 0, m_statWideKept = 0, m_statWideFull = 0, m_statWideFullTex = 0;
 +void ownTargetPublish(id<MTLCommandBuffer> cmd)
 +{
 +    if (!ownTargetOn() || !m_ot.res || m_otFresh || m_otFrameBad)
@@ -17551,9 +17654,9 @@ index 0000000..3e356ce
 +    }
 +    ++m_statOtFrames;
 +    if ((m_statOtFrames + m_statOtFallback) % 500u == 0u)
-+        std::fprintf(stderr, "[own:target] frames shown from our target %llu, fallen back to the GS picture %llu, draws after the runs taken in %llu, side triangles kept (16:9) %llu, full-screen flat draws widened %llu\n",
++        std::fprintf(stderr, "[own:target] frames shown from our target %llu, fallen back to the GS picture %llu, draws after the runs taken in %llu, side triangles kept (16:9) %llu, full-screen flat draws widened %llu (textured %llu), lines as quads %llu\n",
 +                     (unsigned long long)m_statOtFrames, (unsigned long long)m_statOtFallback, (unsigned long long)m_statOtTrail,
-+                     (unsigned long long)m_statWideKept, (unsigned long long)m_statWideFull);
++                     (unsigned long long)m_statWideKept, (unsigned long long)m_statWideFull, (unsigned long long)m_statWideFullTex, (unsigned long long)m_statLeanLines);
 +    const int slot = m_otPubNext;
 +    m_otPubNext = (m_otPubNext + 1) % 3;
 +    ownTargetDebugDump(cmd);
@@ -17768,7 +17871,7 @@ index 0000000..3e356ce
 +    [e setVertexBytes:&xs length:sizeof(xs) atIndex:2];
 +    [e setFragmentBytes:&zdiv length:sizeof(zdiv) atIndex:1];
 +    [e setFragmentBuffer:sb offset:0 atIndex:6];
-+    [e setFragmentBytes:&m_ownGrain length:sizeof(m_ownGrain) atIndex:2];
++    { const float g = grainNow(); [e setFragmentBytes:&g length:sizeof(g) atIndex:2]; }
 +    const float pxs = float(m_scale);
 +    [e setFragmentBytes:&pxs length:sizeof(pxs) atIndex:3];
 +    for (size_t k : run)

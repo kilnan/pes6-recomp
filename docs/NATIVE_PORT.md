@@ -1784,6 +1784,20 @@ accenderla per default. I picchi rimasti non sono ancora classificati.
 Resta (visto nella partita di controllo del 30/11, `work/native/shots/control_match_144hz_night_sheet.png`): nella scena
 del marcatore la copia sfocata della scena a schermo intero (draw con texture, letta dal target 4:3) resta stretta al
 centro, e le bande mostrano la scena sotto la dissolvenza; allargarla vuole una copia della scena larga.
+**Pioggia a linee (30/11, card vuota).** Alcuni stadi disegnano la pioggia come migliaia di linee GS senza texture
+(`flags` FLAT, test 0x51001: ATST NEVER + FB_ONLY): il percorso lean prendeva solo triangoli, quindi ogni immagine con
+pioggia ricadeva sul GS (4:3 con bande; una run: 1.523 fallback su 5.000). Ora con il target nostro le linee (e i punti,
+e le linee di lunghezza zero) diventano quad larghi un pixel GS (due triangoli; piatte: il colore dell'ultimo vertice)
+(`PES6_LEAN_LINES=0` per spegnere; contatore "lines as quads"). Prova: 0 fallback in tutte le run con pioggia (7.000–
+19.000 linee per run); confronto con il target GS tenuto (`PES6_OT_KEEPGS=1`, `PES6_OT_DUMP`): 4 coppie, differenza
+media 0,3–1,3 livelli (solo il ricampionamento), nessun pixel con differenza sopra 40. `PES6_LEAN_LINES_AB=<vb>` (prova)
+le alterna con il fallback nella stessa run.
+**Sfondo sfocato dei primi piani (30/11, opt-in `PES6_WIDE_FULLTEX=1`).** È una copia 256×256 a 16 bit (PSMCT16)
+disegnata a schermo intero, piatta: con l'opzione la geometria si allarga come le dissolvenze e le coordinate di texture
+si estendono alla stessa densità (il centro 4:3 resta identico, i lati continuano secondo il wrap della texture). Solo
+PSMCT16: allargare anche le texture palettizzate a schermo intero (trucchi sulle pagine del frame) rigava tutto il campo.
+Non ancora vista su un primo piano, per questo è spenta. `PES6_FULLTEX_LOG=1` elenca i draw con texture a schermo
+intero (e chiede un dump alla prima di ogni combinazione).
 
 **Verifiche.** `work/native/shots/wide169_match_sheet.png` (10 immagini d'uscita, 4 minuti di partita): campo e
 giocatori nelle bande laterali, HUD agli angoli, radar al centro; 0 fallback al GS su 4.000 immagini. A opzione spenta
