@@ -459,6 +459,636 @@ namespace pes6::rewrite
         }
     }
 
+    // =================================================================================================================
+    // Fourth group (docs/REWRITE.md §11.2): the camera per frame. 0x1A4150 (Pes6Camera_UpdateFrame) moves the working
+    // camera (CameraWork 0x520570) into one of two buffers, 0x1A3940 gives the newest buffer to the camera module through
+    // its setters (0x129DD0..0x12A0D0), and 0x1AFDD0 projects the scene nodes to the screen (+0x1CC, read by the HUD).
+    namespace
+    {
+        using game::CameraWork;
+        constexpr uint32_t kDirty = kCam + offsetof(CameraModule, dirty);
+        constexpr int32_t kCamHi = 0x00400000; // (lui 0x40: the setters' address base)
+        constexpr uint32_t kPitchDepthOn = 0x00520564u; // u32: 0x1A3940 derives pitchDepth from the camera's pitch
+        constexpr uint32_t kPitchDepth = 0x00520568u;   // f32: (near + 40..90 by pitch) / focal, 0 when off [?: its reader]
+
+        Result leafReturn(Guest &g, uint32_t jrPc)
+        {
+            g.ctx()->branch_pc = jrPc;
+            g.ret();
+            return Result::Done;
+        }
+        void writeF(Guest &g, uint32_t addr, int f) { g.write<float>(addr, g.ctx()->f[f]); } // swc1 (the bits)
+
+        // ------------------------------------------------------------------------------------------------- setters
+        // 0x129DD0 (a0 = Vec4*): axisScale; the only setter that leaves the matrices clean (0x12A110 reads it anyway)
+        Result camSetAxisScale(Guest &g)
+        {
+            R5900Context *c = g.ctx();
+            const __m128i v = g.read<__m128i>(g.reg(4) & ~0xFu); // lq
+            c->r[4] = v;
+            SET_GPR_S32(c, 3, kCamHi);
+            g.write128(kCam + offsetof(CameraModule, axisScale), v);
+            return leafReturn(g, 0x00129DD8u);
+        }
+        // two s32 arguments, dirty: 0x129DE0 clipW/clipH, 0x129E30 zMin/zMax, 0x129E90 viewportW/viewportH
+        template <uint32_t kField, uint32_t kJr>
+        Result camSetPair(Guest &g)
+        {
+            R5900Context *c = g.ctx();
+            const uint32_t a = g.reg(4), b = g.reg(5);
+            SET_GPR_S32(c, 7, 1);
+            SET_GPR_S32(c, 3, kCamHi);
+            g.write<uint8_t>(kDirty, 1);
+            SET_GPR_S32(c, 6, kCamHi);
+            g.write<uint32_t>(kCam + kField, a);
+            g.write<uint32_t>(kCam + kField + 4u, b);
+            return leafReturn(g, kJr);
+        }
+        // one float in f12, dirty: 0x129E50 zFar, 0x129E70 zNear
+        template <uint32_t kField, uint32_t kJr>
+        Result camSetFloat(Guest &g)
+        {
+            R5900Context *c = g.ctx();
+            SET_GPR_S32(c, 3, kCamHi);
+            SET_GPR_S32(c, 5, 1);
+            SET_GPR_S32(c, 4, kCamHi);
+            g.write<uint8_t>(kDirty, 1);
+            writeF(g, kCam + kField, 12);
+            return leafReturn(g, kJr);
+        }
+        // 0x129EB0 (f12): the projection distance; focal mode 0 (given, not from a field of view), dirty
+        Result camSetFocal(Guest &g)
+        {
+            R5900Context *c = g.ctx();
+            SET_GPR_S32(c, 3, kCamHi);
+            SET_GPR_S32(c, 5, 1);
+            writeF(g, kCam + offsetof(CameraModule, focal), 12);
+            SET_GPR_S32(c, 4, kCamHi);
+            g.write<uint8_t>(kDirty, 1);
+            g.write<uint8_t>(kCam + offsetof(CameraModule, focalMode), 0);
+            return leafReturn(g, 0x00129EC8u);
+        }
+        // three floats f12-f14, not dirty: 0x129E00 unk_030 (w = 1.0), 0x12A0B0 unk_000
+        template <uint32_t kField, bool kWOne, uint32_t kJr>
+        Result camSetTriple(Guest &g)
+        {
+            R5900Context *c = g.ctx();
+            SET_GPR_S32(c, 3, kCamHi);
+            if (kWOne)
+                SET_GPR_S32(c, 4, 0x3F800000);
+            for (int i = 0; i < 3; ++i)
+                writeF(g, kCam + kField + 4u * uint32_t(i), 12 + i);
+            if (kWOne)
+                g.write<uint32_t>(kCam + kField + 12u, 0x3F800000u);
+            return leafReturn(g, kJr);
+        }
+        // 0x12A0D0 (a0 = Mat4*): the world -> view matrix, dirty
+        Result camSetMatrix(Guest &g)
+        {
+            R5900Context *c = g.ctx();
+            const uint32_t src = g.reg(4);
+            __m128i rows[4];
+            for (uint32_t i = 0; i < 4; ++i)
+                rows[i] = g.read<__m128i>((src + 16u * i) & ~0xFu);
+            SET_GPR_S32(c, 5, 1);
+            g.write<uint8_t>(kDirty, 1);
+            for (uint32_t i = 0; i < 4; ++i)
+                g.write128(kCam + offsetof(CameraModule, camera) + 16u * i, rows[i]);
+            c->r[10] = rows[0], c->r[9] = rows[1], c->r[8] = rows[2], c->r[4] = rows[3]; // t2, t1, t0, a0
+            for (int r : {7, 6, 5, 3})
+                SET_GPR_S32(c, r, kCamHi);
+            return leafReturn(g, 0x0012A108u);
+        }
+
+        // ------------------------------------------------------------------------------------------------- 0x1A3940
+        // CameraWork (the newest buffer, *0x5203B4) -> the camera module, when 0x520560 is set: near, far, focal, axis
+        // scale and the matrix through the setters (through the table), then pitchDepth from the pitch p (radians):
+        //   t = 1 + p/(pi/2) for p < 0, p/(pi/4) for 0 <= p < pi/4, 1 above;  lift = 40*t (p < 0) or 90t + 40(1-t)
+        //   pitchDepth = (near + lift) / focal
+        Result cameraApplyWork(Guest &g)
+        {
+            const uint32_t sp = g.sp() - 32u;
+            if (!Guest::isPlainRam(sp, 32u))
+                return Result::Declined;
+            R5900Context *c = g.ctx();
+            g.write64(sp + 16, g.reg64(31));
+            g.write128(sp + 0, g.reg128(16));
+            SET_GPR_S32(c, 29, int32_t(sp));
+            const uint32_t enabled = g.read<uint32_t>(game::kCameraEnabled);
+            SET_GPR_S32(c, 3, int32_t(enabled));
+            if (enabled)
+            {
+                SET_GPR_S32(c, 2, 0x00520000);
+                const uint32_t work = g.read<uint32_t>(game::kCameraCurrent);
+                SET_GPR_S32(c, 16, int32_t(work));
+                c->f[12] = g.read<float>(work + offsetof(CameraWork, zNear));
+                if (!g.call(0x00129E70u, 0x001A3964u))
+                    return Result::Resumed;
+                c->f[12] = g.read<float>(work + offsetof(CameraWork, zFar));
+                if (!g.call(0x00129E50u, 0x001A396Cu))
+                    return Result::Resumed;
+                c->f[12] = g.read<float>(work + offsetof(CameraWork, focal));
+                if (!g.call(0x00129EB0u, 0x001A3974u))
+                    return Result::Resumed;
+                SET_GPR_S32(c, 4, int32_t(work + offsetof(CameraWork, axisScale)));
+                if (!g.call(0x00129DD0u, 0x001A397Cu))
+                    return Result::Resumed;
+                SET_GPR_S32(c, 4, int32_t(work + offsetof(CameraWork, matrix)));
+                if (!g.call(game::fn::kCameraSetMatrix, 0x001A3984u))
+                    return Result::Resumed;
+
+                const uint32_t on = g.read<uint32_t>(kPitchDepthOn);
+                SET_GPR_S32(c, 3, int32_t(on));
+                if (!on)
+                {
+                    SET_GPR_S32(c, 3, 0x00520000);
+                    g.write<uint32_t>(kPitchDepth, 0);
+                }
+                else
+                {
+                    auto bitsF = [](uint32_t b) { return std::bit_cast<float>(b); };
+                    auto cond = [&](bool t) { c->fcr31 = t ? (c->fcr31 | 0x800000u) : (c->fcr31 & ~0x800000u); }; // c.lt.s
+                    const float pitch = g.read<float>(work + offsetof(CameraWork, pitch));
+                    c->f[2] = pitch;
+                    c->f[0] = bitsF(0); // mtc1 zero
+                    cond(pitch < c->f[0]);
+                    if (pitch < c->f[0]) // looking up: t = 1 + p/(pi/2), lift = 40t
+                    {
+                        SET_GPR_S32(c, 3, 0x3FC90000);
+                        SET_GPR_S32(c, 4, 0x3F800000);
+                        SET_GPR_S32(c, 5, 0x3FC90FDB);
+                        c->f[1] = bitsF(0x3FC90FDBu); // pi/2
+                        SET_GPR_S32(c, 3, 0x42200000);
+                        c->f[0] = 1.0f;
+                        c->f[1] = g.fdiv(c->f[2], c->f[1]);
+                        c->f[1] = add(c->f[0], c->f[1]);
+                        c->f[0] = 40.0f;
+                        c->f[2] = mul(c->f[0], c->f[1]);
+                        if (g.backEdge(0x001A3A14u)) // (its "b" back to the common tail)
+                            return Result::Resumed;
+                    }
+                    else // t = p/(pi/4) up to 1: lift = 90t + 40(1-t)
+                    {
+                        SET_GPR_S32(c, 3, 0x3F490FDB);
+                        c->f[0] = bitsF(0x3F490FDBu); // pi/4
+                        cond(c->f[2] < c->f[0]);
+                        if (c->f[2] < c->f[0])
+                            c->f[3] = g.fdiv(c->f[2], c->f[0]);
+                        else
+                        {
+                            SET_GPR_S32(c, 3, 0x3F800000);
+                            c->f[3] = 1.0f;
+                        }
+                        SET_GPR_S32(c, 3, 0x42200000);
+                        SET_GPR_S32(c, 4, 0x3F800000);
+                        c->f[2] = 40.0f;
+                        c->f[1] = 1.0f;
+                        SET_GPR_S32(c, 3, 0x42B40000);
+                        c->f[0] = 90.0f;
+                        c->f[1] = sub(c->f[1], c->f[3]);
+                        c->f_acc = mul(c->f[0], c->f[3]);           // mula.s
+                        c->f[2] = add(c->f_acc, mul(c->f[2], c->f[1])); // madd.s
+                    }
+                    c->f[1] = g.read<float>(work + offsetof(CameraWork, zNear));
+                    SET_GPR_S32(c, 3, 0x00520000);
+                    c->f[0] = g.read<float>(work + offsetof(CameraWork, focal));
+                    c->f[1] = add(c->f[1], c->f[2]);
+                    c->f[0] = g.fdiv(c->f[1], c->f[0]);
+                    writeF(g, kPitchDepth, 0);
+                }
+            }
+            SET_GPR_U64(c, 31, g.read<uint64_t>(sp + 16));
+            c->r[16] = g.read<__m128i>(sp);
+            SET_GPR_S32(c, 29, int32_t(sp + 32u));
+            c->branch_pc = 0x001A3A78u;
+            g.ret();
+            return Result::Done;
+        }
+
+        // ------------------------------------------------------------------------------------------------- 0x1A4150
+        // Pes6Camera_UpdateFrame: the camera's behaviour (0x1A3C90: angles, 0x1A3AC0: matrix), then when 0x520560 is set
+        // the working camera is copied into the next of the two buffers (index 0x5203B0, 0..1; pointer 0x5203B4 =
+        // 0x5203C0 + 0xD0*index), and 0x1A3940 applies the newest buffer.
+        Result cameraUpdateFrame(Guest &g)
+        {
+            const uint32_t sp = g.sp() - 16u;
+            if (!Guest::isPlainRam(sp, 16u))
+                return Result::Declined;
+            R5900Context *c = g.ctx();
+            g.write64(sp, g.reg64(31));
+            SET_GPR_S32(c, 29, int32_t(sp));
+            if (!g.call(0x001A3C90u, 0x001A4158u))
+                return Result::Resumed;
+            if (!g.call(0x001A3AC0u, 0x001A4160u))
+                return Result::Resumed;
+            const uint32_t enabled = g.read<uint32_t>(game::kCameraEnabled);
+            SET_GPR_S32(c, 2, int32_t(enabled));
+            if (enabled)
+            {
+                const uint32_t next = g.read<uint32_t>(game::kCameraBufferIndex) + 1u;
+                SET_GPR_S32(c, 3, int32_t(next));
+                g.write<uint32_t>(game::kCameraBufferIndex, next);
+                const bool inRange = uint64_t(int64_t(int32_t(next))) < 2u; // sltu
+                SET_GPR_U64(c, 2, inRange ? 1u : 0u);
+                if (!inRange)
+                    g.write<uint32_t>(game::kCameraBufferIndex, 0);
+                const uint32_t index = g.read<uint32_t>(game::kCameraBufferIndex);
+                SET_GPR_S32(c, 7, int32_t(index));
+                SET_GPR_S32(c, 6, int32_t(index * uint32_t(sizeof(CameraWork))));
+                uint32_t src = game::kCameraWork, dst = game::kCameraBuffers + index * uint32_t(sizeof(CameraWork));
+                SET_GPR_S32(c, 2, 0x00520000);
+                g.write<uint32_t>(game::kCameraCurrent, dst);
+                // the copy, 13 quadwords; its backward branch is a checkpoint (resumed at 0x1A41E0 with v0/v1/a0/a1)
+                for (int32_t left = 13; left > 0;)
+                {
+                    const __m128i q = g.read<__m128i>(src & ~0xFu);
+                    c->r[2] = q;
+                    --left;
+                    SET_GPR_S32(c, 3, left);
+                    g.write128(dst & ~0xFu, q);
+                    src += 16u, dst += 16u;
+                    SET_GPR_S32(c, 4, int32_t(src));
+                    SET_GPR_S32(c, 5, int32_t(dst));
+                    if (left > 0 && g.backEdge(0x001A41E0u))
+                        return Result::Resumed;
+                }
+            }
+            if (!g.call(0x001A3940u, 0x001A41FCu))
+                return Result::Resumed;
+            SET_GPR_U64(c, 31, g.read<uint64_t>(sp));
+            SET_GPR_S32(c, 29, int32_t(sp + 16u));
+            c->branch_pc = 0x001A4208u;
+            g.ret();
+            return Result::Done;
+        }
+
+        // ------------------------------------------------------------------------------------------------- 0x1AFDD0
+        // The scene nodes (list *(gp-23260), next at +36) projected to the screen once per frame, with what follows
+        // from it. Per node n with a draw object o = *(n+16):
+        //   o->visible (+0) = !n->hidden (+3)
+        //   p = o->position (+208) with p.y += -0.512 * n->lift (+57, u8)
+        //   q = p x worldScreen (the copy at 0x3FB060 made from the getter 0x129C20), q.xyz /= q.w, through 12.4 fixed
+        //   point (vftoi4 / vitof4) as the GS gets it;  n+0x1CC = q.x - 2048, n+0x1D0 = q.y - 2048,
+        //   n+0x1D4 = q.z * zScale (zScale = 1 / 0x1A5660())
+        //   for a shown node: 0x1AADC0(n) decides it stays (else n->hidden = 1, o->visible = 0); a counter per kind
+        //   (n+0x1BA) in the frame; 0x1AA4D0(n); o+276 = the fade by depth 2(2 - depth) clamped by the camera-angle fade
+        //   (-1350 - min(angle 0x1A3820, angle 0x1A55A0)) / 500 when both angles are above -1849; o+280 = a lerp of the
+        //   table *(gp-23196)+140 by depth.
+        // Then for every shown node: o+228 = -(angle n+496 + 16384) * pi/32768 (s16 units -> radians), o+208 =
+        // (-0.2 x, 0.2 y, 0.2 z, 1) of *(n+472), o+80 = the Y rotation of the identity (0x1040A0) and o+128 = o+208 with w 1.
+        // Resumable: all its calls are made through the table, its four loops' backward branches are checkpoints.
+        Result nodeScreenUpdate(Guest &g)
+        {
+            const uint32_t entrySp = g.sp(), sp = entrySp - 192u;
+            if (!Guest::isPlainRam(sp, 192u))
+                return Result::Declined;
+            R5900Context *c = g.ctx();
+            auto fbits = [&](int f, uint32_t b) { std::memcpy(&c->f[f], &b, 4); };     // mtc1
+            auto fint = [&](int f) { int32_t v; std::memcpy(&v, &c->f[f], 4); return v; };
+            auto cond = [&](bool t) { c->fcr31 = t ? (c->fcr31 | 0x800000u) : (c->fcr31 & ~0x800000u); }; // c.lt.s
+            auto loadF = [&](int f, uint32_t addr) { c->f[f] = g.read<float>(addr); };
+            const uint32_t gp = g.reg(28);
+
+            // its frame: ra, s0-s3, f20-f27 (f25 and f20 saved before they change)
+            SET_GPR_S32(c, 2, 0x3F800000);
+            g.write64(sp + 96, g.reg64(31));
+            g.write128(sp + 80, g.reg128(19));
+            g.write128(sp + 64, g.reg128(18));
+            g.write128(sp + 48, g.reg128(17));
+            g.write128(sp + 32, g.reg128(16));
+            for (int i = 0; i < 8; ++i)
+                writeF(g, sp + 4u * uint32_t(i), 20 + i);
+            SET_GPR_S32(c, 29, int32_t(sp));
+            c->f[25] = 1.0f;
+            if (!g.call(0x001A5660u, 0x001AFE0Cu)) // the depth range
+                return Result::Resumed;
+            SET_GPR_S32(c, 2, 0x3F800000);
+            SET_GPR_S32(c, 3, int32_t(sp + 144u));
+            c->f[1] = 1.0f;
+            c->f[27] = g.fdiv(c->f[1], c->f[0]); // zScale
+            // the counters per kind (10 x s32 at +144), cleared byte by byte
+            SET_GPR_S32(c, 2, 40);
+            for (;;)
+            {
+                g.write<uint8_t>(g.reg(3), 0);
+                SET_GPR_S32(c, 2, int32_t(g.reg(2) - 1u));
+                SET_GPR_S32(c, 3, int32_t(g.reg(3) + 1u));
+                if (g.reg64(2) == 0)
+                    break;
+                if (g.backEdge(0x001AFE3Cu))
+                    return Result::Resumed;
+            }
+            if (!g.call(0x0017E140u, 0x001AFE58u))
+                return Result::Resumed;
+            if (g.reg64(2) != 0)
+            {
+                if (!g.call(game::fn::kGetWorldScreen, 0x001AFE68u))
+                    return Result::Resumed;
+                const uint32_t ws = g.reg(2);
+                __m128i rows[4];
+                for (uint32_t i = 0; i < 4; ++i)
+                    rows[i] = g.read<__m128i>((ws + 16u * i) & ~0xFu);
+                c->r[9] = rows[0], c->r[8] = rows[1], c->r[7] = rows[2], c->r[6] = rows[3]; // t1, t0, a3, a2
+                for (int r : {5, 4, 3, 2})
+                    SET_GPR_S32(c, r, kCamHi);
+                constexpr uint32_t kWorldScreenCopy = 0x003FB060u;
+                for (uint32_t i = 0; i < 4; ++i)
+                    g.write128(kWorldScreenCopy + 16u * i, rows[i]);
+                if (!g.call(0x001A6B10u, 0x001AFE9Cu)) // (the skinned nodes' pre-test, 0x143040 per node)
+                    return Result::Resumed;
+                if (!g.call(0x001A3820u, 0x001AFEA4u))
+                    return Result::Resumed;
+                // the two camera angles in s16 units (radians * 32768 / pi)
+                SET_GPR_S32(c, 3, 0x47000000);
+                SET_GPR_S32(c, 2, 0x40490FDB);
+                c->f[2] = 32768.0f;
+                fbits(1, 0x40490FDBu); // pi
+                c->f[0] = mul(c->f[2], c->f[0]);
+                c->f[0] = g.fdiv(c->f[0], c->f[1]);
+                fbits(0, uint32_t(truncToInt(c->f[0])));
+                SET_GPR_U32(c, 2, uint32_t(fint(0)));
+                SET_GPR_U64(c, 16, g.reg64(2) << 48);
+                SET_GPR_U64(c, 16, uint64_t(int64_t(g.reg64(16)) >> 48));
+                if (!g.call(0x001A55A0u, 0x001AFEDCu))
+                    return Result::Resumed;
+                fbits(0, uint32_t(truncToInt(c->f[0])));
+                SET_GPR_S32(c, 3, 0x3F800000);
+                SET_GPR_U64(c, 6, uint64_t(int64_t(g.reg64(16) << 48) >> 48));
+                const int64_t angleA = int64_t(g.reg64(6));
+                SET_GPR_U64(c, 1, angleA < -1849 ? 1u : 0u);
+                SET_GPR_U32(c, 4, uint32_t(fint(0)));
+                c->f[26] = 1.0f; // the angle fade: 1 unless both angles are above -1849
+                SET_GPR_U64(c, 3, g.reg64(4) << 48);
+                SET_GPR_U64(c, 3, uint64_t(int64_t(g.reg64(3)) >> 48));
+                if (angleA >= -1849)
+                {
+                    SET_GPR_U64(c, 5, uint64_t(int64_t(g.reg64(3) << 48) >> 48));
+                    const int64_t angleB = int64_t(g.reg64(5));
+                    SET_GPR_U64(c, 1, angleB < -1849 ? 1u : 0u);
+                    if (angleB >= -1849)
+                    {
+                        SET_GPR_U64(c, 1, angleB < angleA ? 1u : 0u);
+                        SET_GPR_S32(c, 4, -1350);
+                        SET_GPR_S32(c, 3, 0x43FA0000);
+                        SET_GPR_S32(c, 4, int32_t(g.reg(4) - (angleB < angleA ? g.reg(5) : g.reg(6)))); // -1350 - min
+                        fbits(1, g.reg(4));
+                        c->f[0] = 500.0f;
+                        c->f[1] = fromInt(fint(1));
+                        c->f[26] = g.fdiv(c->f[1], c->f[0]);
+                    }
+                }
+
+                // the nodes, counted first (the count is not used: only the loop's checkpoints remain)
+                const uint32_t head = g.read<uint32_t>(gp - 23260u);
+                SET_GPR_S32(c, 19, int32_t(head));
+                SET_GPR_U64(c, 3, g.reg64(19));
+                while (g.reg64(3) != 0)
+                {
+                    SET_GPR_S32(c, 3, int32_t(g.read<uint32_t>(g.reg(3) + 36u)));
+                    if (g.reg64(3) != 0 && g.backEdge(0x001AFF84u))
+                        return Result::Resumed;
+                }
+                if (g.reg64(19) != 0)
+                {
+                    SET_GPR_S32(c, 3, int32_t(0xBF030000u));
+                    SET_GPR_S32(c, 18, int32_t(sp + 132u)); // &p.y
+                    SET_GPR_U64(c, 4, g.reg64(3) | 0x126Fu);
+                    SET_GPR_S32(c, 17, int32_t(sp + 140u)); // &p.w
+                    SET_GPR_S32(c, 3, 0x45000000);
+                    c->f[23] = 2048.0f;
+                    fbits(24, g.reg(4)); // -0.512
+                    SET_GPR_S32(c, 3, 0x40000000);
+                    c->f[22] = 2.0f;
+                    fbits(20, 0);
+                    SET_GPR_S32(c, 3, 0x3F800000);
+                    c->f[21] = 1.0f;
+                    for (;;)
+                    {
+                        const uint32_t n = g.reg(19);
+                        SET_GPR_S32(c, 16, int32_t(g.read<uint32_t>(n + 16u)));
+                        const uint32_t o = g.reg(16);
+                        if (g.reg64(16) != 0)
+                        {
+                            SET_GPR_ZE32(c, 3, g.read<uint8_t>(n + 3u));
+                            SET_GPR_U64(c, 3, (g.reg64(3) != 0 ? 1u : 0u) ^ 1u);
+                            g.write<uint8_t>(o, uint8_t(g.reg(3))); // visible = !hidden
+                            c->r[4] = g.read<__m128i>((o + 208u) & ~0xFu);
+                            SET_GPR_ZE32(c, 3, g.read<uint8_t>(n + 57u));
+                            g.write128(sp + 128u, c->r[4]);
+                            fbits(0, g.reg(3));
+                            c->f[2] = fromInt(fint(0));
+                            loadF(1, sp + 132u);
+                            SET_GPR_S32(c, 4, int32_t(kWorldScreenCopy));
+                            fbits(0, 0);
+                            SET_GPR_S32(c, 3, int32_t(sp + 128u));
+                            SET_GPR_S32(c, 5, int32_t(sp + 112u));
+                            SET_GPR_S32(c, 6, 0);
+                            c->f_acc = add(c->f[0], c->f[1]);                      // adda.s
+                            c->f[0] = add(c->f_acc, mul(c->f[24], c->f[2]));       // madd.s: y - 0.512 * lift
+                            writeF(g, sp + 132u, 0);
+                            // VU0: the projection
+                            __m128 *vf = c->vu0_vf;
+                            vf[8] = _mm_castsi128_ps(g.read<__m128i>(sp + 128u));
+                            for (uint32_t i = 0; i < 4; ++i)
+                                vf[4 + i] = _mm_castsi128_ps(g.read<__m128i>(kWorldScreenCopy + 16u * i));
+                            __m128 acc = vmul(vf[4], bc<0>(vf[8]));
+                            acc = vadd(acc, vmul(vf[5], bc<1>(vf[8])));
+                            acc = vadd(acc, vmul(vf[6], bc<2>(vf[8])));
+                            c->vu0_acc = acc;
+                            vf[8] = vadd(acc, vmul(vf[7], bc<3>(vf[8])));
+                            const float fs = _mm_cvtss_f32(bc<3>(vf[0])), ft = _mm_cvtss_f32(bc<3>(vf[8]));
+                            c->vu0_q = ft != 0.0f ? fs / ft : 0.0f; // vdiv as the runtime does it
+                            vf[8] = keepW(vf[8], vmul(vf[8], _mm_set1_ps(c->vu0_q)));
+                            vf[9] = _mm_castsi128_ps(_mm_cvttps_epi32(_mm_mul_ps(vf[8], _mm_set1_ps(16.0f)))); // vftoi4
+                            g.write128(sp + 112u, _mm_castps_si128(vf[9]));
+                            SET_GPR_S32(c, 3, int32_t(sp + 112u));
+                            SET_GPR_S32(c, 4, int32_t(sp + 128u));
+                            vf[4] = vf[9];
+                            vf[5] = _mm_mul_ps(_mm_cvtepi32_ps(_mm_castps_si128(vf[4])), _mm_set1_ps(0.0625f)); // vitof4
+                            g.write128(sp + 128u, _mm_castps_si128(vf[5]));
+                            loadF(2, sp + 128u);
+                            loadF(1, sp + 132u);
+                            loadF(0, sp + 140u);
+                            c->f[2] = sub(c->f[2], c->f[23]);
+                            c->f[1] = sub(c->f[1], c->f[23]);
+                            writeF(g, n + 0x1CCu, 2);
+                            c->f[0] = mul(c->f[0], c->f[27]);
+                            writeF(g, n + 0x1D0u, 1);
+                            writeF(g, n + 0x1D4u, 0);
+
+                            SET_GPR_ZE32(c, 3, g.read<uint8_t>(n + 3u));
+                            if (g.reg64(3) == 0)
+                            {
+                                SET_GPR_U64(c, 4, g.reg64(19));
+                                if (!g.call(0x001AADC0u, 0x001B00D8u))
+                                    return Result::Resumed;
+                                if (g.reg64(2) == 0)
+                                {
+                                    SET_GPR_S32(c, 3, 1);
+                                    g.write<uint8_t>(n + 3u, 1);
+                                    g.write<uint8_t>(o, 0);
+                                }
+                                else
+                                {
+                                    SET_GPR_ZE32(c, 2, g.read<uint8_t>(n + 0x1BAu));
+                                    SET_GPR_U64(c, 4, g.reg64(19));
+                                    SET_GPR_S32(c, 2, int32_t(g.reg(2) << 2));
+                                    SET_GPR_S32(c, 3, int32_t(g.reg(2) + sp));
+                                    SET_GPR_S32(c, 2, int32_t(g.read<uint32_t>(g.reg(3) + 144u) + 1u));
+                                    g.write<uint32_t>(g.reg(3) + 144u, g.reg(2));
+                                    if (!g.call(0x001AA4D0u, 0x001B0110u))
+                                        return Result::Resumed;
+                                    // the fade by depth, clamped by the angle fade and at 0
+                                    loadF(0, n + 0x1D4u);
+                                    c->f[0] = sub(c->f[22], c->f[0]);
+                                    c->f[0] = mul(c->f[22], c->f[0]);
+                                    cond(c->f[0] < c->f[21]);
+                                    if (c->f[0] < c->f[21])
+                                    {
+                                        cond(c->f[26] < c->f[21]);
+                                        if (c->f[26] < c->f[21])
+                                        {
+                                            cond(c->f[0] < c->f[26]);
+                                            writeF(g, o + 276u, c->f[0] < c->f[26] ? 26 : 0);
+                                            loadF(0, o + 276u);
+                                            cond(c->f[0] < c->f[20]);
+                                            if (c->f[0] < c->f[20])
+                                                writeF(g, o + 276u, 20);
+                                        }
+                                    }
+                                    // o+280 from the table by depth
+                                    SET_GPR_S32(c, 4, int32_t(g.read<uint32_t>(gp - 23196u)));
+                                    const uint32_t t = g.reg(4);
+                                    loadF(1, n + 0x1D4u);
+                                    loadF(2, t + 152u);
+                                    cond(c->f[2] < c->f[1]);
+                                    SET_GPR_S32(c, 3, int32_t(t + 140u));
+                                    const uint32_t row = g.reg(3);
+                                    if (!(c->f[2] < c->f[1]))
+                                        loadF(0, row + 8u);
+                                    else
+                                    {
+                                        loadF(0, row + 16u);
+                                        cond(c->f[1] < c->f[0]);
+                                        if (!(c->f[1] < c->f[0]))
+                                            loadF(0, row + 20u);
+                                        else
+                                        {
+                                            c->f[1] = sub(c->f[1], c->f[0]);
+                                            c->f[0] = sub(c->f[2], c->f[0]);
+                                            c->f[3] = g.fdiv(c->f[1], c->f[0]);
+                                            loadF(0, row + 8u);
+                                            loadF(2, row + 20u);
+                                            c->f[1] = sub(c->f[21], c->f[3]);
+                                            c->f_acc = mul(c->f[0], c->f[3]);
+                                            c->f[0] = add(c->f_acc, mul(c->f[2], c->f[1]));
+                                        }
+                                    }
+                                    writeF(g, o + 280u, 0);
+                                }
+                            }
+                        }
+                        SET_GPR_S32(c, 19, int32_t(g.read<uint32_t>(n + 36u)));
+                        if (g.reg64(19) == 0)
+                            break;
+                        if (g.backEdge(0x001AFFD8u))
+                            return Result::Resumed;
+                    }
+                }
+
+                // the shown nodes' orientation and position
+                SET_GPR_S32(c, 17, int32_t(g.read<uint32_t>(gp - 23260u)));
+                if (g.reg64(17) != 0)
+                {
+                    SET_GPR_S32(c, 4, 0x38C90FDB);
+                    SET_GPR_S32(c, 3, 0x3E4CCCCD);
+                    fbits(21, 0x38C90FDBu); // pi / 32768
+                    fbits(20, 0x3E4CCCCDu); // 0.2
+                    for (;;)
+                    {
+                        const uint32_t n = g.reg(17);
+                        SET_GPR_ZE32(c, 3, g.read<uint8_t>(n + 3u));
+                        SET_GPR_S32(c, 16, int32_t(g.read<uint32_t>(n + 16u)));
+                        const uint32_t o = g.reg(16);
+                        if (g.reg64(3) == 0)
+                        {
+                            SET_GPR_S32(c, 2, int32_t(g.read<int16_t>(n + 496u)));
+                            SET_GPR_S32(c, 2, int32_t(g.reg(2) + 16384u));
+                            SET_GPR_U64(c, 2, g.reg64(2) << 48);
+                            SET_GPR_U64(c, 2, uint64_t(int64_t(g.reg64(2)) >> 48));
+                            fbits(0, g.reg(2));
+                            c->f[0] = fromInt(fint(0));
+                            c->f[0] = mul(c->f[21], c->f[0]);
+                            c->f[0] = neg(c->f[0]);
+                            writeF(g, o + 228u, 0);
+                            SET_GPR_S32(c, 2, int32_t(g.read<uint32_t>(n + 472u)));
+                            __m128 *vf = c->vu0_vf;
+                            vf[4] = _mm_castsi128_ps(g.read<__m128i>(g.reg(2) & ~0xFu));
+                            uint32_t b20;
+                            std::memcpy(&b20, &c->f[20], 4);
+                            SET_GPR_U32(c, 2, b20);
+                            vf[5] = _mm_castsi128_ps(c->r[2]); // qmtc2 (all 128 bits of v0)
+                            vf[6] = keepW(vf[6], vmul(vf[4], bc<0>(vf[5])));
+                            const __m128 w = vadd(vf[0], bc<0>(vf[0]));
+                            vf[6] = _mm_blend_ps(vf[6], w, 0x8);
+                            const __m128 x = vsub(vf[0], bc<0>(vf[6]));
+                            vf[6] = _mm_blend_ps(vf[6], x, 0x1);
+                            g.write128((o + 208u) & ~0xFu, _mm_castps_si128(vf[6]));
+                            SET_GPR_S32(c, 5, 0x00370000);
+                            SET_GPR_S32(c, 4, int32_t(o + 80u));
+                            loadF(12, o + 228u);
+                            SET_GPR_S32(c, 5, int32_t(kIdentityConst));
+                            if (!g.call(0x001040A0u, 0x001B0278u)) // the Y rotation of the identity
+                                return Result::Resumed;
+                            for (uint32_t i = 0; i < 3; ++i)
+                            {
+                                loadF(0, o + 208u + 4u * i);
+                                writeF(g, o + 128u + 4u * i, 0);
+                            }
+                            writeF(g, o + 140u, 25);
+                        }
+                        SET_GPR_S32(c, 17, int32_t(g.read<uint32_t>(n + 36u)));
+                        if (g.reg64(17) == 0)
+                            break;
+                        if (g.backEdge(0x001B0214u))
+                            return Result::Resumed;
+                    }
+                }
+            }
+            // epilogue
+            SET_GPR_U64(c, 31, g.read<uint64_t>(sp + 96));
+            c->r[19] = g.read<__m128i>(sp + 80);
+            c->r[18] = g.read<__m128i>(sp + 64);
+            c->r[17] = g.read<__m128i>(sp + 48);
+            c->r[16] = g.read<__m128i>(sp + 32);
+            for (int i = 0; i < 8; ++i)
+                loadF(20 + i, sp + 4u * uint32_t(i));
+            SET_GPR_S32(c, 29, int32_t(entrySp));
+            c->branch_pc = 0x001B02E4u;
+            g.ret();
+            return Result::Done;
+        }
+    }
+
+    namespace
+    {
+        // 0x1AFDD0's cost from the state at entry (measured on the base run: exact or the largest seen per case):
+        // nothing to do when *0x511614 (0x17E140) is 0; ~5k cycles before the match (no node of kind 2 alive);
+        // 20-35k with the players (0x1A6B10 pre-tests each skinned node with 0x143040): longer than the scheduler's
+        // fast-path window, those calls are never compared (the gate) and are checked by the state hash instead
+        uint32_t nodeScreenCycles(const uint8_t *rdram, const R5900Context *ctx)
+        {
+            if (game::guestRead<uint32_t>(rdram, 0x00511614u) == 0)
+                return 1264;
+            const uint32_t gp = uint32_t(_mm_cvtsi128_si32(ctx->r[28]));
+            uint32_t n = game::guestRead<uint32_t>(rdram, gp - 23260u);
+            for (int guard = 0; n && guard < 256; ++guard, n = game::guestRead<uint32_t>(rdram, n + 36u))
+                if (game::guestRead<uint8_t>(rdram, n + 2u) != 0 && game::guestRead<uint8_t>(rdram, n + 1u) == 2)
+                    return 40000;
+            return 5600;
+        }
+    }
+
     void addCameraRewrites()
     {
         const std::vector<Region> camera{{kCam, sizeof(CameraModule)}};
@@ -479,5 +1109,27 @@ namespace pes6::rewrite
              kGetterCheckpoints + 200, 1024, 0, {{kCam, sizeof(CameraModule)}, {game::kDrawProjection, sizeof(DrawProjection)}}});
         add({"Pes6Node_CullTest", "camera", game::fn::kNodeCull, &nodeCullTest, true, 3 * 104 + 2 * (8 + kGetterCycles) + 7 * 32,
              3 * 4 + 2 * (1 + kGetterCheckpoints) + 7, 640, 1u << 2, camera, &nodeCullCycles});
+
+        // the camera per frame (group "camframe"): leaves without checkpoints, then the two resumable callers
+        auto leaf = [&](const char *name, uint32_t addr, RewriteFn fn) { add({name, "camframe", addr, fn, false, 8, 1, 0, 0, camera}); };
+        leaf("Pes6Camera_SetAxisScale", 0x00129DD0u, &camSetAxisScale);
+        leaf("Pes6Camera_SetClipSize", 0x00129DE0u, &camSetPair<offsetof(CameraModule, clipW), 0x00129DF8u>);
+        leaf("Pes6Camera_SetUnk030", 0x00129E00u, &camSetTriple<offsetof(CameraModule, unk_030), true, 0x00129E20u>);
+        leaf("Pes6Camera_SetZRange", 0x00129E30u, &camSetPair<offsetof(CameraModule, zMin), 0x00129E48u>);
+        leaf("Pes6Camera_SetFar", 0x00129E50u, &camSetFloat<offsetof(CameraModule, zFar), 0x00129E60u>);
+        leaf("Pes6Camera_SetNear", 0x00129E70u, &camSetFloat<offsetof(CameraModule, zNear), 0x00129E80u>);
+        leaf("Pes6Camera_SetViewport", 0x00129E90u, &camSetPair<offsetof(CameraModule, viewportW), 0x00129EA8u>);
+        leaf("Pes6Camera_SetFocal", 0x00129EB0u, &camSetFocal);
+        leaf("Pes6Camera_SetUnk000", 0x0012A0B0u, &camSetTriple<offsetof(CameraModule, unk_000), false, 0x0012A0C4u>);
+        leaf("Pes6Camera_SetMatrix", game::fn::kCameraSetMatrix, &camSetMatrix);
+        add({"Pes6Camera_ApplyWork", "camframe", 0x001A3940u, &cameraApplyWork, false, 5 * 8 + 32, 6, 32, 0,
+             {{kCam, sizeof(CameraModule)}, {kPitchDepth, 4}}});
+        Rewrite frame{"Pes6Camera_UpdateFrame", "camframe", 0x001A4150u, &cameraUpdateFrame, false, 6000, 300, 1024, 0,
+                      {{game::kCameraBufferIndex, 0x1B0u}, {kCam, sizeof(CameraModule)}, {kPitchDepth, 4}}};
+        frame.wholeRam = true; // (0x1A3C90 and 0x1A3AC0 write the working camera and more: the check restores all of it)
+        add(frame);
+        Rewrite nodes{"Pes6Node_ScreenUpdate", "camframe", 0x001AFDD0u, &nodeScreenUpdate, false, 40000, 1500, 1024, 0, {}, &nodeScreenCycles};
+        nodes.wholeRam = true; // (its callees write the nodes, the draw objects and more)
+        add(nodes);
     }
 }
