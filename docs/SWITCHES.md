@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 316: utente 52, prova 58, diagnostica 185, interno 10, da rimuovere 11.
+Totale 323: utente 52, prova 63, diagnostica 187, interno 10, da rimuovere 11.
 
 ## utente (52)
 
@@ -71,16 +71,21 @@ Totale 316: utente 52, prova 58, diagnostica 185, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (58)
+## prova (63)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
+| `PES6_AUDIO_CRI` | emulato | Fase 3b: `=native` il renderer CRI lo facciamo noi sull'EE (funzioni ADXRNA_*): CRI_ADXI.IRX non si carica, il mixaggio PSM e il raddoppio 24→48 kHz sono nostri e consumano in tempo guest dentro l'uscita SPU2 (docs/IOP_AUDIO.md §9). | `recomp/runtime/pes6_audio_cri.cpp` |
+| `PES6_AUDIO_CRI_LEAD` | 512 | Con PES6_AUDIO_CRI=native: quanti campioni a 48 kHz mescolare in anticipo sull'uscita (come la coda AutoDMA della SPU2). | `recomp/runtime/pes6_audio_cri.cpp` |
+| `PES6_AUDIO_CRI_SYNC` | 3:0 | Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. | `recomp/runtime/pes6_audio_cri.cpp` |
+| `PES6_AUDIO_CRI_VOL` | 0x7fff:0x7ffe | Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_HARNESS_BUILD` | work/harness-build | play.sh: cartella di build dell'harness da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_HUD_ZALL` | spento | Anche i draw della fase HUD testati contro la Z della scena vanno nell'HUD finale. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_INTERP_GOVERNOR` | acceso | `=0` spegne il regolatore che riduce le immagini intermedie quando il gioco arriva in ritardo. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_INTERP_HZ` | frequenza dello schermo | Forza la frequenza delle immagini intermedie (e quella simulata da PES6_INTERP_DUMP, 144). | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_INTERP_LAG` | acceso | `=0` (confronto): sempre il tick più nuovo così com'è, senza un tick di ritardo per interpolare. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_INTERP_MATCH` | per ancora | `=order` (confronto): abbina le parti tra tick per ordine di disegno, come la prima versione. | `recomp/runtime/pes6_native_objects.cpp` |
+| `PES6_IOP_MODULES` | tutti | Fase 3a: `=min` non carica i moduli IOP che nessuno usa (SIO2MAN, MTAPMAN, PADMAN, MCMAN, MCSERV, USBD, USBKEYBD, CDVDSTM, DEV9, AVE*) e risponde «nessuna tastiera USB» lato EE (docs/IOP_AUDIO.md §9). | `recomp/runtime/pes6_iopmods.cpp` |
 | `PES6_LEAN_EARLYZ` | acceso | `=0` spegne il test Z anticipato nello shader lean. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_LINES` | acceso | `=0`: linee e punti non texturizzati (pioggia) non diventano triangoli lean nel nostro target. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_SPRITE_SHIFT` | -0.5 | Spostamento delle coordinate texture degli sprite lean (in texel). | `rt/gs/hw/gs_fast_metal.mm` |
@@ -134,7 +139,7 @@ Totale 316: utente 52, prova 58, diagnostica 185, interno 10, da rimuovere 11.
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (185)
+## diagnostica (187)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -145,6 +150,8 @@ Totale 316: utente 52, prova 58, diagnostica 185, interno 10, da rimuovere 11.
 | `PES6_ATTRIB_DUMP_RA` | spento | `=<ra hex>`: con PES6_ATTRIB_DUMP, solo i draw con quell'indirizzo di ritorno. | `recomp/runtime/pes6_native.cpp` |
 | `PES6_ATTRIB_SCENE` | 8+600 | `=<scena>+<ritardo>`: con PES6_ATTRIB, la scena e i vblank di attesa da cui parte l'attribuzione. | `recomp/runtime/pes6_native.cpp` |
 | `PES6_ATTRIB_VBLANKS` | 250 | Con PES6_ATTRIB: quanti vblank registrare. | `recomp/runtime/pes6_native.cpp` |
+| `PES6_AUDIO_CLIPS` | spento | Fase 3: righe [pes6:clip] con il vblank di ogni ADXT_StartAfs, ADXT_Stop e cambio di stato dei quattro talk ADX (musica, folla, telecronaca); con il renderer CRI emulato o nostro (docs/IOP_AUDIO.md §8). | `recomp/runtime/pes6_audio_cri.cpp` |
+| `PES6_AUDIO_CRI_DUMP` | spento | Con PES6_AUDIO_CRI=native: `=<file>` il nostro flusso CRI a 48 kHz nel formato dell'AutoDMA (256 campioni sinistri e 256 destri), da confrontare con PS2X_SPU2_ADMA_DUMP della via emulata (tools/audio_compare.py stream). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_EDGE_WATCH` | spento | `=<dir>`: cerca picchi di sfarfallio sui bordi laterali dell'immagine, li logga e salva i primi come PNG. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_THR` | 6 | Con PES6_EDGE_WATCH: soglia di blocchi cambiati per dichiarare un picco. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_VB` | 0 | Con PES6_EDGE_WATCH: vblank da cui iniziare a guardare. | `rt/gs/hw/gs_fast_interp.inl` |

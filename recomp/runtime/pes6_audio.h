@@ -1,6 +1,9 @@
 // Host audio output for the emulated SPU2 (recomp/runtime/pes6_audio.cpp).
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+
 namespace pes6
 {
     // Connects the SPU2 output (48 kHz stereo, paced by guest time) to:
@@ -13,4 +16,7 @@ namespace pes6
     void shutdownAudio(); // stops the stream and finalises the WAV file
     // PES6_LOAD_TURBO: while on, the SPU2 output does not reach the speakers (guest time runs fast); the WAV keeps it
     void setAudioMuted(bool muted);
+    // PES6_AUDIO_CRI=native (pes6_audio_cri.cpp): a function that adds its samples to each SPU2 block (game thread)
+    using AudioMixer = void (*)(int16_t *stereo, size_t frames);
+    void setAudioMixer(AudioMixer mixer);
 }

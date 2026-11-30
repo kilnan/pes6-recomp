@@ -135,6 +135,11 @@ namespace pes6
                 std::fprintf(stderr, "[iopprobe] vb%llu scene %u sceSifCallRpc sid=0x%x fno=0x%x mode=%u send=0x%x/%u recv=0x%x/%u ra=0x%x [%s]\n",
                              (unsigned long long)vb(), scene(), sid, fno, mode, send, ssize, recv, rsize, s.ra,
                              send ? hex(send, std::min<uint32_t>(ssize, 64u)).c_str() : "");
+            // the reply of the USB keyboard module, what PES6_IOP_MODULES=min answers in its place (pes6_iopmods.cpp): the
+            // runtime does not come back here after a nowait call, so it is read at the next call (the previous reply)
+            if (sid == 0x80000211u && recv && firstFew("reply", sid, fno))
+                std::fprintf(stderr, "[iopprobe] vb%llu previous reply sid=0x%x fno=0x%x [%s]\n", (unsigned long long)vb(), sid, fno,
+                             hex(recv, std::min<uint32_t>(rsize, 64u)).c_str());
             g_orig[kCall](r, c, rt);
         }
 

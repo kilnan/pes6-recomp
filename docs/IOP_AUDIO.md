@@ -192,6 +192,8 @@ Nessuna `isceSifSetDma`.
 
 ## 6. Piano della fase 3, in ordine
 
+Fatti il 30/11: 3.0, 3a e 3b, dietro interruttori (§9).
+
 Per ogni passo: dove si taglia, come si verifica, quanta CPU libera (stime da `p1`: thread di gioco 21,5 Mcicli/vblank,
 attivo ~40%).
 
@@ -200,8 +202,9 @@ attivo ~40%).
   sequenza di `ADXT_StartAfs`/`ADXT_Stop` con i vblank (`PES6_IOP_PROBE`).
 - Profilo `audio` in `tools/port_check.sh`: deterministico, avvio → menu → partita fino a vb5400. Confronta la
   sequenza delle scene, la sequenza delle clip (voce e vblank), l'hash dello stream CRI e la RMS per secondo del WAV.
-- La sonda non tocca lo stato [F, parziale]: `r3` (con sonda) e `r4` (senza) hanno gli stessi hash EE/SPR/IOP da vb100 a
-  vb800 (8 punti). `r4` è stata fermata lì perché l'utente ha iniziato a giocare: il resto del confronto è da rifare.
+- La sonda non tocca lo stato [F]: `r3` (con sonda) e `r4` (senza) hanno gli stessi hash EE/SPR/IOP in tutti i 53 punti
+  da vb100 a vb5300 e la stessa sequenza di scene (confronto rifatto per intero il 30/11, §9.1).
+- Fatto il 30/11: §9.
 
 **3a. Moduli inutili non caricati** (basso rischio, poca CPU).
 - Non caricare SIO2MAN, MTAPMAN, PADMAN, MCMAN, MCSERV, USBD, CDVDSTM, DEV9 e AVE*: override di `_sceSifLoadModule`
@@ -284,6 +287,11 @@ attivo ~40%).
 
 ## 8. Dati e riproduzione
 
+- Fase 3 (§9): `work/iopaudio/build.sh` compila anche `pes6_audio.cpp`, `pes6_audio_cri.cpp`, `pes6_iopmods.cpp` e
+  prende header, librerie e gli altri oggetti da una copia (`work/iopaudio/snap/`, presa all'inizio: ext e il runtime
+  cambiano sotto per l'altro lavoro). Run: `e0` emulata di riferimento, `n4` nostra, `m2` moduli minimi, `nm`/`nm2`
+  entrambi, `u1`–`u9` taratura dei tempi, `be*`/`bc*`/`bm*`/`bn*` bench; script `tune.sh`, `batch*.sh`.
+
 - Build: `work/iopaudio/build.sh`. Compila `pes6_probes.cpp` e `pes6_iopprobe.cpp` e collega con gli altri oggetti di
   `work/harness-build`, che legge e basta.
 - Run: `work/iopaudio/run.sh <nome> <s>`.
@@ -299,5 +307,249 @@ attivo ~40%).
   - menu (`r2`): 42,1 M istruzioni, CRI 71,8%;
   - `p1` (`sample`): `runCycles` 282 campioni su ~1.894 attivi del thread di gioco, di cui `runCpu` 166,
     `serviceSpu2` 91 (`mixCoreVoices` 41, `reverb` 16), decoder ADX dell'EE 5.
-- Sonda e stato: `r4` (stessa run senza sonda) contro `r3`, hash ogni 100 vblank: identici da vb100 a vb800, poi `r4`
-  interrotta (l'utente giocava).
+- Sonda e stato: `r4` (stessa run senza sonda) contro `r3`, hash ogni 100 vblank: identici in tutti i 53 punti fino a
+  vb5300 (rifatta per intero il 30/11).
+
+## 9. Fase 3, passi 1–3: cosa è stato fatto (30/11)
+
+Tutto dietro interruttori opt-in; spenti, il comportamento è quello di prima [F: `e0`, build con i file nuovi e
+`PES6_AUDIO_CLIPS=1`, ha gli stessi hash di `r4` in tutti i 53 punti e le stesse scene].
+
+| interruttore | cosa | file |
+|---|---|---|
+| `PES6_AUDIO_CLIPS=1` | righe `[pes6:clip]`: ogni `ADXT_StartAfs`/`ADXT_Stop` e ogni cambio di stato dei 4 talk, con il vblank | `pes6_audio_cri.cpp` |
+| `PES6_IOP_MODULES=min` | 13 moduli non caricati, «nessuna tastiera USB» lato EE | `pes6_iopmods.cpp` |
+| `PES6_AUDIO_CRI=native` | renderer CRI nostro sulle `ADXRNA_*`; CRI_ADXI.IRX non caricato | `pes6_audio_cri.cpp` |
+| `PES6_AUDIO_CRI_DUMP=<file>` | il nostro flusso CRI nel formato di `PS2X_SPU2_ADMA_DUMP` | |
+| `PES6_AUDIO_CRI_SYNC`, `_LEAD`, `_VOL` | tempi dello scambio, anticipo del mixer, volumi del core 1 (§9.3) | |
+
+### 9.1 Strumenti di confronto
+
+- **Riferimenti:** WAV (`PS2X_WAV_OUT`), flusso CRI (`PS2X_SPU2_ADMA_DUMP` sulla via emulata, `PES6_AUDIO_CRI_DUMP` sulla
+  nostra, stesso formato: blocchi di 256 campioni sinistri + 256 destri a 48 kHz), sequenza delle clip
+  (`PES6_AUDIO_CLIPS=1`).
+- **`tools/audio_compare.py`:** `summary` (RMS per secondo di WAV e flusso, sha del flusso), `wav` (ritardo stimato, poi
+  correlazione e differenza per secondo), `stream` (tratti non silenziosi appaiati, campioni uguali), `clips` (stessi
+  eventi nello stesso ordine, vblank entro una tolleranza).
+- **Profilo `audio` di port_check:** `tools/port_check_audio.sh`, da agganciare a mano a `tools/port_check.sh` (tre righe,
+  scritte in testa al file). Run deterministica fino a vb5400 con SPU2 acceso e uscita solo su WAV nella cartella della
+  run (`PS2X_HEADLESS`); confronta hash di stato, scene e `counters.txt` = clip + sha del flusso CRI + RMS per secondo.
+  `AUDIO_ENV="PES6_AUDIO_CRI=native ..."` per farne un riferimento della via nostra. Usabile anche da solo:
+  `BIN=... tools/port_check_audio.sh <cartella>`.
+- **Sonda e stato:** confronto `r3`/`r4` rifatto per intero: hash identici in 53 punti su 53 (vb100–vb5300), scene
+  identiche [F].
+- **Risposta di USBKEYBD senza tastiera** (catturata con la sonda, che ora la stampa): `max_connect = 1`, `now_connect = 0`,
+  il resto zero (32 byte).
+
+Sequenza delle clip della run di riferimento (`e0`, via emulata): musica 58 (vb2131, talk1), musica 68 (vb3547),
+folla 185 (vb4087, talk3), poi la telecronaca: 6665 (vb4367, PLAYING vb4373, fine decodifica vb4571, fine vb4587),
+6768 (vb4679), 10970 (vb4911), 8394 (vb5018), 7223 (vb5071), 8394 (vb5219).
+
+### 9.2 Moduli inutili non caricati (`PES6_IOP_MODULES=min`)
+
+- `_sceSifLoadModule` (0x10E338) risponde «caricato» (id ≥ 0, risultato di avvio 0) senza caricare SIO2MAN, MTAPMAN,
+  PADMAN, MCMAN, MCSERV, USBD, USBKEYBD, CDVDSTM, DEV9, AVETCP, DEVGLUE, AVEPPP, AVEDHCP. Restano LIBSD, SDRDRV, AUDIO e
+  CRI_ADXI (questo solo se il renderer è quello emulato).
+- Tastiera USB: il bind a 0x80000211 riesce (la libreria `sceUsbKbInit` 0x12E650 ripete il bind finché il server non
+  c'è) e `sceUsbKbGetInfo` (0x12E590) scrive la risposta catturata e restituisce 0, senza RPC e senza toccare il
+  semaforo della libreria. Le altre due funzioni con RPC nowait (0x12E4B0, 0x12E520) rispondono 0 senza dati e lo
+  scrivono nel log: senza tastiera il gioco non le chiama [F nelle run].
+- Verifica (`m2` contro `e0`, run intere fino a vb5400) [F]:
+  - scene identiche, vblank compresi;
+  - clip: i primi 35 eventi (musiche, folla, prima frase della telecronaca) agli stessi vblank, salvo la fine della
+    decodifica della prima frase (vb4572 invece di 4571). La seconda frase è un'altra (6764 invece di 6768, stesso
+    vblank), e da lì la telecronaca prende un'altra strada;
+  - flusso CRI: musica dei menu uguale campione per campione all'85,8% (le differenze: §9.4), folla e telecronaca 61,6%;
+    WAV allineati a meno di 22 campioni, differenza 4,6 dB sotto il segnale (effetti e telecronaca diversa).
+- La telecronaca è sensibile a qualsiasi spostamento dei tempi dell'IOP [F]: con il solo cambio dei moduli la scelta
+  della seconda frase cambia. La scelta segue il vblank in cui la clip precedente finisce di decodificare (tre run di
+  taratura, §9.3: fine decodifica a vb4570 o 4572 → 6764, a vb4571 → 6768, ripartenza un vblank dopo → 6767) [I: un
+  numero casuale avanzato una volta per frame].
+- CPU: da sola, misurata nei bench (tabella in §9.5).
+
+### 9.3 Renderer CRI nostro (`PES6_AUDIO_CRI=native`)
+
+**Nomi delle `ADXRNA_*`** [F: thunk letti nel disassemblato, nomi dall'ordine del sorgente CRI di recvx-decomp
+`adx_rnap.c` e dai nomi PS2RNA di pes6decomp; I dove la versione PES6 ha funzioni in più]:
+
+| indirizzo | nome | va a | qui |
+|---|---|---|---|
+| 0x161310 | ADXRNA_Init | PS2RNA_Init 0x174BA8 (SJRMT, SJX, DTX, bind 0x90000200) | nostra |
+| 0x161328 | ADXRNA_Finish | PS2RNA_Finish 0x1752D0 | nostra |
+| 0x161348 | ADXRNA_Create(sj[], maxnch) | PS2RNA_Create 0x175390 (DTR, urpc 0x408) | nostra: restituisce l'indirizzo dell'oggetto PS2RNA i-esimo (0x390030 + i·0x64) |
+| 0x161360 | ADXRNA_Destroy | SetPlaySw 0, SetTransSw 0, PS2RNA_Destroy 0x175730 | nostra |
+| 0x161398 | ADXRNA_Start | 0x175818: «non implementato» | lasciata |
+| 0x1613B0 | ADXRNA_Stop | 0x175860 | nostra |
+| 0x1613C8 | ADXRNA_SetTransSw | 0x1758C0 | nostra |
+| 0x1613E0 | ADXRNA_SetPlaySw | 0x175958 | nostra |
+| 0x1613F8 | ADXRNA_GetTime | 0x175AB0: sempre 0 / 48000 | lasciata |
+| 0x161410 | ADXRNA_GetNumData | 0x175AE8: (0x4000 − libero) / 2 del canale 0 | nostra |
+| 0x161428 | ADXRNA_GetNumRoom | 0x175B50 | nostra |
+| 0x161440 | ADXRNA_GetStat | stampa e ciclo infinito, mai chiamata | lasciata |
+| 0x161478 | ADXRNA_ExecServer | PS2RNA_ExecServer 0x175D70 (scambio DTX, DTR, SJX) | nostra |
+| 0x161490 | ADXRNA_SetStartSmpl | 0x175E18: «non implementato» | lasciata |
+| 0x1614A8 / 0x1614C0 | SetNumChan / SetSfreq | 0x175E60 / 0x175E90 | nostre |
+| 0x1614D8 / 0x1614F0 | SetOutVol / SetOutPan | 0x175F08 / 0x175F48 | nostre |
+| 0x161508 | SetOutBalance [I] | 0x175F98 (campo +0x5C) | nostra |
+| 0x161520 | SetBitPerSmpl | 0x175FC8 | nostra |
+| 0x161538–0x161598 | GetSfreq, GetOutVol, GetOutPan, GetOutBalance [I], GetBitPerSmpl | | nessun chiamante, lasciate |
+| 0x1615B0 | ADXRNA_DiscardData | 0x1761E8: «non implementato» | lasciata |
+| 0x1615C8, 0x1615D0, 0x161608, 0x161610 | ClearBuf, SetPcmType, SetTotalNumSmpl, SetWavFname | vuote | |
+| 0x1615D8 / 0x1615F0 | SetOutputMode / GetOutputMode [I] | variabile EE `D_0038DC04` (0 = stereo in tutte le run) | lasciate |
+| 0x161618 | ADXRNA_SetStmHdInfo | 0x176278 | lasciata |
+| 0x1759F0 | PS2RNA_SetStopFlag | chiamata diretta da `adxt_Stop` (0x1658F8) e 0x169824 | nostra |
+
+Le funzioni 0x161280–0x1612F8 (wrapper a livello ADXT di SetAuxSw, SetDualSw, OpenPort, ClosePort) non hanno chiamanti.
+
+**Correzione a §4.1** [F, disassemblato di CRI_ADXI e confronto bit a bit]: il raddoppio 24 → 48 kHz non è dopo il mix.
+IOPRNA porta **ogni canale** a 48 kHz per conto suo (0x597BC: `(prec + s) >> 1`, poi `s`, uno stato per canale) e il PSM
+mescola a 48 kHz blocchi di 256 campioni (512 byte per slot). Con il raddoppio dopo il mix i campioni interpolati della
+musica dei menu (volume −7,3 dB) differivano di ±1 nel 19% dei casi; con il raddoppio per canale sono uguali.
+
+**Il mixer, come il PSM** (0x524A4):
+- uno slot è un canale di un renderer; partecipa a un blocco solo se ha un blocco intero e il suo play è acceso;
+- volume per slot e uscita: 0 = muto, ≥ 255 = copia, altrimenti `(s · v) >> 8`; somma a 32 bit; clamp a ±32767;
+- volumi come IOPRNA (0x27E4, 0x2998, 0x5274): `v = round(vol · A[pan + 15] · B[bal + 15] / 65025)` per la sinistra,
+  `A[15 − pan]`, `B[15 − bal]` per la destra (arrotondamento al decimo come il codice IOP), `vol` = tabella dB dell'EE
+  `D_0038CC30[−outvol]` (256 = 0 dB) limitata a 255. Tabelle A (pan) e B (bilanciamento) dai dati di CRI_ADXI
+  (0xD310, 0xD38C).
+
+**Dati in ingresso.** ExecServer prende il PCM dagli anelli `adxt->sjo[ch]` (SJRBF dell'EE: vtbl 0x391448) agendo
+direttamente sui campi (dati → libero, come GetChunk/PutChunk 0x177318/0x177508), fino a 0x4000 byte per canale come
+l'anello IOP che l'EE conta.
+
+**Tempo.** Il mixer consuma quando l'uscita SPU2 chiede campioni (il sink di `pes6_audio.cpp`, in tempo guest), con 512
+campioni a 48 kHz mescolati in anticipo (`PES6_AUDIO_CRI_LEAD`). Senza SPU2 (`PS2X_AUDIO=0`) consuma 960 campioni per
+vblank. Lo scambio DTX della via emulata è imitato: le impostazioni dell'EE (play, stop, volume, pan, canali) arrivano al
+mixer dopo 3 chiamate di ExecServer (lo scambio è all'inizio di ognuna), l'EE vede il consumo subito
+(`PES6_AUDIO_CRI_SYNC=3:0`). Valori tarati sulla prima frase della telecronaca (run brevi fino a vb4700, emulata: PLAYING
+4373, fine decodifica 4571, fine 4587, frase successiva 6768 a vb4679). Provata anche la variante con il ritardo solo
+sull'avvio e tutto il resto allo scambio successivo: stesse clip e stesse scene, ma le dissolvenze di scena 5 meno
+allineate (50% di campioni uguali invece di 68%); tenuto il ritardo per tutto.
+
+| `SYNC` (ritardo:lag), anticipo | fine decodifica | fine | frase dopo |
+|---|---|---|---|
+| nessuno scambio (prima versione), 512 | 4569 | 4585 | 6764 a vb4677 |
+| 1:1, 512 | 4569 | 4586 | 6764 a vb4678 |
+| 2:1, 512 | 4570 | 4587 | 6764 a vb4679 |
+| 3:1, 512 | 4571 | 4588 | 6768 a vb4680 |
+| 3:1, 0 | 4571 | 4588 | 6767 a vb4680 |
+| **3:0, 512** | **4571** | **4587** | **6768 a vb4679** (come la via emulata) |
+
+**Uscita.** Il nostro flusso si somma all'uscita della SPU2 sull'host con i due volumi che la SPU2 applica all'ingresso
+AutoDMA del core 1, `((s · 0x7FFF) >> 15) · 0x7FFE >> 15` (misurati: dove non suonano effetti il WAV emulato è uguale al
+flusso AutoDMA passato da quei due volumi). Non è identico alla via emulata quando la somma satura o se il gioco cambia
+quei volumi; per l'esattezza serve l'aggancio in ext di §9.6.
+
+### 9.4 Verifica del renderer nostro
+
+Run intere fino a vb5400 (`n4`: renderer nostro; `nm2`: renderer nostro + moduli minimi, la build finale), contro `e0`:
+
+- **Scene:** stessa sequenza; il pre-partita arriva 2 vblank dopo (vb3920 invece di 3918) e il resto slitta di 2 [F].
+  Lo spostamento segue il ritardo d'avvio: 1 → vb3918, 2 → 3919, 3 → 3920 [F, tre run]. Non c'è un'attesa del gioco
+  sull'audio in quel punto (nessun evento di clip tra vb3658 e 4087) [I: con `PS2X_DETERMINISTIC` il tempo viene dalle
+  istruzioni eseguite, e spostare il lavoro del decoder ADX tra i frame sposta il caricamento]. Con i soli moduli minimi
+  le scene sono identiche, vblank compresi [F].
+- **Clip:** i primi 41 eventi sono gli stessi: musiche agli stessi vblank, la folla 2 vblank dopo (come il pre-partita),
+  le prime due frasi della telecronaca (6665 e 6768) con avvio, PLAYING, fine decodifica, fine e stop agli stessi vblank
+  della via emulata. La terza frase è un'altra (8392 a vb4824 invece di 10970 a vb4911) [F, `n4`, `nm2`]. Con i soli
+  moduli minimi (renderer emulato) la deviazione arriva già alla seconda frase (§9.2): la catena della telecronaca
+  dipende dai tempi dell'IOP in generale, non dal nostro renderer in particolare.
+- **Flusso CRI, campione per campione** (`audio_compare.py stream`, sui tratti appaiati):
+  - musica dei menu (58): canale sinistro uguale al 100% fino alla dissolvenza finale; il destro diverge per ~193
+    campioni ogni 16.384 (ogni giro dell'anello SJ da 0x4000 byte). Dove diverge, la via **emulata** ha un salto
+    all'inizio e alla fine del tratto (es. 70 → −156 → −381) mentre la nostra è continua con i campioni intorno [I: dato
+    vecchio letto nella zona «extra» dell'anello del canale destro sulla via emulata; da verificare su hardware];
+  - dissolvenze (`ADXT_SetOutVol` in scena 5): stesse curve, applicate qualche blocco prima o dopo;
+  - folla in partita (185, da sola): uguale al 100%;
+  - folla + telecronaca: 37% dei campioni uguali (i tratti con la sola folla); dove parla il telecronista la somma
+    differisce [I: la frase cade qualche centinaio di campioni più in là rispetto alla folla, non misurato a parte].
+- **WAV** (40–96 s, `audio_compare.py wav`): la nostra uscita è 370 campioni (7,7 ms) dopo quella emulata; dopo
+  l'allineamento le differenze vengono da effetti (core 0, non spostati) e dalla telecronaca.
+- **Costo del nostro mixer:** 7,8 µs host per blocco di 256 campioni, 0,16 s in 108 s di gioco (0,15%).
+
+### 9.5 CPU liberata (bench in partita, vb4400–4900)
+
+`PS2X_BENCH=4400:4900`, audio acceso, contatori del runtime (`[bench] game thread` e totale del processo). Le misure sono
+**rumorose**: nella stessa ora l'altro lavoro faceva girare fino a due emulatori; le run con la macchina carica scendono
+a ~30 vblank/s e contano più istruzioni (attese attive). Divise per regime:
+
+| run | macchina | thread di gioco Mcicli/vb | thread di gioco Minstr/vb | processo Minstr/vb | vblank/s |
+|---|---|---|---|---|---|
+| emulato (`be3`, `be4`) | scarica | 20,4 / 21,6 | 82,1 / 82,3 | 261,8 / 262,5 | 50 |
+| nostro (`bc1`) | scarica | 20,0 | 73,0 | 225,2 | 50 |
+| nostro + moduli minimi (`bn3`, `bn4`) | scarica | 18,5 / 21,2 | 70,0 / 74,2 | 223,0 / 225,2 | 50 / 51 |
+| emulato (`be1`, `be2`, `be5`) | carica | 29,7 / 31,1 / 32,2 | 91,0 / 90,9 / 91,0 | 268,6 / 268,1 / 268,1 | 30–32 |
+| moduli minimi (`bm1`, `bm4`, `bm5`) | carica | 32,8 / 32,4 / 33,8 | 88,9 / 89,3 / 87,2 | 252,4 / 253,0 / 250,1 | 28–31 |
+| nostro (`bc4`, `bc5`) | carica | 27,1 / 26,4 | 75,5 / 78,1 | 224,2 / 228,3 | 30 / 38 |
+| nostro + moduli minimi (`bn1`, `bn2`, `bn5`) | mista | 21,9 / 21,5 / 31,7 | 76,3 / 77,5 / 77,4 | 227,2 / 228,0 / 227,2 | 52 / 49 / 30 |
+
+- [F] Istruzioni del thread di gioco: −11% (scarica: 82,2 → 72–73) e −15% (carica: 91 → 76–78) con il renderer nostro.
+  Istruzioni dell'intero processo: −14% (262 → 225).
+- [F] I moduli minimi da soli tolgono ~2–4 Minstr/vb al thread di gioco e ~15 al processo; sopra il renderer nostro non
+  aggiungono niente di misurabile (i thread IOP che restano sono quelli di AUDIO.IRX).
+- [I] Cicli del thread di gioco: −5% a macchina scarica (21,0 → 19,9, entro il rumore), −14% a macchina carica. Le
+  stime di §6 (≈6% per CRI più la parte core 1 di `serviceSpu2`) stanno in mezzo. Da rimisurare a macchina ferma con
+  `work/iopaudio/prof.sh` (`sample`).
+
+### 9.6 Aggancio in ext che servirebbe (non fatto: ext è dell'altro lavoro)
+
+Per avere la via nostra uguale a quella emulata anche dopo la SPU2 (volumi del core 1, MMIX, riverbero, saturazione),
+il flusso CRI deve entrare come ingresso AutoDMA del core 1 invece di sommarsi all'uscita. `pes6_audio_cri.cpp` usa già
+questo aggancio se l'header lo dichiara (`#ifdef PS2X_SPU2_HAS_INPUT`): appena c'è, la somma sull'host si spegne da sola.
+
+`ext/PS2Recomp/ps2xIOP/include/ps2x/iop/spu2_output.h`, prima della chiusura di `extern "C"`:
+
+```c
+    // pes6-recomp phase 3b: a host source for a core's AutoDMA input (core 1 = CRI's PCM). When set, the SPU2 takes
+    // that core's input from fn (frames on demand, on the IOP thread, in guest time) instead of the DMA'd blocks;
+    // input volume, MMIX routing, reverb and master volume apply as for AutoDMA. fn = NULL goes back to AutoDMA.
+#define PS2X_SPU2_HAS_INPUT 1
+    typedef void (*ps2x_spu2_input_fn)(int16_t *stereo, size_t frames, void *user);
+    void ps2x_spu2_set_input(int core, ps2x_spu2_input_fn fn, void *user);
+```
+
+`ext/PS2Recomp/ps2xIOP/src/emulator/spu2/spu2.cpp`:
+
+```diff
+@@ namespace (in alto, dopo g_sinkUser)
+     ps2x_spu2_sink_fn g_sink = nullptr;
+     void *g_sinkUser = nullptr;
++    ps2x_spu2_input_fn g_input[2] = {nullptr, nullptr};
++    void *g_inputUser[2] = {nullptr, nullptr};
+@@ dopo ps2x_spu2_set_sink
++extern "C" void ps2x_spu2_set_input(int core, ps2x_spu2_input_fn fn, void *user)
++{
++    std::lock_guard lock(g_sinkMutex);
++    g_input[core & 1] = fn;
++    g_inputUser[core & 1] = user;
++}
+@@ void Spu2::readInput(int core, int32_t &l, int32_t &r)
+     {
+         Core &c = m_cores[core];
+         l = r = 0;
++        if (g_input[core] != nullptr) // a host source in place of AutoDMA (pes6-recomp phase 3b)
++        {
++            int16_t frame[2];
++            g_input[core](frame, 1, g_inputUser[core]);
++            l = frame[0];
++            r = frame[1];
++            return;
++        }
+         if (c.adma.size() < kAdmaBlock)
+```
+
+Una chiamata per campione (48.000/s) costa poco; se serve, la si porta a blocchi dentro `advanceTo`. Poi va rigenerata
+`recomp/patches/ps2recomp-local.patch` e ricostruito il runtime (lo fa chi lavora su ext).
+
+### 9.7 Cosa non è verificato
+
+- Una partita giocata (più effetti, più telecronaca, gol): le run sono 24 s di partita senza tasti.
+- L'ascolto: nessun suono dagli altoparlanti in queste sessioni; giudizio solo su numeri e campioni.
+- Il salto nel canale destro della via emulata a ogni giro dell'anello (§9.4): se c'è anche su PS2 vera.
+- `PES6_AUDIO_CRI=native` con `PES6_LOAD_TURBO` e nel build con finestra (l'app non è stata ricostruita qui).
+- Frequenze diverse da 24 kHz (tutte le clip viste sono a 24 kHz; il mixer le suonerebbe come 24 kHz e lo scrive nel
+  log), il bilanciamento −128 di IOPRNA, il modo d'uscita mono (`D_0038DC04` ≠ 0).
+- Il profilo `audio` non è agganciato a `tools/port_check.sh` (lo fa l'utente) e non è stato fatto girare dentro
+  port_check: provato da solo (`work/iopaudio/runs/pc-audio`, build di default), stessi hash di stato (53 punti), scene
+  e clip di `e0`.

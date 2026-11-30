@@ -114,10 +114,19 @@ namespace
     }
 
     std::atomic<bool> g_muted{false};
+    pes6::AudioMixer g_mixer = nullptr;
     // game thread
-    void sink(const int16_t *stereo, size_t frames, void *)
+    void sink(const int16_t *stereoIn, size_t frames, void *)
     {
         Output &o = *g_out;
+        const int16_t *stereo = stereoIn;
+        static std::vector<int16_t> mixed;
+        if (g_mixer != nullptr) // our CRI renderer adds its output (pes6_audio_cri.cpp)
+        {
+            mixed.assign(stereoIn, stereoIn + frames * 2u);
+            g_mixer(mixed.data(), frames);
+            stereo = mixed.data();
+        }
         if (o.wav != nullptr)
         {
             std::fwrite(stereo, 4u, frames, o.wav);
@@ -272,6 +281,11 @@ namespace pes6
 #else
         std::fprintf(stderr, "[audio] this runtime has no SPU2 emulation (ps2recomp-audio.patch not applied)\n");
 #endif
+    }
+
+    void setAudioMixer(AudioMixer mixer)
+    {
+        g_mixer = mixer;
     }
 
     void setAudioMuted(bool muted)
