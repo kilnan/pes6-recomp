@@ -539,6 +539,32 @@ index cf4fdc6..b6d482a 100644
              if (server.serverData != 0u)
              {
                  m_memory.write32(server.serverData + 0x20u, server.sid);
+diff --git a/ps2xRecomp/src/lib/control_flow_analyzer.cpp b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+index ed7578d..e24a679 100644
+--- a/ps2xRecomp/src/lib/control_flow_analyzer.cpp
++++ b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+@@ -330,6 +330,21 @@ namespace ps2recomp
+                                     const auto &inst = instructions[i];
+                                     if ((inst.opcode == OPCODE_SLTIU || inst.opcode == OPCODE_SLTI) && inst.rs == unshiftedIndexReg)
+                                     {
++                                        // pes6-recomp patch: "sltiu at,idx,12; beql at,zero,default; sltiu at,idx,11":
++                                        // the second compare sits in the delay slot of the branch-likely that already
++                                        // tests the first one, so it only runs on the default path and is not the
++                                        // bounds check of this table. Taking it gave an 11-entry table, and the 12th
++                                        // case was a missing jump target at run time (PES6 0x2CBFB4, after saving a
++                                        // league). Keep looking for the real one. (A compare in the delay slot of a
++                                        // branch-likely on another register is a real bounds check: leave it.)
++                                        if (i > 0)
++                                        {
++                                            const auto &prev = instructions[i - 1];
++                                            const bool likely = prev.opcode == OPCODE_BEQL || prev.opcode == OPCODE_BNEL ||
++                                                                prev.opcode == OPCODE_BLEZL || prev.opcode == OPCODE_BGTZL;
++                                            if (likely && (prev.rs == inst.rt || prev.rt == inst.rt))
++                                                continue;
++                                        }
+                                         numCases = inst.immediate;
+                                         break;
+                                     }
 diff --git a/ps2xRecomp/src/lib/fpu_translator.cpp b/ps2xRecomp/src/lib/fpu_translator.cpp
 index 435db3a..7dc2a47 100644
 --- a/ps2xRecomp/src/lib/fpu_translator.cpp
