@@ -314,7 +314,6 @@ def setup_env(iso, jobs):
     env = dict(os.environ)
     env['PES6_ISO'] = str(iso)
     env['PES6_JOBS'] = str(jobs)
-    env.pop('PES6_SUBSET', None)
     env['PATH'] = os.pathsep.join([env.get('PATH', '')] + [p for p in TOOL_PATHS if p not in env.get('PATH', '').split(os.pathsep)])
     return env
 

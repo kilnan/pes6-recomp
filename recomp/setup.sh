@@ -76,14 +76,8 @@ fi
 
 if want harness; then
 echo "== 5. harness: SDK bindings, sources for all 22 offline images, build (about 9 minutes at 3 jobs)"
-echo "   (PES6_SUBSET=1 builds only the boot subset + two overlays in about 1 minute; it stops earlier in the boot)"
 python3 recomp/tools/gen_sdk_bindings.py .
-if [ -n "$PES6_SUBSET" ]; then
-  recomp/regen_subset.sh
-  cmake -S recomp -B work/harness-build -G Ninja -DCMAKE_BUILD_TYPE=None "-DPES6_IMAGES=main;bootset;mc_conv" > work/harness-build.log
-else
-  recomp/regen_full.sh
-fi
+recomp/regen_full.sh
 nice -n 10 ninja -C work/harness-build -j"$J" >> work/harness-build.log
 fi
 

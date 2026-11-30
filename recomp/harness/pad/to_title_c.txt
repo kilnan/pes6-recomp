@@ -1,9 +1,0 @@
-400  8 CROSS   # PAL dialog: Start Game
-700  8 CROSS   # "Memory card (PS2) not found" message
-850  8 DOWN    # "Check memory card again?" Retry/Cancel -> Cancel
-950  8 CROSS
-2000 8 START   # skip intro movie
-2400 8 START   # title: press start
-2800 8 START
-3200 8 CROSS
-3600 8 CROSS

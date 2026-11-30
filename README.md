@@ -154,11 +154,35 @@ recomp/run_headless.sh work/runs/boot.log 10
 
 `setup.sh` extracts the small disc files, clones the two third-party projects at pinned revisions, builds
 the stock recompiler and the patched runtime, writes function maps for the 27 code images, recompiles
-them to C++ and builds the headless harness with all 22 offline images (about 9 minutes at 3 jobs;
-`PES6_SUBSET=1` builds a 1-minute boot subset instead). It can be re-run.
+them to C++ and builds the headless harness with all 22 offline images (about 9 minutes at 3 jobs). It can be
+re-run.
 
 Frames: `PS2X_HEADLESS_FRAME_DIR=<dir> recomp/run_headless.sh <log> <seconds>` writes a PNG every 50 vblanks.
-Debug switches are listed in `docs/PHASE2_STATUS.md`.
+Every `PS2X_*`/`PES6_*` switch, with its purpose, default and status, is in `docs/SWITCHES.md` (generated from
+`tools/switches.tsv` by `tools/env_switches.py --write-doc`).
+
+### Did a change alter the game? `tools/port_check.sh`
+
+```
+tools/port_check.sh ref      # once, with the build you trust: saves the reference in work/portcheck/ref/
+tools/port_check.sh          # after a change (and a build): prints IDENTICO, or DIVERSO with the first difference
+tools/port_check.sh check user replay   # only some profiles; `list` describes them
+```
+
+About 6 minutes, headless and silent. Deterministic runs (`PS2X_DETERMINISTIC=1`) of `work/harness-build/pes6_headless`
+from boot to 20 s into a match with a fixed pad script, on a private copy of a memory card:
+- `base`: no options; hashes of EE/scratchpad/IOP/VU state every 50 vblanks (`PS2X_STATE_HASH_EVERY`) and the scene
+  changes;
+- `user`: the options of the settings panel (native layer on the GPU, our renderer and its target, 16:9, in-between
+  frames, x2); the same hashes plus 4 pictures of our target and 4 of the GS target. Not the load turbo: it reacts to
+  wall time;
+- `native`: native layer on the host with `PES6_NATIVE_OUTHASH` (one hash per model part) and a locked pad (`PES6_LOCK`);
+- `replay`: the recorded GS trace `work/native/runs/heavy.trace.gz` through `gs_replay` (fast renderer), one hash per
+  picture;
+- `patch`: `recomp/patches/regen_local_patch.sh --check` and `tools/env_switches.py --check`.
+
+Exit code 0 = identical, 1 = different, 2 = could not run (less than 4 GB free, the app is running, no reference).
+A new reference is needed only when a change is meant to alter the game's behaviour.
 
 ## Third-party code and licences
 

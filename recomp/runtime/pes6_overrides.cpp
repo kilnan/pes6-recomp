@@ -29,7 +29,6 @@ static float (*s_wideCullXs)(PS2Runtime *) = nullptr;
 
 namespace pes6
 {
-    extern bool g_enterActive; // pes6_images.cpp
     void isoSearchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime); // pes6_iso.cpp
     void installMultitap(PS2Runtime &runtime);                                   // pes6_mtap.cpp
 
@@ -89,20 +88,12 @@ namespace pes6
                 const uint32_t fmt = GPR_U32(ctx, 4) & 0x01FFFFFFu;
                 std::cerr << "[guest printf] " << std::string((const char *)rdram + fmt, strnlen((const char *)rdram + fmt, 240)) << std::endl;
             }
-            const uint32_t a0 = GPR_U32(ctx, 4), a1 = GPR_U32(ctx, 5);
             // Same contract as the wrapper stock PS2Recomp generates around a bound handler: the return address
             // goes into ctx->pc BEFORE the handler runs. Handlers that wait or run guest callbacks save the
             // context and unwind; if pc still pointed at the handler, the thread would re-enter it on resume
             // (seen: 36 million sceSifBindRpc calls and 500,000 sceSifCallRpc calls from single call sites).
             ctx->pc = GPR_U32(ctx, 31);
             k_sdk[I].fn(rdram, ctx, runtime);
-            if (g_trace && k_sdk[I].addr == 0x001090C8u && (n % 4000000u) == 0u) // sceSifBindRpc retry loops
-            {
-                uint32_t server = 0;
-                std::memcpy(&server, rdram + ((a0 + 36u) & 0x01FFFFFFu), 4);
-                std::cerr << "[pes6:sdk] sceSifBindRpc #" << n << " sid=0x" << std::hex << a1 << " client=0x" << a0 << " -> v0=0x"
-                          << GPR_U32(ctx, 2) << " client.server=0x" << server << std::dec << std::endl;
-            }
         }
 
         template <size_t... I>
@@ -152,36 +143,6 @@ namespace pes6
                     std::fprintf(stderr, "\n");
                 }
             }
-            // PES6_WATCH_S2=<hex>: report the first probe calls on the main stack where $s2 differs from <hex>
-            static const uint32_t watchS2 = std::getenv("PES6_WATCH_S2") ? (uint32_t)std::strtoul(std::getenv("PES6_WATCH_S2"), nullptr, 16) : 0u;
-            static int watchHits = 0;
-            if (watchS2 != 0u && GPR_U32(ctx, 29) >= 0x01FF8000u)
-            {
-                static uint32_t lastGood = 0;
-                static uint64_t lastGoodCall = 0;
-                if (GPR_U32(ctx, 18) == watchS2)
-                {
-                    lastGood = p.addr;
-                    lastGoodCall = p.calls;
-                }
-                else if (lastGood != 0u && watchHits < 3)
-                {
-                    ++watchHits;
-                    std::cerr << "[pes6:watch] $s2=0x" << std::hex << GPR_U32(ctx, 18) << " at entry of 0x" << p.addr << " (call #" << std::dec
-                              << p.calls << ", ra=0x" << std::hex << GPR_U32(ctx, 31) << "); last probe of THIS function that saw the expected value: 0x"
-                              << lastGood << " call #" << std::dec << lastGoodCall << std::endl;
-                }
-            }
-            // also report calls that arrive with an unusual stack pointer or return address (first 12)
-            static uint32_t firstSp = 0, firstRa = 0, odd = 0;
-            const uint32_t sp = GPR_U32(ctx, 29), ra = GPR_U32(ctx, 31);
-            if (p.calls == 1) { firstSp = sp; firstRa = ra; }
-            else if ((sp != firstSp || ra != firstRa) && odd < 12)
-            {
-                ++odd;
-                std::cerr << "[pes6:probe] 0x" << std::hex << p.addr << " call #" << std::dec << p.calls << std::hex << " differs: sp=0x" << sp
-                          << " (first 0x" << firstSp << ") ra=0x" << ra << " (first 0x" << firstRa << ")" << std::dec << std::endl;
-            }
             // PES6_PROBE_ABI=1: check that the probed function preserves the callee-saved registers. Only judged
             // when it comes back in one piece (pc == the return address it was called with, sp unchanged).
             static const bool abi = std::getenv("PES6_PROBE_ABI") != nullptr;
@@ -229,32 +190,6 @@ namespace pes6
 
     void installProbes(PS2Runtime &runtime)
     {
-        // PES6_CHECK_PART=1 (diagnostic, session 31): 0x1435B0 builds the VIF packet of one model part into the
-        // scratchpad; [part+20] is its record count. Report parts with an implausible count before they run.
-        if (std::getenv("PES6_CHECK_PART") && runtime.hasFunction(0x001435B0u))
-        {
-            static PS2Runtime::RecompiledFunction s_orig = runtime.lookupFunction(0x001435B0u);
-            runtime.replaceFunction(0x001435B0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
-                const uint32_t model = GPR_U32(ctx, 4) & 0x01FFFFFFu, part = GPR_U32(ctx, 5) & 0x01FFFFFFu;
-                uint32_t pw[16] = {}, mw[16] = {};
-                std::memcpy(pw, rdram + part, sizeof(pw));
-                std::memcpy(mw, rdram + model, sizeof(mw));
-                static int shown = 0;
-                if ((pw[5] > 2048u || pw[7] > 2048u) && shown++ < 8)
-                {
-                    std::fprintf(stderr, "[pes6:part] vb%llu model=0x%x part=0x%x buf=0x%x ra=0x%x (caller ra=0x%x)\n",
-                                 (unsigned long long)rt->eeScheduler().currentVSyncTick(), GPR_U32(ctx, 4), GPR_U32(ctx, 5),
-                                 GPR_U32(ctx, 6), GPR_U32(ctx, 31), 0u);
-                    std::fprintf(stderr, "[pes6:part]   part:");
-                    for (uint32_t w : pw) std::fprintf(stderr, " %08x", w);
-                    std::fprintf(stderr, "\n[pes6:part]   model:");
-                    for (uint32_t w : mw) std::fprintf(stderr, " %08x", w);
-                    std::fprintf(stderr, "\n");
-                }
-                s_orig(rdram, ctx, rt);
-            });
-            std::cerr << "[pes6] check 0x1435B0 part record counts (PES6_CHECK_PART)" << std::endl;
-        }
         const char *env = std::getenv("PES6_PROBE");
         if (!env)
             return;
@@ -463,35 +398,6 @@ namespace pes6
         {
             runtime.replaceFunction(0x00135840u, ret0);
             std::cerr << "[pes6] override 0x135840: movie play loop -> finished at once (PES6_PLAY_MOVIES=1 to play)" << std::endl;
-        }
-        // PES6_SKIP_ENTRANCE=1: at every frame start (0x1210E0), while enter.ovl is loaded at 0x8F6000, set the
-        // entrance's skip flag (0x1000 in 0x92F0D0, the bit Cross/Start set) so the entrance ends at once.
-        // (kept for reference: forcing the flag from outside leaves the entrance's step counter where it was; the
-        // enter.ovl override in pes6_images.cpp is the working skip. Enabled only with PES6_SKIP_ENTRANCE=flag.)
-        if (std::getenv("PES6_SKIP_ENTRANCE") != nullptr && std::string(std::getenv("PES6_SKIP_ENTRANCE")) == "flag" && runtime.hasFunction(0x001210E0u))
-        {
-            static PS2Runtime::RecompiledFunction s_frameStartOrig = runtime.lookupFunction(0x001210E0u);
-            runtime.replaceFunction(0x001210E0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
-                // only once enter.ovl is activated and has run its own setup for a while (writing during its load
-                // corrupted it), and its header is still in place
-                static unsigned framesActive = 0;
-                framesActive = g_enterActive ? framesActive + 1u : 0u;
-                if (framesActive > 30u && std::memcmp(rdram + 0x008F6000u, "MWo3", 4) == 0 && std::memcmp(rdram + 0x008F6020u, "enter", 5) == 0)
-                {
-                    uint32_t flags = 0;
-                    std::memcpy(&flags, rdram + 0x0092F0D0u, 4);
-                    if ((flags & 0x1000u) == 0u)
-                    {
-                        flags |= 0x1000u;
-                        std::memcpy(rdram + 0x0092F0D0u, &flags, 4);
-                        static int told = 0;
-                        if (told++ < 3)
-                            std::cerr << "[pes6] entrance skip flag set (PES6_SKIP_ENTRANCE)" << std::endl;
-                    }
-                }
-                s_frameStartOrig(rdram, ctx, rt);
-            });
-            std::cerr << "[pes6] override 0x1210E0: frame start sets the entrance skip flag (PES6_SKIP_ENTRANCE)" << std::endl;
         }
         // Session 39, frame rate. The main loop (0x13E5C8) waits until `interval` vblanks have passed since the last frame
         // (byte 0x4FDC11, mode byte 0x4FDC12; set through 0x13E2D0); menus use 1, the match sets twice that (game.ovl

@@ -28,7 +28,8 @@ PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[(pes6::kTableEnd - p
 namespace pes6
 {
     void installLock(PS2Runtime &runtime); // pes6_overrides.cpp (PES6_LOCK)
-    // pes6-recomp: true while enter.ovl is activated (owns table entries); read by the PES6_SKIP_ENTRANCE hook.
+    // pes6-recomp: true while enter.ovl is activated (owns table entries); kept in save states (no reader since the old
+    // PES6_SKIP_ENTRANCE=flag hook was removed, 30/11).
     bool g_enterActive = false;
     namespace
     {
@@ -91,34 +92,6 @@ namespace pes6
                 lastValue = value;
                 lastAddr = addr;
                 lastSp = GPR_U32(ctx, 29);
-            }
-            // PES6_WATCH_LOOP=<hex s2 value>: keep a ring of recent dispatches; when the wait loop at 0x1807D0 is
-            // re-entered (calls 0x181290 / 0x1010F8 / 0x155A90 from it, or its resume points) with a different $s2,
-            // print the ring once. Shows what ran between the last good and the first bad observation.
-            static const uint32_t loopS2 = std::getenv("PES6_WATCH_LOOP") ? (uint32_t)std::strtoul(std::getenv("PES6_WATCH_LOOP"), nullptr, 16) : 0u;
-            if (loopS2 != 0u)
-            {
-                struct Rec { uint32_t addr, sp, ra, s2; int tid; };
-                static Rec ring[48];
-                static unsigned head = 0;
-                static bool armed = false, fired = false;
-                const uint32_t ra = GPR_U32(ctx, 31), s2 = GPR_U32(ctx, 18), sp = GPR_U32(ctx, 29);
-                ring[head++ % 48u] = {addr, sp, ra, s2, runtime->eeScheduler().currentThreadId()};
-                const bool loopLevel = (ra >= 0x001807D0u && ra < 0x00180894u && sp == 0x01FFFC20u) ||
-                                       (addr >= 0x001807D0u && addr < 0x00180894u && sp == 0x01FFFC20u);
-                if (loopLevel && s2 == loopS2)
-                    armed = true;
-                else if (loopLevel && armed && !fired)
-                {
-                    fired = true;
-                    std::cerr << "[pes6:loop] $s2 is 0x" << std::hex << s2 << " at loop level (dispatch 0x" << addr << "). Last dispatches, oldest first:" << std::endl;
-                    for (unsigned k = 0; k < 48u; ++k)
-                    {
-                        const Rec &r = ring[(head + k) % 48u];
-                        std::cerr << "[pes6:loop]   t" << std::dec << r.tid << std::hex << " 0x" << r.addr << " sp=0x" << r.sp << " ra=0x" << r.ra << " s2=0x" << r.s2 << std::endl;
-                    }
-                    std::cerr << std::dec;
-                }
             }
             it->second(rdram, ctx, runtime);
         }

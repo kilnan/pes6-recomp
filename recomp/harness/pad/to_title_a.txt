@@ -1,5 +1,0 @@
-400  8 CROSS   # PAL dialog: Start Game
-700  8 CROSS   # memory card not found message
-900  8 CROSS
-1100 8 CROSS
-1300 8 CROSS
