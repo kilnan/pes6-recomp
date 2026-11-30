@@ -370,8 +370,15 @@ limitano a 128): senza, la dissolvenza dal bianco dei loghi era grigia.
   texture per nome non fatti: il testo è nitido solo quanto l'atlante del gioco ingrandito.
 - **Ricade sul GS** (4:3): un'immagine 2D con un draw che il passaggio non sa fare (`ownSceneOk`: maschera di colore,
   Z a 32 bit) dopo la prima corsa; 0 nelle run fatte. Il filmato introduttivo (saltato di default) non è stato visto.
-- **Non verificato**: schermate di fine partita e intro/scheda giocatore (nella partita completa
-  `full_match_entrance.txt` le immagini 2D dopo la partita sono solo passaggi neri; quelle sopra il 3D restano del
-  presentatore come prima), modalità non Exhibition (Master League, Edit, coppe), 16:10 visto solo sul menu principale
-  (`PES6_WIDE_ASPECT=16:10`, corretto), interpolazione dal vivo in tempo reale con i menu (in headless le immagini 2D
-  non sono rigiocabili e si mostra l'ultima immagine del gioco).
+- **Verificato dopo (30/11 sera)**, immagini d'uscita 16:9 a mezza risoluzione:
+  - **risultati** (fine della partita completa `full_match_entrance.txt`, vb≈68.000, scena 8): immagine 2D presa dal
+    nostro target, pannello "Result" centrato, bandiere ai lati del pannello, "0 PES" al bordo destro (tocca il bordo
+    destro del 4:3);
+  - **formazione del pre-partita** (seconda partita, scena 5, vb68.874): ora ancorata (pannelli delle squadre ai lati,
+    menu al centro) grazie al tag condizionato a `gsHwLastFrame2D`;
+  - **Master League** (MODE SELECT, Load Data con la memory card) ed **Edit** (Edit, Edit player con le bandiere e
+    l'elenco dei giocatori): ancore coerenti con la regola;
+  - tempo reale con la config dell'utente (220 s): 3.000 immagini 2D, 0 ricadute, 0 draw rifiutati.
+- **Non verificato**: intro della partita e scheda giocatore (immagini con il 3D, restano del presentatore come prima;
+  la scheda giocatore non è attribuita, §8), Edit con il giocatore in 3D, Coppe/League, il filmato (fase 2d,
+  GAME_MOVIES.md), l'interpolazione dal vivo con la finestra vera.
