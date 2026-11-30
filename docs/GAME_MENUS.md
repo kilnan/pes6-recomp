@@ -205,17 +205,30 @@ residente la texture in VRAM).
   `PrimList` piatte da 10 elementi, 4300), le due colonne con `PrimList` texturizzate da 40 e 14 elementi (bandiere e
   stemmi, 4375), nodi generici 4374 che disegnano i loro figli, "Random" e "???" in basso (400).
 
-**Sonda `PES6_MENU_PROBE` (`pes6_menuprobe.cpp`)**: scritta e compilata (controllo di sintassi con le opzioni del
-build), **non ancora eseguita**: la run è stata sospesa perché l'utente giocava. Cosa controlla, a ogni periodo:
-- per sprite: banca, gruppo/chiave/layout, timer, pos, layout xy/z, chiave di lista e chiave dell'item, scala,
-  rotazione, colore e modo, n parti/testi/ancore; per parte (max 6): texture per nome, n vertici, colori, cull, vertice 0
-  in coordinate di layout e già in GS (X, Y dal centro) contro la posizione attesa senza rotazione;
-- per testo: font (id, slot, nome, file, cella, colori), glifi, pos, chiave, box, scala, spaziature, allineamenti,
-  motore, contorno, colori, macchina da scrivere, primo glifo (codice e angoli);
-- le banche caricate con id, numero di layout/gruppi/istanze, texture e font per nome;
-- il conteggio "chiave = pos.z + layout.z" e "chiave dell'item = chiave" dal resoconto precedente.
-Da fare alla prossima finestra libera: run come sopra con `PES6_MENU_PROBE=250 PES6_GAME_PROBE=2d+`, poi segnare [F]
-dal vivo i campi di `pes6_menu_types.h` che tornano.
+**Sonda `PES6_MENU_PROBE` dal vivo [F, 30/11]** (`pes6_menuprobe.cpp`; run deterministica `mc_to_match_noentrance.txt`
+fino a vb4400 con `PES6_MENU_PROBE=250 PES6_GAME_PROBE=2d+`, 835 righe; scene 1, 2, 3, 4, 5, 9; 103 sprite e 111 testi
+in dettaglio):
+- **Chiave di lista = pos.z + layout.z: 19.545 sprite su 19.545** (tutte le scene). Chiave dell'item = chiave dello
+  sprite ovunque tranne la scena 5 (pre-partita): 1.205/1.511 e 1.345/1.549. Gli sprite diversi hanno l'item con
+  chiave 0 (es. due sprite a 4675 del layer 0): sono disegnati come figli da un nodo, non dalla propria voce [I].
+- Banche, gruppi, chiavi, layout, posizioni, colori, numeri di parti/testi/ancore: tutti coerenti con il §2.
+  **La banca della selezione squadre a 4500 è `0x08010392`**: la banca 8 del pacchetto 0x10392 (`0x1D5D80`), risolto
+  l'aperto del §6.
+- Vertici delle parti: **GS = pos + layout.xy + part.xy + v**, con y × 1,1429 (`*0x3E74B4`) e −0,5 px (il −8 in 12.4
+  di `0x1EB380`): es. parte 1 di `0x10383` x −244,50 / y −147,94 contro atteso −244,00 / −147,43. Nessuno sprite
+  ruotato o scalato nei menu della run (uno solo con scala 0,5×1), nessuno scorrimento ST, modo colore sempre 0.
+- Sprite con pos.z −65535 (loghi `d_logo` di `0x10040`, layer 1, alfa 0): vertici mai calcolati (XYZ tutti 0), fuori
+  dall'intervallo di Z [I].
+- Testi: font `wkm` (descrittore 23, file 0x10035, cella 16×16, 16 colori) 96 volte, `0x10219` (12×12) 15; motore
+  sempre 0; allineamenti 0x0/0x1/0x2/0x10/0x11/0x12 con valign 0/1; contorno 0 o 2; scala diversa da 1 in 52 su 111;
+  macchina da scrivere mai accesa.
+
+**Correzioni a `pes6_menu_types.h` dalla sonda:**
+- `FontDescriptor::name` (+8) è un **puntatore** alla stringa ("wkm"), non 4 caratteri in linea (letto anche dall'ELF:
+  24 = wkl 0x10237, 25 = wkb 0x10034, 26 = blm, 27 = gnl).
+- `GlyphNode::screen` (+0x50) non sono 4 `Vec4` float: sono **4 × s32 {X GS, Y GS (12.4 con l'offset 2048, senza il
+  mezzo pixel), Z GS, chiave}**; es. "Current Video Mode" x −180,00..−168,00, y −106,31..−88,00 (= −93 × 1,1429), Z 2800,
+  chiave 1098. Gli angoli locali +0x10 sono float come scritto.
 
 ## 7. Piano della fase 2c
 
@@ -270,7 +283,7 @@ pacchetti compresi tranne i bit che il GS ignora.
 ## 8. Aperti
 
 - Scheda giocatore e scena E: non ancora attribuite a una schermata.
-- Pacchetti di banche della selezione squadre (le z 4500/600/525).
+- Pacchetti di banche della selezione squadre: la 4500 è `0x08010392` (§6); 600/525 da attribuire.
 - Formato compresso delle bitmap dei glifi (`0x1E14C0` → `0x150190`), PSM esatto delle pagine dell'atlante.
 - Indice della lingua (`D_00529AA0[1]`), controllo 0x0D nei testi.
 - Scrittori di `0x52B100..0x52B10C` (z) e di `0x52AB68` (CLAMP); campi `LayoutSprite` +0x6C, +0xAA..; parte u8+0.

@@ -255,7 +255,8 @@ namespace pes6::game::menu
         uint32_t cell;             // +0x04 AtlasCell [F]
         uint32_t unk_08[2];
         Vec4     local[4];         // +0x10 corners (0x1E5010) [F]
-        Vec4     screen[4];        // +0x50 corners after 0x1EBF50 [F]
+        int32_t  screen[4][4];     // +0x50 corners after 0x1EBF50: GS X, Y (12.4, with the 2048 offset, no half-pixel
+                                   //       bias yet), GS Z, list key (s32) [F live 30/11; was Vec4 in the first draft]
         uint8_t  rgba[4];          // +0x90 [F]
         uint32_t unk_94;
         uint8_t  rgbaq[8];         // +0x98 halved channels, Q = 1.0 [F]
@@ -271,7 +272,7 @@ namespace pes6::game::menu
     {
         uint32_t fileId;           // 0x0001nnnn = 0_TEXT.AFS entry (0x10219..0x10237, 0x10034/0x10035) [F]
         uint32_t fallbacks;        // -> s32 list ended by -1 [F]
-        char     name[4];          // "wkm" ... [F]
+        uint32_t name;             // -> "wkm" ... (C string; 23 = wkm 0x10035, 25 = wkb 0x10034) [F ELF + live 30/11]
     };
     static_assert(sizeof(FontDescriptor) == 12);
     struct FontSlot

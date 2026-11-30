@@ -144,7 +144,7 @@ namespace pes6
                         const uint64_t gst = ptrOk(I.st) ? guestRead<uint64_t>(rdram, I.st) : 0u;
                         // expected GS x/y of vertex 0 without rotation/scale (GAME_MENUS.md §2.5)
                         const float ex = S.pos.x + L.x / 16.0f + P.x / 16.0f + v[0] / 16.0f;
-                        const float ey = S.pos.y + L.y / 16.0f + P.y / 16.0f + v[1] / 16.0f;
+                        const float ey = (S.pos.y + L.y / 16.0f + P.y / 16.0f + v[1] / 16.0f) * guestRead<float>(rdram, kYScale);
                         std::fprintf(stderr,
                                      "[pes6:menu] vb%llu   part %u tex %u \"%s\" verts %u colours %u cull %u/%u rgba %u,%u,%u,%u xy %.2f,%.2f z %d "
                                      "v0 %.2f,%.2f,%d st0 %.4f,%.4f | gs v0 x %.2f y %.2f z %u st %.4f,%.4f | expected x %.2f y %.2f\n",
@@ -185,15 +185,15 @@ namespace pes6
                 const FontHeader H = ptrOk(F.data) ? guestRead<FontHeader>(rdram, F.data) : FontHeader{};
                 const GlyphNode G = ptrOk(T.glyphFirst) ? guestRead<GlyphNode>(rdram, T.glyphFirst) : GlyphNode{};
                 std::fprintf(stderr,
-                             "[pes6:menu] vb%llu text 0x%x \"%s\" font %d/%d slot 0x%x desc %d \"%.3s\" file 0x%x cell %ux%u colours %u glyphs %u "
+                             "[pes6:menu] vb%llu text 0x%x \"%s\" font %d/%d slot 0x%x desc %d \"%s\" file 0x%x cell %ux%u colours %u glyphs %u "
                              "pos %.1f,%.1f key %.1f box %.0f,%.0f scale %.2f,%.2f spacing %.1f,%.1f align 0x%x valign %u engine %u pages %u "
-                             "outline %u fill %02x%02x%02x%02x rgba %u,%u,%u,%u alpha %.2f reveal %u vis %u | glyph0 code 0x%x x %.1f..%.1f y %.1f..%.1f\n",
+                             "outline %u fill %02x%02x%02x%02x rgba %u,%u,%u,%u alpha %.2f reveal %u vis %u | glyph0 code 0x%x gs x %.2f..%.2f y %.2f..%.2f z %d key %d\n",
                              (unsigned long long)vblank(), a, cstr(rdram, T.text).c_str(), T.fontId, T.fontResolved, T.fontSlot, d,
-                             D.name, D.fileId, H.cellW, H.cellH, H.colours, T.glyphCount, T.x, T.y, T.key, T.boxW > 1e30f ? -1.0f : T.boxW,
+                             cstr(rdram, D.name, 4).c_str(), D.fileId, H.cellW, H.cellH, H.colours, T.glyphCount, T.x, T.y, T.key, T.boxW > 1e30f ? -1.0f : T.boxW,
                              T.boxH > 1e30f ? -1.0f : T.boxH, T.scaleX, T.scaleY, T.charSpacing, T.lineSpacing, T.align, T.valign,
                              T.engine, T.pageCount, T.outline, T.fill[0], T.fill[1], T.fill[2], T.fill[3], T.rgba[0], T.rgba[1], T.rgba[2],
-                             T.rgba[3], T.alpha, T.revealOn, T.visible, G.code, G.screen[0].x, G.screen[3].x, G.screen[0].y,
-                             G.screen[3].y);
+                             T.rgba[3], T.alpha, T.revealOn, T.visible, G.code, G.screen[0][0] / 16.0f - 2048.0f, G.screen[3][0] / 16.0f - 2048.0f,
+                             G.screen[0][1] / 16.0f - 2048.0f, G.screen[3][1] / 16.0f - 2048.0f, G.screen[0][2], G.screen[0][3]);
             }
             g_origText(rdram, ctx, rt);
         }
