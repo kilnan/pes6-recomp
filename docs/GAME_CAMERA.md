@@ -1,0 +1,155 @@
+# Telecamera e proiezione del gioco (fase 1, 30/11)
+
+Cosa fa il gioco per passare dal mondo allo schermo, chi scrive e chi legge ogni dato, e come si allarga la vista
+"alla fonte" per il 16:9. Tipi C++: `recomp/runtime/pes6_game_types.h` (`CameraModule`, `CameraWork`, `DrawProjection`,
+offset con `static_assert`). Verifica dal vivo: `PES6_GAME_PROBE=cam` (`recomp/runtime/pes6_gameprobe.cpp`).
+Le basi sono in `GAME_INTERNALS.md` §4.
+
+Legenda: **[F]** verificato (codice letto e/o sonda dal vivo), **[I]** dedotto, **[?]** aperto.
+
+## 1. Flusso per frame
+
+```
+0x120E80 task del frame
+ ├ 0x1A4150 Pes6Camera_UpdateFrame (da 0x120E90)             aggiorna CameraWork 0x520570 e la copia in 0x5203C0/0x520490
+ │   in partita: 0x204D90 -> 0x200080 -> modo 0x592743        scrive occhio e bersaglio (GAME_INTERNALS §4.2c)
+ │   0x1A3940 (se 0x520560)                                   CameraWork -> modulo camera: near 0x129E70, far 0x129E50,
+ │                                                            focale 0x129EB0, assi 0x129DD0, matrice 0x12A0D0 (byte sporco)
+ ├ 0x17B2C0 / 0x17B010 / 0x142A60 (una volta per camera)
+ │   0x142B80  DrawProjection 0x4FDFD0                        costanti dei kernel VU1, frustum "schermo", banda di guardia,
+ │             (legge viewScreen con il getter 0x129BA0)      matrice delle parti, TEX1 K dalla focale
+ │   0x1AFDD0 -> 0x1A6B10 -> 0x143040 per nodo                pre-test dei modelli con scheletro con la clip 0x3FB330;
+ │                                                            scrive anche la posizione a schermo del nodo (+0x1CC)
+ │   per modello 0x142ED0 / 0x1428B0                          copia DrawProjection nel contesto *(gp-0x5B74), test 0x1420F0
+ │   per parte 0x144470 -> 0x142090 -> 0x1435B0               test della scatola, pacchetto VIF1, kernel VU1 0xD0/0x140...
+ └ effetti 0x185DA0 (bit di 0x51FFC8 & 0x51FFD8)              0x1839A0 (test sfera, clip 0x3FB330), 0x19A080 (bit 0x1000),
+                                                              0x19B160 (bit 0x800), 0x183590 (focale/z per le dimensioni)
+```
+
+Il modulo camera `0x3FB0A0` (0x370 byte) è pigro: ogni setter alza il byte sporco `0x3FB402`; il primo getter che lo
+trova alzato chiama **`0x12A110`**, che ricostruisce tutte le matrici [F, disassemblato `work/dis/main.dis`]. Getter:
+`0x129B60` clip, `0x129BA0` view-screen, `0x129BE0` inversa, `0x129C20` world-screen, `0x129C60` vista. Dal vivo circa
+una ricostruzione per frame (460–557 ogni 500 vblank) [F].
+
+## 2. Cosa calcola 0x12A110 [F]
+
+Ingressi (campi di `CameraModule`): focale `0x3FB0F0` (o, col modo `0x3FB404` = 1/2, da FOV orizzontale `0x3FB0F4` /
+verticale `0x3FB0F8`: `320/tan(fov/2)` / `240/tan(fov/2)`), viewport `0x3FB0FC/0x3FB100` (dal modo video, `0x140868`),
+dimensione di clip `0x3FB104/0x3FB108` (`0x2DB294`), near/far `0x3FB10C/0x3FB110`, centro `0x3FB114/0x3FB118`, z del
+buffer `0x3FB11C/0x3FB120`, assi `0x3FB0E0`.
+
+| Uscita | Formula | Dal vivo (partita) |
+|---|---|---|
+| `viewScreen` 0x3FB1B0 | `sceVu0ViewScreenMatrix(focale, ax = W/512, ay = 640·H/(480·512), cx = 2048+centroX, ...)`, righe / assi | vs00 1430, vs11 1906,667, cx = cy = 2048 |
+| `viewScreen0` 0x3FB1F0 | uguale, centro senza 2048 | |
+| `view` 0x3FB270 | camera (0x3FB230), righe per `0x3FB3F0` se `0x3FB403` | |
+| `worldScreen` 0x3FB2B0 / `worldScreen0` 0x3FB2F0 | `view × viewScreen(0)` | |
+| `clip` 0x3FB330 | m00 `2·f/clipW`, m11 `2·f·640·H/(480·W·clipH)`, m22 `(F'+N)/(F'−N)`, m23 1, m32 `−2F'N/(F'−N)`, `F' = far+1024` | 5,5859 / 7,4479 / 1,0059 / −100,29 |
+| `viewport` 0x3FB370 | da NDC a schermo: `clipW/2`, `clipH/2`, `(zMin−zMax)/2`; riga 3 = (2048+cx, 2048+cy, (zMin+zMax)/2) | 256 / 256 |
+| `cameraInverse` 0x3FB3B0 | `sceVu0InversMatrix(camera)` | |
+
+E `0x142B80` da `viewScreen` [F]: `0x4FDFD0` = {vs00, vs11, vs32, nebbia B}, `0x4FDFE0` = {cx, cy, vs22, nebbia A},
+frustum schermo `0x4FDFF0` = {2·vs00/W, 2·vs11/H, ...}, banda di guardia `0x4FE010` = {2·vs00/4080, 2·vs11/4080},
+matrice delle parti `0x4FE030` (m00 = 2·vs00/W), TEX1 `0x4FE070` con K = −16·log2(focale).
+
+Valori dal vivo [F, `PES6_GAME_PROBE=cam`, run deterministica boot → partita]:
+- prima della prima costruzione (vb124): focale 512, near 128, far 100000 (i valori di init `0x129CA0`), matrici a zero;
+- logo, titolo, menu, pre-partita, partita: viewport **512×512**, clip **512×512**, centro 0, near 50, far 16000,
+  z 1..65535, assi 1, **focale 1430**; ingresso in campo (scena 9) focale 850,39;
+- frustum schermo 5,5859/7,4479 = la clip; banda di guardia 0,7010/0,9346; i rapporti "valore / formula del gioco"
+  della sonda sono 1,0000 per vs, clip, cull e kernel.
+- Per 250 vblank di partita: ~5.740 test di nodi (3.350–4.060 nascosti), 6.200–7.900 test di modelli (15–90 scartati),
+  65.000–86.000 test di parti (6.000–17.000 scartate), 1.500 test di sfere di effetti (tutti scartati), effetti
+  `0x19A080`/`0x19B160` mai chiamati (solo nel pre-partita: 14–15 chiamate ogni 500 vblank).
+
+## 3. Chi legge cosa [F salvo dove indicato]
+
+| Dato | Lettori |
+|---|---|
+| `clip` 0x3FB330 (getter 0x129B60) | **solo test di visibilità** `|x|,|y| ≤ w`, nessuno proietta per disegnare: `0x143040` (nodi con scheletro, giocatori), `0x1839A0` (8 angoli di un cubo attorno al punto di un emettitore di effetti, 1 = scartato), `0x19A080` e `0x19B160` (due sistemi di effetti, bit 0x1000 e 0x800 del gestore `0x185DA0`) |
+| `viewScreen` (0x129BA0) | `0x142B80` (tutto il 3D), `0x13C340`, `0x1CEDC0`, `0x1D4450`, `0x1D4600`, `0x1D47E0` [I: oggetti 2D ancorati al 3D] |
+| `worldScreen` (0x129C20) | `0x17B2C0`, `0x17B6B0`, `0x182620`, `0x1AFDD0` (posizione a schermo dei nodi: segnalino del giocatore, cancello ±128 degli attori `0x27AE7C`), `0x1D47E0`, `0x2B7F40` |
+| focale 0x3FB0F0 direttamente | `0x142B80` (TEX1 K), `0x17B1B0` (tabella a `0x511000`, LOD/mip), `0x183590` (focale/z: dimensione a schermo degli effetti), `0x1CE940` |
+| `DrawProjection` 0x4FDFD0 | kernel VU1 (tramite il contesto di disegno), test `0x1420F0`/`0x142090`, layer nativo (`pes6_native_objects.cpp` legge `0x4FDFD0`) |
+
+## 4. La domanda: si può allargare la proiezione alla fonte? Sì, in forma anamorfica
+
+**Due strade alla fonte.**
+1. **Buffer più largo** (viewport/clip 683×512, scissor e frame buffer allargati). Il gioco disegnerebbe davvero un
+   16:9, ma frame buffer, Z, copia al display (16 sprite) e posizione delle texture nella VRAM del GS sono calcolati su
+   512. Toccarli vuol dire spostare la mappa della VRAM. **Scartata.**
+2. **Anamorfica** (come le patch widescreen di PCSX2): la scala x della proiezione si moltiplica per `k = (4/3)/aspetto`
+   (0,75 a 16:9). Il gioco disegna un campo visivo 16:9 compresso nei suoi 512 pixel, e chi presenta l'immagine allarga
+   il 3D di `1/k`. **Tutto il resto segue da solo**, perché il gioco ricava ogni cosa da `viewScreen`:
+   - le costanti dei kernel (`0x4FDFD0`);
+   - il frustum di culling e clipping (`0x4FDFF0`, `0x4FE030`, `2·vs00/W`);
+   - la banda di guardia;
+   - le posizioni a schermo dei nodi;
+   - la camera automatica del replay (±210 px) e il cancello degli attori (±128 px), che lavorano sullo stesso schermo
+     compresso e quindi coprono il 16:9.
+
+   L'unico dato che non deriva da `viewScreen` è la clip `0x3FB330`, che usa la focale. Va scalata a parte, ma è la
+   stessa riga di codice.
+
+**Prototipo `PES6_WIDE_SOURCE=<aspetto>`** (`pes6_camera.cpp`, interruttore nuovo in `SWITCHES.md`).
+- **Cosa fa.** Dopo `0x12A110` moltiplica per `k` gli m00 di `viewScreen`/`viewScreen0`, la colonna x di
+  `worldScreen`/`worldScreen0` (`P[i][0] += view[i][0]·Δ`) e m00 della clip. Non va usato insieme a `PES6_WIDE`.
+- **Verifica dal vivo [F]** (run deterministica, partita):
+  - vs00 1072,5, clip m00 4,1895, frustum schermo 4,1895, banda 0,5257, parti 4,1895: tutto ×0,75 da un solo punto;
+  - rapporti della sonda: vs 0,75 e clip 0,75, mentre cull e kernel restano 1,0000, cioè il gioco li ha ricavati da sé;
+  - immagini del nostro target (`PES6_OT_DUMP`) allargate di 4/3: campo e cerchio di centrocampo in proporzione,
+    giocatori interi fino ai bordi, nessun oggetto che compare tardi ai lati.
+- **Costo.** Nella stessa finestra di partita (250 vblank × 3):
+  - modelli disegnati 20.422 → 21.035 (+3%), parti 176.500 → 184.453 (+4,5%), nodi visibili 6.137 → 6.794 (+11%);
+  - è quanto costa una vista 16:9 qualunque, e in linea con il 3–5% già misurato per il pre-test dei giocatori
+    (`NATIVE_PORT.md`).
+  - Le due camere divergono dopo il calcio d'inizio (vedi sotto), quindi il confronto è statistico, non frame per frame.
+
+**Perché "allargare 0x3FB330 per sempre costava ~40%".** Non lo riproduco.
+- Gli altri tre lettori della clip sono test di emettitori di effetti, non disegno:
+  - in partita `0x1839A0` fa 6 test per frame, tutti scartati, anche con la clip allargata del 25% (1.500 su 1.500 in
+    entrambe le run);
+  - `0x19A080`/`0x19B160` non girano in partita.
+- Allargare la clip in modo permanente aggiunge quindi solo il lavoro dei nodi visibili nelle bande (pochi per cento).
+- La misura "88 → 48 Hz" era una sola coppia di sessioni. Poi si è visto che due sessioni della stessa configurazione
+  davano 85 contro 51 Hz per scene diverse (ombre native 42 contro 12,7 per immagine, `NATIVE_PORT.md`): è la
+  spiegazione più probabile [I].
+- Resta da escludere una scena con molti effetti attivi (pioggia, coriandoli, fuochi: bit del gestore `0x185DA0`).
+  Lì l'allargamento potrebbe far passare più emettitori e quindi più particelle: da misurare con la sonda `cam`
+  (contatori fx) in una partita con il meteo [?].
+
+**Effetto collaterale da sapere [F].** Ogni cambio di ciò che il gioco disegna sposta il suo tempo emulato: più
+pacchetti VIF/GS spostano il vblank di un frame.
+- Nelle run deterministiche lo script dei tasti cade quindi su frame diversi e la partita diverge (qui da vb4209,
+  `PES6_STATE_DUMP` confrontati).
+- Non è il gioco che reagisce alla proiezione, ma vale per qualunque modifica del culling, compreso `PES6_WIDE`.
+- Per verificare un cambio di resa si confrontano immagini e contatori, non lo stato. Lo stato si confronta solo a
+  interruttori spenti (`port_check`).
+
+## 5. Piano per la fase 2a (16:9 dalla proiezione del gioco)
+
+1. **Renderer, modo anamorfico.**
+   - Il nostro target ha larghezza `512/k`.
+   - I disegni 3D (PATH1, uscita dei kernel VU1 e del layer nativo) vanno mappati con `x' = c + (x − c)/k`, con
+     c = 2048.
+   - Il 2D (PATH2, liste `0x1EC140`, `GAME_2D.md`) resta in 4:3, al centro o ancorato ai bordi come oggi ("HUD agli
+     angoli").
+   - Lo scissor del gioco (512) vale per il 2D. Per il 3D si usa tutta la larghezza del target, e non serve più
+     `wideRect`.
+2. **Gioco.** Con `PES6_WIDE` si accende `PES6_WIDE_SOURCE` e si tolgono le toppe di `pes6_camera.cpp`:
+   - scala x dopo `0x142B80`;
+   - m00 temporaneo in `0x143040`;
+   - margine separato.
+
+   Il margine di culling per le immagini intermedie resta, come fattore in più solo su `0x4FDFF0`, `0x4FE030` e sulla
+   clip, mai su `viewScreen`.
+3. **2D ancorato al 3D.** Il segnalino del giocatore controllato (`GAME_HUD.md` §4) è posizionato dal gioco sullo
+   schermo compresso: lo si sposta con la stessa mappa `x'` del 3D, senza scalarne la dimensione.
+4. **Effetti.** Gli effetti dimensionati con focale/z (`0x183590`) usciranno larghi `1/k`. Va controllato a occhio su
+   una partita con meteo e, se serve, si compensa la loro x come il 2D ancorato [?].
+5. **Verifica.**
+   - `tools/port_check.sh` dà IDENTICO a interruttori spenti.
+   - Profilo nuovo `wide` con riferimento proprio (immagini del target + `PES6_GAME_PROBE=cam`: rapporti vs/clip = k,
+     cull/kernel = 1).
+   - Foglio di 8 immagini allargate contro le attuali `PES6_WIDE` dello stesso vblank (2 run).
+   - Costo GPU A/B nella stessa run, come `PES6_WIDE_PLAYERS_AB`.

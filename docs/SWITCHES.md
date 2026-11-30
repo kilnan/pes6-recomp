@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 297: utente 50, prova 57, diagnostica 169, interno 10, da rimuovere 11.
+Totale 300: utente 50, prova 58, diagnostica 171, interno 10, da rimuovere 11.
 
 ## utente (50)
 
@@ -69,7 +69,7 @@ Totale 297: utente 50, prova 57, diagnostica 169, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (57)
+## prova (58)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -101,6 +101,7 @@ Totale 297: utente 50, prova 57, diagnostica 169, interno 10, da rimuovere 11.
 | `PES6_WIDE_FULLFLAT` | acceso | `=0`: i draw piatti a tutto schermo (dissolvenze, lampi) non vengono allargati al 16:9. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_WIDE_FULLTEX` | spento | Allarga al 16:9 anche i draw texturizzati a tutto schermo (sfondo sfocato dei primi piani). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_WIDE_PLAYERS` | acceso | `=0`: il pre-test di visibilità dei giocatori resta in 4:3. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_WIDE_SOURCE` | spento | `=16:9`, `16:10`, `<w>:<h>` o un rapporto: prototipo, proiezione allargata alla fonte (0x12A110, immagine anamorfica 3D; docs/GAME_CAMERA.md §5). Non con PES6_WIDE. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_XS` | dal formato (0.75 a 16:9) | Fattore x di allargamento della vista (test: guardare oltre i lati). | `rt/gs/hw/gs_fast_metal.mm` (+1) |
 | `PS2X_EE_SLOW_CHECKPOINT` | spento | Torna al vecchio percorso lento dei checkpoint EE. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_EE_STARVATION_RELIEF` | spento | Esperimento: a fine time slice fa girare il miglior thread EE pronto di priorità più bassa. | `rt/Kernel/EeScheduler.cpp` |
@@ -131,7 +132,7 @@ Totale 297: utente 50, prova 57, diagnostica 169, interno 10, da rimuovere 11.
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (169)
+## diagnostica (171)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -153,6 +154,8 @@ Totale 297: utente 50, prova 57, diagnostica 169, interno 10, da rimuovere 11.
 | `PES6_FLIGHTREC_DIR` | work/native/flightrec | Cartella dove PES6_FLIGHTREC salva (default: progetto, altrimenti ~/Library/Logs/PES6 Recomp). | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_FRAME_INTERVAL_LOG` | spento | Logga soltanto l'intervallo di frame del main loop (vedi PES6_FRAME_INTERVAL_MAX). | `recomp/runtime/pes6_pacing.cpp` |
 | `PES6_FULLTEX_LOG` | spento | In 16:9: logga una volta ogni combinazione di draw texturizzati che coprono tutto lo schermo 4:3. | `rt/gs/hw/gs_fast_metal.mm` |
+| `PES6_GAME_PROBE` | spento | `=cam,2d,2d+,hud`: verifica dal vivo dei dati del gioco (camera e proiezione, liste 2D, dati dell'HUD; pes6_game_types.h, docs/GAME_*.md). | `recomp/runtime/pes6_gameprobe.cpp` |
+| `PES6_GAME_PROBE_EVERY` | 250 | Con PES6_GAME_PROBE: un resoconto ogni n vblank. | `recomp/runtime/pes6_gameprobe.cpp` |
 | `PES6_GRAIN_AB` | spento | `=<vblank>`: misura A/B, grana dell'erba accesa e spenta a turno. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_GS_RECORD_SCENE` | spento | `=<scena>[.<liv1>][+<vblank>]`: con PS2X_GS_RECORD_START=armed avvia la registrazione GS a quella scena. | `recomp/runtime/pes6_scene.cpp` |
 | `PES6_HUD_LOG` | spento | Log dei draw della fase HUD e di quale immagine mostra il presentatore. | `rt/gs/hw/gs_fast_metal.mm` (+1) |

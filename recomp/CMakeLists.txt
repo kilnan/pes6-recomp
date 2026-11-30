@@ -16,7 +16,7 @@ foreach(img IN LISTS PES6_IMAGES)
     include_directories("${PES6_ROOT}/work/gen/${img}/src")
 endforeach()
 
-add_executable(pes6_headless harness/main.cpp runtime/pes6_images.cpp runtime/pes6_overrides.cpp runtime/pes6_hle.cpp runtime/pes6_pacing.cpp runtime/pes6_camera.cpp runtime/pes6_scene.cpp runtime/pes6_input.cpp runtime/pes6_probes.cpp runtime/pes6_iso.cpp runtime/pes6_audio.cpp runtime/pes6_state.cpp runtime/pes6_mtap.cpp ${GEN_SOURCES})
+add_executable(pes6_headless harness/main.cpp runtime/pes6_images.cpp runtime/pes6_overrides.cpp runtime/pes6_hle.cpp runtime/pes6_pacing.cpp runtime/pes6_camera.cpp runtime/pes6_scene.cpp runtime/pes6_input.cpp runtime/pes6_probes.cpp runtime/pes6_gameprobe.cpp runtime/pes6_iso.cpp runtime/pes6_audio.cpp runtime/pes6_state.cpp runtime/pes6_mtap.cpp ${GEN_SOURCES})
 # Native rendering layer (docs/NATIVE_PORT.md): built in by default (runtime switch PES6_NATIVE=off turns it off);
 # the runtime hooks it needs are in ext (recomp/patches/ps2recomp-local.patch, from native-wip.patch).
 option(PES6_NATIVE_LAYER "build the native rendering layer (PES6_ATTRIB / PES6_NATIVE)" ON)

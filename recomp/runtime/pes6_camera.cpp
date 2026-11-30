@@ -1,5 +1,7 @@
 // Camera and visibility: 16:9 culling (PES6_WIDE with PES6_OWN_TARGET, docs/NATIVE_PORT.md §3.8) and its measuring
-// tools (PES6_WIDE_CULL_LOG, PES6_WIDE_NOCULL, PES6_WIDE_*_AB).
+// tools (PES6_WIDE_CULL_LOG, PES6_WIDE_NOCULL, PES6_WIDE_*_AB); prototype PES6_WIDE_SOURCE (anamorphic projection
+// at the source, docs/GAME_CAMERA.md).
+#include "pes6_game_types.h"
 #include "pes6_overrides.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
@@ -98,8 +100,9 @@ namespace pes6
             // node when 0x143040 finds its bounding box outside one plane of node+0x50 x [a1+0x1c] x view 0x3FB270 x
             // clip 0x3FB330 (|x| <= w); 0x17B2C0 then skips the model. 0x3FB330 (m00 = 2*focal/width) is built by
             // 0x12A110, lazily through the accessors 0x129B60/0x129C60 (dirty byte 0x3FB402). It is widened only
-            // while 0x143040 runs: widening it for good (also read by 0x183BD8, 0x19A154, 0x19B1EC) cost ~40% of the
-            // frame rate. Before the test the matrix is brought up to date (accessor called with the arguments kept),
+            // while 0x143040 runs: widening it for good (also read by 0x183BD8, 0x19A154, 0x19B1EC) once measured ~40% of the
+            // frame rate (one pair of sessions; not reproduced on 30/11: those readers are effect-emitter tests, all culled
+            // in a match either way, docs/GAME_CAMERA.md §4). Before the test the matrix is brought up to date (accessor called with the arguments kept),
             // so nothing rebuilds it inside and the exact value is put back after. PES6_WIDE_PLAYERS=0: 4:3 test.
             const char *wp = std::getenv("PES6_WIDE_PLAYERS");
             if (runtime.hasFunction(0x00143040u) && runtime.hasFunction(0x00129B60u) && !(wp && std::strcmp(wp, "0") == 0))
@@ -246,5 +249,56 @@ namespace pes6
                 });
             }
         }
+    }
+}
+
+namespace pes6
+{
+    void installWideSource(PS2Runtime &runtime)
+    {
+        // PES6_WIDE_SOURCE=<aspect> (prototype, 30/11, docs/GAME_CAMERA.md §5): the projection is widened where the game
+        // builds it, not patched where it is used. After the camera builder 0x12A110 the x scale of the view-screen
+        // matrices (0x3FB1B0, 0x3FB1F0), of the world-screen matrices made from them (0x3FB2B0, 0x3FB2F0) and of the
+        // clip matrix (0x3FB330) is multiplied by k = (4/3) / aspect. Everything the game derives from them follows by
+        // itself: the VU1 projection constants and the culling/clipping frustums of 0x142B80 (2*vs00/width), the guard
+        // band, the players' pre-test and the effects' tests (0x3FB330), and every screen-space test of the game code
+        // (replay framing, actors' +-128) because they see the same squeezed screen. The picture in the 512-wide buffer
+        // is anamorphic: 3D squeezed by k, 2D unchanged; the presenter has to stretch the 3D (and not the 2D) by 1/k.
+        // <aspect>: 1 or 16:9, 16:10, <w>:<h>, <ratio>. Not together with PES6_WIDE (that patches the same frustums).
+        const char *e = std::getenv("PES6_WIDE_SOURCE");
+        if (!e || !*e || std::strcmp(e, "0") == 0 || !runtime.hasFunction(game::fn::kCameraBuild))
+            return;
+        double aspect = 16.0 / 9.0, x = 0.0, y = 0.0;
+        if (std::sscanf(e, "%lf:%lf", &x, &y) == 2 && x > 0.0 && y > 0.0)
+            aspect = x / y;
+        else if (std::strcmp(e, "1") != 0 && std::atof(e) > 0.0)
+            aspect = std::atof(e);
+        aspect = std::min(std::max(aspect, 4.0 / 3.0), 3.0);
+        static float s_k = 1.0f;
+        s_k = float((4.0 / 3.0) / aspect);
+        static PS2Runtime::RecompiledFunction s_build = runtime.lookupFunction(game::fn::kCameraBuild);
+        runtime.replaceFunction(game::fn::kCameraBuild, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            s_build(rdram, ctx, rt);
+            using game::Mat4;
+            const Mat4 view = game::guestRead<Mat4>(rdram, 0x003FB270u);
+            // one view-screen matrix S and its world-screen P = view x S: P[i][0] = sum_j view[i][j] * S[j][0], so
+            // scaling S[0][0] changes P[i][0] by view[i][0] * (new - old)
+            for (const auto [vs, ws] : {std::pair<uint32_t, uint32_t>{0x003FB1B0u, 0x003FB2B0u}, {0x003FB1F0u, 0x003FB2F0u}})
+            {
+                Mat4 S = game::guestRead<Mat4>(rdram, vs), P = game::guestRead<Mat4>(rdram, ws);
+                const float d = S.m[0][0] * (s_k - 1.0f);
+                S.m[0][0] *= s_k;
+                for (int i = 0; i < 4; ++i)
+                    P.m[i][0] += view.m[i][0] * d;
+                game::guestWrite(rdram, vs, S);
+                game::guestWrite(rdram, ws, P);
+            }
+            float m00 = game::guestRead<float>(rdram, 0x003FB330u);
+            game::guestWrite(rdram, 0x003FB330u, m00 * s_k);
+        });
+        if (std::getenv("PES6_WIDE"))
+            std::cerr << "[pes6] warning: PES6_WIDE_SOURCE with PES6_WIDE widens the culling twice" << std::endl;
+        std::cerr << "[pes6] override 0x12A110: projection widened at the source (PES6_WIDE_SOURCE, aspect " << aspect
+                  << ", x scale " << s_k << ", anamorphic 3D)" << std::endl;
     }
 }

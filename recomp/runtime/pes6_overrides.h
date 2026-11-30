@@ -7,6 +7,7 @@
 //   pes6_scene.cpp    scene dispatcher 0x17A3C0: one hook, modules subscribe to its per-frame event
 //   pes6_input.cpp    scripted input: intro skip (PES6_SKIP_INTRO), one player per pad (PES6_LOCK)
 //   pes6_probes.cpp   diagnostics: PES6_PROBE
+//   pes6_gameprobe.cpp diagnostics: PES6_GAME_PROBE (camera, 2D draw lists, HUD data; types in pes6_game_types.h)
 #pragma once
 #include "ps2_runtime.h"
 
@@ -37,6 +38,7 @@ namespace pes6
 
     // pes6_camera.cpp
     void installWideCulling(PS2Runtime &runtime);   // PES6_WIDE with PES6_OWN_TARGET
+    void installWideSource(PS2Runtime &runtime);    // PES6_WIDE_SOURCE (prototype: anamorphic projection at the source)
 
     // pes6_scene.cpp
     void installSceneEvents(PS2Runtime &runtime);
@@ -48,4 +50,8 @@ namespace pes6
     // pes6_probes.cpp
     void installProbes(PS2Runtime &runtime);         // PES6_PROBE=hexaddr,hexaddr,...
     void dumpProbes(std::ostream &os);
+
+    // pes6_gameprobe.cpp
+    void installGameProbe(PS2Runtime &runtime);      // PES6_GAME_PROBE=cam,2d,2d+,hud
+    SceneHandler gameProbeHandler();                 // its per-frame report (nullptr when off)
 }

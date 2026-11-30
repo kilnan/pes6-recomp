@@ -12,6 +12,7 @@
 //     (docs/GS_RECORD_REPLAY.md) that many vblanks after the scene stack first shows that scene, e.g. 8+300 = 6 s into
 //     the match (level 0 = 8), whatever the boot and the entrance took
 //   - PES6_SKIP_INTRO (pes6_input.cpp)
+//   - PES6_GAME_PROBE reports (pes6_gameprobe.cpp)
 #include "pes6_overrides.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
@@ -74,6 +75,8 @@ namespace pes6
         if (std::getenv("PES6_GS_RECORD_SCENE") != nullptr)
             g_subscribers.push_back(gsRecordAtScene);
         if (SceneHandler h = skipIntroHandler())
+            g_subscribers.push_back(h);
+        if (SceneHandler h = gameProbeHandler())
             g_subscribers.push_back(h);
         if (g_subscribers.empty())
             return;

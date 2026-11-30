@@ -10,6 +10,8 @@ namespace pes6
         installPlatformHle(runtime);   // pes6_hle.cpp: kernel scan, dev9, movie loop
         installFrameInterval(runtime); // pes6_pacing.cpp: 0x14AAA0
         installWideCulling(runtime);   // pes6_camera.cpp: 0x142B80, 0x143040, 0x1420F0, 0x142090
+        installWideSource(runtime);    // pes6_camera.cpp: 0x12A110 (PES6_WIDE_SOURCE, prototype)
+        installGameProbe(runtime);     // pes6_gameprobe.cpp: wraps 0x12A110, clip readers, 0x1EC140, 2D submitters
         installSceneEvents(runtime);   // pes6_scene.cpp: 0x17A3C0
         installSdkBindings(runtime);   // pes6_hle.cpp: SDK bindings, sceCdSearchFile, libmtap
     }

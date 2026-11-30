@@ -23,6 +23,8 @@ PES6_FLIGHTREC_DIR	diagnostica	work/native/flightrec	Cartella dove PES6_FLIGHTRE
 PES6_FRAME_INTERVAL_LOG	diagnostica	spento	Logga soltanto l'intervallo di frame del main loop (vedi PES6_FRAME_INTERVAL_MAX).
 PES6_FRAME_INTERVAL_MAX	utente	spento	`=1`: partita disegnata a ogni vblank (50/60 immagini/s, stessa velocità); solo se il Mac regge.
 PES6_FULLTEX_LOG	diagnostica	spento	In 16:9: logga una volta ogni combinazione di draw texturizzati che coprono tutto lo schermo 4:3.
+PES6_GAME_PROBE	diagnostica	spento	`=cam,2d,2d+,hud`: verifica dal vivo dei dati del gioco (camera e proiezione, liste 2D, dati dell'HUD; pes6_game_types.h, docs/GAME_*.md).
+PES6_GAME_PROBE_EVERY	diagnostica	250	Con PES6_GAME_PROBE: un resoconto ogni n vblank.
 PES6_GRAIN_AB	diagnostica	spento	`=<vblank>`: misura A/B, grana dell'erba accesa e spenta a turno.
 PES6_GS_RECORD_SCENE	diagnostica	spento	`=<scena>[.<liv1>][+<vblank>]`: con PS2X_GS_RECORD_START=armed avvia la registrazione GS a quella scena.
 PES6_GS_RENDERER	utente	exact (app: fast)	Renderer GS: `fast` (stile PCSX2, buffer in texture GPU) o `exact` (riferimento, più lento).
@@ -126,6 +128,7 @@ PES6_WIDE_FULLTEX_DUMP	diagnostica	spento	Test: salva un'immagine dei primi draw
 PES6_WIDE_NOCULL	diagnostica	spento	Test di modello e parte dicono sempre "visibile": mostra se altro nasconde oggetti ai lati.
 PES6_WIDE_PLAYERS	prova	acceso	`=0`: il pre-test di visibilità dei giocatori resta in 4:3.
 PES6_WIDE_PLAYERS_AB	diagnostica	spento	`=<vblank>`: misura A/B, pre-test giocatori allargato e 4:3 a turno.
+PES6_WIDE_SOURCE	prova	spento	`=16:9`, `16:10`, `<w>:<h>` o un rapporto: prototipo, proiezione allargata alla fonte (0x12A110, immagine anamorfica 3D; docs/GAME_CAMERA.md §5). Non con PES6_WIDE.
 PES6_WIDE_XS	prova	dal formato (0.75 a 16:9)	Fattore x di allargamento della vista (test: guardare oltre i lati).
 PES6_WINDOWED	interno	spento (app: 1)	Impostato da launcher e play.sh: finestra raylib con pad reali invece del ciclo headless.
 PS2X_AA	utente	off	Antialiasing della presentazione: `off` o `fxaa` (F2 in gioco).

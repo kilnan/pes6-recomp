@@ -241,6 +241,9 @@ Le ombre sono dunque disegnate prima dei giocatori ed entrano nella depth GS Z16
 
 ## 4. Telecamera
 
+> Dettaglio (30/11): `GAME_CAMERA.md` (chi scrive/legge ogni matrice, valori dal vivo con `PES6_GAME_PROBE=cam`,
+> proiezione allargata alla fonte `PES6_WIDE_SOURCE`, piano fase 2a); tipi in `recomp/runtime/pes6_game_types.h`.
+
 ### 4.1 Modulo camera (unità di render) `0x3FB0A0-0x3FB410` [F, `MEMORY_MAP.md` §4]
 
 Ricalcolato da `func_0012A110` quando il byte sporco `0x3FB402` è impostato; getter `0x129B60-0x129C60`; la camera
@@ -252,7 +255,7 @@ world-to-view è scritta da `0x12A0D0`.
 | `0x3FB3B0` | inversa (view -> world); riga di traslazione = occhio | [F] |
 | `0x3FB1B0` | view -> screen (`sceVu0ViewScreenMatrix`, `0x104398`): focale 1430 (x) / 1906,67 (y), centro 2048 | [F] |
 | `0x3FB2B0` | **world -> screen**: `[xr yr zr 1]·M -> (X/W, Y/W)` in coordinate primitive GS | [F] (tutti gli overlay su frame catturati) |
-| `0x3FB2F0`, `0x3FB330`, `0x3FB0F0` | world->screen senza offset 2048; proiezione normalizzata (5,586 / 7,448); focale 1430 | [I] |
+| `0x3FB2F0`, `0x3FB330`, `0x3FB0F0` | world->screen senza offset 2048; **clip** (m00 = 2·focale/larghezza di clip: 5,586 / 7,448, test di visibilità); focale 1430 | [F] (`GAME_CAMERA.md` §2) |
 
 FOV: orizzontale 2·atan(256/1430) = 20,3 gradi, verticale 15,3 gradi sul buffer 512 linee [I, derivato]: è una camera
 telefoto, tipica del gioco. Costanti `near 50`, `far 16000`, `focal 1430` a `0x520570` [I].
@@ -419,6 +422,10 @@ ma scriverlo non cambia l'HUD).
 ---
 
 ## 7. HUD / 2D
+
+> Dettaglio (30/11): `GAME_2D.md` (liste, tipi di oggetto con campi verificati, ordine di disegno, uso per scena,
+> piano fase 2c) e `GAME_HUD.md` (componenti in `game.ovl`, punteggio/cronometro/radar/segnalino verificati dal vivo,
+> piano fase 2b). Le domande aperte di questa sezione sono risposte là.
 
 - Tutto il 2D passa dalle **draw list**: 4 layer a `0x52B170`, ciascuno con item che hanno la propria funzione di draw a +8;
   `Pes6DrawList_RenderLayer0..3` `0x1EC100-0x1EC130` -> `Pes6DrawList_Render` `0x1EC140`; invio con
