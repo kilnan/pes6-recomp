@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 336: utente 52, prova 67, diagnostica 196, interno 10, da rimuovere 11.
+Totale 337: utente 52, prova 68, diagnostica 196, interno 10, da rimuovere 11.
 
 ## utente (52)
 
@@ -71,7 +71,7 @@ Totale 336: utente 52, prova 67, diagnostica 196, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (67)
+## prova (68)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -79,6 +79,7 @@ Totale 336: utente 52, prova 67, diagnostica 196, interno 10, da rimuovere 11.
 | `PES6_AUDIO_CRI_LEAD` | 512 | Con PES6_AUDIO_CRI=native: quanti campioni a 48 kHz mescolare in anticipo sull'uscita (come la coda AutoDMA della SPU2). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_SYNC` | 3:0 | Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_VOL` | 0x7fff:0x7ffe | Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata). | `recomp/runtime/pes6_audio_cri.cpp` |
+| `PES6_DISPLAY_FILL` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | `=0`: la copia al display torna a essere disegnata dal GS (un frame vuoto) invece di ricevere la nostra immagine; con 0 il fermo immagine dopo l'ingresso è nero (docs/GS_OFF.md §4). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_GS_NORASTER` | spento | Fase 2e (opt-in): mentre l'immagine più recente viene dal nostro target, il GS emulato non rasterizza la copia al display, il secondo disegno dei frame 2D (menu) né i draw a solo alfa; caricamenti, CLUT e trasferimenti restano (docs/GS_OFF.md). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_HARNESS_BUILD` | work/harness-build | play.sh: cartella di build dell'harness da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_HUD_ZALL` | spento | Anche i draw della fase HUD testati contro la Z della scena vanno nell'HUD finale. | `rt/gs/hw/gs_fast_metal.mm` |

@@ -65,7 +65,7 @@ guard() {
 preflight() {
     free_kb=$(df -k "$ROOT" | awk 'NR==2{print $4}')
     [ "$free_kb" -lt 4194304 ] && { echo "less than 4 GB free: stop"; exit 2; }
-    if pgrep -f 'PES 6.app/Contents/MacOS/pes6-game' >/dev/null; then echo "the user is playing (PES 6.app): stop"; exit 2; fi
+    if ps -axo comm | grep -q 'PES 6.app/Contents/MacOS/pes6-game$'; then echo "the user is playing (PES 6.app): stop"; exit 2; fi
 }
 
 game_env() { # common environment of the game runs

@@ -12253,10 +12253,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..96a24cd
+index 0000000..b73bde8
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4700 @@
+@@ -0,0 +1,4702 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -16319,17 +16319,19 @@ index 0000000..96a24cd
 +                        endCompute();
 +                        ownTargetPublish(cmd); // and our scene target (3.7)
 +                    }
-+                    if (op.kind == Op::Draw && (rasterLogOn() || noRasterOn()))
++                    if (op.kind == Op::Draw && (rasterLogOn() || noRasterOn() || displayFillOn()))
 +                    {
 +                        // phase 2e: a draw rasterized by the emulated GS, by reason
 +                        const uint32_t st0 = op.lean && op.vCount ? m_lean[op.vStart].st
 +                                             : (!op.own && !op.skinOut && op.vStart < m_vertices.size()) ? m_vertices[op.vStart].state : op.ownSt;
 +                        const bool alphaOnly = st0 < m_states.size() && (m_states[st0 + GSW_FBMSK] & 0xFFFFFFu) == 0xFFFFFFu;
 +                        // PES6_GS_NORASTER: not rasterized while the newest frame came from our target
-+                        if (noRasterOn() && ownTargetOn() && !m_otLastBad.load() && st0 < m_states.size())
++                        // (the copy to the display alone also with displayFillOn(): our picture in its place, below)
++                        if ((noRasterOn() || displayFillOn()) && ownTargetOn() && !m_otLastBad.load() && st0 < m_states.size())
 +                        {
 +                            const bool toDisplay = (m_states[st0 + GSW_FRAME] & 511u) == gsHwDisplayFbp();
-+                            const int why = toDisplay ? RsDisplay : op.menuLean ? RsMenu : (alphaOnly && m_otGsFrame && op.t == m_otGsFrame) ? RsAlpha : -1;
++                            const int why = toDisplay ? RsDisplay : !noRasterOn() ? -1 : op.menuLean ? RsMenu
++                                            : (alphaOnly && m_otGsFrame && op.t == m_otGsFrame) ? RsAlpha : -1;
 +                            if (why == RsDisplay && !m_nrFilled && m_nrLastPub && m_nrFillPipe)
 +                            {
 +                                // the frame's copy to the display, once: our published picture into the display buffer
@@ -17558,10 +17560,10 @@ index 0000000..d351247
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..b42bfe7
+index 0000000..6240ec1
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,1341 @@
+@@ -0,0 +1,1349 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -18190,6 +18192,14 @@ index 0000000..b42bfe7
 +// the copy to the display is not rasterized, but the display buffer still gets the frame: our published picture scaled
 +// into it (one quad, m_nrFillPipe), so what the game reads back from it (the freeze frame after the entrance, textures
 +// taken from it) is the picture that was shown
++// Also without PES6_GS_NORASTER when our wide target is on (PES6_OWN_TARGET + PES6_WIDE; PES6_DISPLAY_FILL=0 turns it off):
++// the GS copy of the scene is skipped then, so the GS copy to the display copied an empty frame and the game read back a
++// black freeze frame after the entrance (30/11).
++bool displayFillOn() const
++{
++    static const bool on = [] { const char *e = std::getenv("PES6_DISPLAY_FILL"); return !(e && std::strcmp(e, "0") == 0); }();
++    return on && ownWide();
++}
 +id<MTLRenderPipelineState> m_nrFillPipe = nil;
 +id<MTLTexture> m_nrLastPub = nil;
 +bool m_nrFilled = true;

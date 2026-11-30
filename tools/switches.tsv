@@ -15,6 +15,7 @@ PES6_AUDIO_CRI_LEAD	prova	512	Con PES6_AUDIO_CRI=native: quanti campioni a 48 kH
 PES6_AUDIO_CRI_SYNC	prova	3:0	Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata.
 PES6_AUDIO_CRI_VOL	prova	0x7fff:0x7ffe	Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata).
 PES6_CONFIG_PANEL	utente	acceso	In settings.txt: `=0` non mostra il pannello delle impostazioni all'avvio (Option lo riapre).
+PES6_DISPLAY_FILL	prova	acceso (con PES6_OWN_TARGET e PES6_WIDE)	`=0`: la copia al display torna a essere disegnata dal GS (un frame vuoto) invece di ricevere la nostra immagine; con 0 il fermo immagine dopo l'ingresso è nero (docs/GS_OFF.md §4).
 PES6_EDGE_WATCH	diagnostica	spento	`=<dir>`: cerca picchi di sfarfallio sui bordi laterali dell'immagine, li logga e salva i primi come PNG.
 PES6_EDGE_WATCH_THR	diagnostica	6	Con PES6_EDGE_WATCH: soglia di blocchi cambiati per dichiarare un picco.
 PES6_EDGE_WATCH_VB	diagnostica	0	Con PES6_EDGE_WATCH: vblank da cui iniziare a guardare.

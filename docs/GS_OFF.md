@@ -139,3 +139,13 @@ dopo uno che è entrato mostra la nostra immagine precedente (non quella GS, che
 - **Stato**: interruttore verificato su menu, partita (pioggia inclusa), replay del profilo, ingresso con fermo
   immagine, Edit (con la differenza della banda); **non** su primi piani sfocati ed effetto del gol. L'app non è
   ricostruita con la 2e.
+
+## 6. La nostra immagine nel display buffer per default (1/12) [F]
+
+- La copia al display sostituita dalla nostra immagine (§4) non dipende più da `PES6_GS_NORASTER`: è accesa con
+  `PES6_OWN_TARGET` + `PES6_WIDE` (le impostazioni dell'utente), `PES6_DISPLAY_FILL=0` la spegne. Con l'interruttore
+  spento resta solo questo; la rasterizzazione dei menu e dei draw a solo alfa resta legata a `PES6_GS_NORASTER`.
+- Verifica: run deterministica con l'ingresso, lettura salvata con `PES6_GS_READBACK_DUMP`: il tunnel (prima: nero).
+  `port_check`: tutti i profili identici salvo `user`, dove le immagini e le scene sono identiche e l'hash della RAM
+  EE e della memoria GS cambia da vb4100 (la lettura del fermo immagine finisce nella RAM del gioco: non è più nera);
+  con `PES6_DISPLAY_FILL=0` anche `user` è IDENTICO al riferimento vecchio. Riferimento di `user` registrato di nuovo.
