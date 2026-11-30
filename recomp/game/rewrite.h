@@ -62,8 +62,19 @@ namespace pes6::rewrite
 
         // plain RAM only (no I/O, no scratchpad): isPlainRam() first, a rewrite declines otherwise
         static bool isPlainRam(uint32_t addr, uint32_t size);
+        // reads: RAM, or the scratchpad (0x70000000, e.g. the draw code's matrices)
         template <class T>
-        T read(uint32_t addr) const { return game::guestRead<T>(rdram_, addr); }
+        T read(uint32_t addr) const
+        {
+            if ((addr & 0xF0000000u) == 0x70000000u)
+            {
+                T v;
+                std::memcpy(&v, scratchpad() + (addr & 0x3FFFu), sizeof(T));
+                return v;
+            }
+            return game::guestRead<T>(rdram_, addr);
+        }
+        const uint8_t *scratchpad() const;
         template <class T>
         void write(uint32_t addr, const T &v)
         {
@@ -148,4 +159,5 @@ namespace pes6::rewrite
     // game_camera.cpp, game_hud.cpp
     void addCameraRewrites();
     void addHudRewrites();
+    void addCullRewrites(); // game_cull.cpp
 }

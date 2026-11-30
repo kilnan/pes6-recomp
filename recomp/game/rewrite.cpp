@@ -622,6 +622,7 @@ namespace pes6::rewrite
 
     // -------------------------------------------------------------------------------------------- Guest
     uint32_t Guest::reg(int r) const { return GPR_U32(ctx_, r); }
+    const uint8_t *Guest::scratchpad() const { return rt_->memory().getScratchpad(); }
     uint64_t Guest::reg64(int r) const { return GPR_U64(ctx_, r); }
 
     bool Guest::isPlainRam(uint32_t addr, uint32_t size)
@@ -719,6 +720,7 @@ namespace pes6::rewrite
         g_diffLines = envU64("PES6_REWRITE_DIFFS", 20u);
         addCameraRewrites();
         addHudRewrites();
+        addCullRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);

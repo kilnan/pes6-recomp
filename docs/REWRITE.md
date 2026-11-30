@@ -10,6 +10,7 @@ Codice:
 - `recomp/game/ps2_math.h`: l'aritmetica della PS2 come la fa il codice ricompilato (FPU, VU0, routine SDK pure);
 - `recomp/game/game_camera.cpp`: il primo gruppo (camera e proiezione);
 - `recomp/game/game_hud.cpp`: lo stato della partita letto dall'HUD (in `game.ovl`);
+- `recomp/game/game_cull.cpp`: il culling dei modelli e delle parti;
 - `tools/rewrite_check.sh`: `port_check` su una build e un riferimento privati.
 
 Interruttori (`docs/SWITCHES.md`): `PES6_REWRITE`, `PES6_REWRITE_VERIFY`, `PES6_REWRITE_VERIFY_FULL`,
@@ -230,14 +231,50 @@ controllo del percorso veloce), getter 168.801 tutte riscritte, `0x143040` 22.29
 **Costo**: `0x99FF80` 470-670 ns per chiamata in entrambe le versioni (una per immagine), `0xC70810` 3,4-4,3 µs
 contro 2,0-2,8 µs per la parte riscritta più la coda.
 
-## 9. Prossimi gruppi, in ordine
+## 9. Terzo gruppo: culling dei modelli e delle parti (30/11)
 
-1. **Culling dei modelli e delle parti**: `0x1420F0` (modello contro `DrawProjection::screen`), `0x134120` (scatola
-   della parte). Decine di migliaia di chiamate per immagine, dati letti dal layer nativo.
-2. **libm del gioco**: `0x119770` (logf), `0x11D550` (tan). Bloccato: vedi §10.
-3. **HUD, il resto**: radar `0xC916B0`, segnalino `0xC82DB0`/`0xC82300` (stesso metodo del §8).
-4. **Camera per frame**: `0x1A4150` (`Pes6Camera_UpdateFrame`), `0x1A3940` (CameraWork → modulo), i setter
+| Indirizzo | Nome | Modo | Note |
+|---|---|---|---|
+| `0x134120` | `Pes6Part_BoxCullTest` | foglia, senza checkpoint | gli 8 angoli della scatola (min/max) per la matrice della parte (contesto +0x50), `vclipw`; 1 = tutti fuori dallo stesso piano |
+| `0x1420F0` | `Pes6Model_CullTest` | atomica, costo dallo stato (`cyclesFor`: modello con scheletro → una matrice per osso) | per ogni matrice (osso × modello, fatta nel frame) gli 8 angoli, poi frustum "schermo" e banda di guardia del contesto (`p' = offset + scala·p`), due `vclipw` per angolo; verdetti in `0x4FDF0C..0F` (schermo tutti-fuori / qualcuno-fuori, guardia tutti-fuori / qualcuno-fuori) e nei bit del record +0x24 (spostati di 6 a ogni giudizio); si ferma alla prima matrice che mostra qualcosa |
+
+`0x142090` (chi chiama `0x134120`) resta all'originale: prima aspetta VIF1 con una chiamata al kernel (§3, punto 7).
+
+Trovato qui: la matrice del modello sta nello **scratchpad** (`0x70002000`) per i modelli con scheletro;
+`Guest::read` ora legge anche lo scratchpad (le scritture restano solo in RAM).
+
+**Verifica** (run base, 5.200 vblank): `0x134120` 192.368 chiamate confrontate, `0x1420F0` 26.599 (1.373 al gate,
+5%), **0 differenze**; `[statehash]` identico con la verifica e con `PES6_REWRITE=all` (tre gruppi insieme);
+`tools/rewrite_check.sh check base user wide` con i tre gruppi accesi: **IDENTICO**.
+
+**Costo**: `0x134120` 143 → 89 ns, `0x1420F0` 425 → 616 ns (nella gamba riscritta del confronto pesa il registro
+di annullamento delle scritture).
+
+## 10. libm: perché si ferma, e cosa servirebbe
+
+logf (`0x119770`, newlib `ef_log.c`, sorgente in `ext/pes6decomp/src/sdk/libcdvd/func_00119770.c`) è stata divisa
+in due dalla mappa delle funzioni: `tools/funcmaps.py` (origine `ret`) apre una funzione nuova dopo ogni `jr ra`, e
+logf ha un `jr ra` a metà (`0x1199B8`), quindi `0x1199C0` è una "funzione" a sé. Nel codice generato il ramo verso
+`0x1199C0` diventa `ctx->pc = 0x1199C0; return`: la chiamata torna allo scheduler, che poi esegue il pezzo e risale
+la pila con un dispatch (8 cicli) per ogni livello. Il costo dipende dalla profondità della pila, che una funzione
+riscritta non conosce: riscrivere logf (o finire `0x142B80` in C++) cambierebbe il tempo emulato. Si può solo
+riscriverne la testa fino al ramo, con lo stesso stato e la stessa fermata, ed è poco utile.
+
+Cosa servirebbe (fuori dalla fase 4, cambia il codice generato e quindi i riferimenti di `port_check` per tutti):
+- in `tools/funcmaps.py`, non accettare un inizio `ret` quando l'indirizzo è il bersaglio di un ramo condizionale
+  della funzione precedente (o quando l'inventario di pes6decomp dà una funzione più lunga: `func_00119770` va fino
+  a `0x119A4C`); lo stesso caso si ha in altre funzioni con più `jr ra` (da contare con la stessa regola);
+- rigenerare `work/funcmaps` e `work/gen`, ricostruire e rifare i riferimenti di `port_check` (il tempo emulato cambia
+  una volta: meno rimbalzi nello scheduler);
+- poi logf/tanf si riscrivono come funzioni normali, `0x142B80` finisce in C++ e la camera copre anche i modi FOV.
+Nessuna modifica in `ext` è necessaria per questo.
+
+## 11. Prossimi gruppi, in ordine
+
+1. **HUD, il resto**: radar `0xC916B0`, segnalino `0xC82DB0`/`0xC82300` (stesso metodo del §8).
+2. **Camera per frame**: `0x1A4150` (`Pes6Camera_UpdateFrame`), `0x1A3940` (CameraWork → modulo), i setter
    `0x129DD0..0x12A0D0`, `0x1AFDD0` (posizione a schermo dei nodi, `+0x1CC`).
-5. **Effetti**: `0x1839A0` (test sfera degli emettitori), `0x183590` (dimensione a schermo).
-6. **Liste 2D** (`GAME_2D.md`): `0x1EC140` (render di un layer), `0x1EC650` (ordinamento), `0x1ECAA0` (PrimList).
-7. **Dispatcher delle scene** `0x17A3C0` e i task del frame `0x120E80`.
+3. **Culling, il resto**: `0x142ED0`/`0x1428B0` (copia di `DrawProjection` nel contesto), `0x1839A0` (effetti).
+4. **libm** dopo la correzione della mappa delle funzioni (§10).
+5. **Liste 2D** (`GAME_2D.md`): `0x1EC140` (render di un layer), `0x1EC650` (ordinamento), `0x1ECAA0` (PrimList).
+6. **Dispatcher delle scene** `0x17A3C0` e i task del frame `0x120E80`.
