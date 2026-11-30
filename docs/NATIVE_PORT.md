@@ -1888,6 +1888,10 @@ tutte nella prima parte; «draw (GS, 2000–9000 vertici) not in our target: tes
   allargate, culling. A 16:9 i conti danno esattamente i valori di prima (0,75, `H·16/9`, ±0,25), quindi lo stesso
   disegno. Prova a 16:10 (realtime, drawable 2560×1600 con `PES6_INTERP_OFFSCREEN_SIZE`, card dell'utente): nessuna banda,
   HUD agli angoli, cerchio di centrocampo rotondo, 0 fallback, 82,8 Hz; `work/native/shots/wide1610_sheet.png`.
+- **`PES6_INTERP_NOBACK` corretto (30/11):** con la GPU satura il governatore resta a 1/s per secondi; la regola "senza
+  budget tieni l'immagine" teneva anche attraverso i tick nuovi: 8 Hz mostrati in una partita di controllo. Ora tiene
+  solo dentro lo stesso tick (un tick nuovo può mostrare la sua snapshot, in avanti): 44 Hz, sempre 0 passi indietro
+  (`h1` tra due `h3` uguali: 0).
 
 ### 3.11 Costo del target nostro (28/11 notte) [F, misure dal vivo rumorose]
 

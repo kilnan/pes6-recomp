@@ -9839,10 +9839,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..31e8b34
+index 0000000..23645cc
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2029 @@
+@@ -0,0 +1,2030 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -11004,8 +11004,9 @@ index 0000000..31e8b34
 +        if (how == 4)
 +        {
 +        }
-+        else if (noBack && m_interp && t && lag && m_iLastHow == 1 && !budget)
-+            return heldBack();
++        else if (noBack && m_interp && t && lag && m_iLastHow == 1 && !budget && t->index == m_iLastTick)
++            return heldBack(); // (only within the same tick: a new tick may show its snapshot, forward; 30/11, with the
++                               // governor short of budget for long the display was held at a few Hz)
 +        else if (noBack && budget && replayable && !interpCut(*t) && interpContent < m_iLastContent - 1e-4)
 +            return heldBack();
 +        else if (budget && replayable && interpRender(t, alpha, cmd, out, w, h))
