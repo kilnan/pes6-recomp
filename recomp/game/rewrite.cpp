@@ -96,7 +96,7 @@ namespace pes6::rewrite
             static std::vector<Rewrite> v;
             return v;
         }
-        constexpr int kSlots = 32;
+        constexpr int kSlots = 64;
         std::array<Entry, kSlots> g_entries;
         int g_count = 0;
 
