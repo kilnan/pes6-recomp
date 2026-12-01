@@ -893,6 +893,7 @@ namespace pes6::rewrite
         addSceneRewrites();
         addLibmRewrites();
         addBallRewrites();
+        addPlayerRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);

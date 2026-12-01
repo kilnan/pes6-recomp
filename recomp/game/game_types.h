@@ -94,4 +94,51 @@ namespace pes6::game
     constexpr uint32_t kAirDrag = 0x00591BF8u;         // float: 4551266 (quadratic drag divisor)
     constexpr uint32_t kSpinLift = 0x00591C00u;        // float: the spin lift divisor
     constexpr uint32_t kTicksPerSecond = 0x00591BE4u;  // u8
+
+    // =================================================================================================================
+    // The match players (docs/GAME_PLAYERS.md): Pes6MatchPlayers 0x58E5B0, 23 records of 0x240 bytes; index = id % 23,
+    // ids 1-11 home, 12-22 away, record 0 the referee. Only the fields the control code reads are named here.
+    // =================================================================================================================
+    struct MatchPlayer
+    {
+        uint8_t  id;            // +0x000 object id (1-22; 0 the referee) [F]
+        uint8_t  pad_001[3];
+        uint32_t info;          // +0x004 -> its 0x80-byte info record (0x58DA30 + id*0x80): +0x2C != 0 = active this
+                                //   tick (0xAD0A20 runs its control only then) [F code]
+        uint8_t  pad_008[0x11 - 0x08];
+        uint8_t  slot;          // +0x011 squad slot (0-10 starters) [F]
+        uint8_t  team;          // +0x012 0 home, 1 away (compared with the cursor's +1) [F]
+        uint8_t  side;          // +0x013 index of the per-side pairs 0x591E4F/0x591E50 (2 bytes per side) [I]
+        int16_t  goalDirection; // +0x014 +1/-1 [F]
+        uint8_t  actionClass;   // +0x016 46 = never handed to a pad (0xAD0720) [I]
+        uint8_t  pad_017[0x24 - 0x17];
+        uint8_t  controlState;  // +0x024 0 = on a pad, 1 = kept by the CPU, 2 = handed back to the CPU (0xAD0720) [I]
+        uint8_t  pad_025[0x47 - 0x25];
+        uint8_t  controller;    // +0x047 pad 0-7, 8 = CPU (0xAD0720 writes it every tick) [F]
+        uint8_t  target;        // +0x048 1-22: copied to +0x49 by 0xAD0A20 before the controls [I]
+        uint8_t  targetKept;    // +0x049 [I]
+        uint8_t  pad_04A[0x240 - 0x4A];
+    };
+    static_assert(sizeof(MatchPlayer) == 0x240);
+    static_assert(offsetof(MatchPlayer, info) == 0x04 && offsetof(MatchPlayer, team) == 0x12 && offsetof(MatchPlayer, side) == 0x13);
+    static_assert(offsetof(MatchPlayer, actionClass) == 0x16 && offsetof(MatchPlayer, controlState) == 0x24);
+    static_assert(offsetof(MatchPlayer, controller) == 0x47 && offsetof(MatchPlayer, target) == 0x48);
+
+    // The pads' cursors 0x592800: 8 x 0x28, one per pad slot (built at kick-off by 0x24D1B0 from 0x3AA200)
+    struct PadCursor
+    {
+        uint8_t pad;          // +0x00 the pad (0xFF = slot unused) [F]
+        uint8_t team;         // +0x01 0 home, 1 away [F]
+        uint8_t pad_02;
+        uint8_t mode;         // +0x03 < 2: the pad drives a single player (0xAD0720's "1"), else "2" [I]
+        uint8_t pad_04[0x10 - 0x04];
+        uint8_t player;       // +0x10 the id under the cursor (0xFF none) [F]
+        uint8_t pad_11[0x28 - 0x11];
+    };
+    static_assert(sizeof(PadCursor) == 0x28 && offsetof(PadCursor, player) == 0x10);
+    constexpr uint32_t kPadCursors = 0x00592800u;
+    constexpr uint32_t kSetPiece = 0x00591F24u;      // u8: the restart under way (0 in play, 7 kick-off/goal/time) [F]
+    constexpr uint32_t kSidePairs = 0x00591E4Fu;     // u8[2][2]: per side two player ids (0x591E4F + 2*side, +1) [I]
+    constexpr uint32_t kControlTable = 0x00CAB420u;  // u32[8]: 0xAD0720's jump table by set piece (game.ovl) [F]
+    constexpr uint32_t kHumanRestart = 0x00CBCC62u;  // u8: read by 0xAD0720 for the restarts [?]
 }

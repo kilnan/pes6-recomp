@@ -20,8 +20,8 @@ add_executable(pes6_headless harness/main.cpp runtime/pes6_images.cpp runtime/pe
 # phase 3, IOP and audio (docs/IOP_AUDIO.md): unused modules not loaded, the CRI renderer on the host
 target_sources(pes6_headless PRIVATE runtime/pes6_iopmods.cpp runtime/pes6_audio_cri.cpp)
 # phase 4 (docs/REWRITE.md): game functions rewritten by hand, opt-in (PES6_REWRITE, PES6_REWRITE_VERIFY)
-target_sources(pes6_headless PRIVATE game/rewrite.cpp game/game_camera.cpp game/game_hud.cpp game/game_cull.cpp game/game_2d.cpp game/game_scene.cpp game/game_libm.cpp game/game_ball.cpp)
-set_source_files_properties(game/rewrite.cpp game/game_camera.cpp game/game_hud.cpp game/game_cull.cpp game/game_2d.cpp game/game_scene.cpp game/game_libm.cpp game/game_ball.cpp PROPERTIES COMPILE_OPTIONS "-O2;-ffp-contract=off")
+target_sources(pes6_headless PRIVATE game/rewrite.cpp game/game_camera.cpp game/game_hud.cpp game/game_cull.cpp game/game_2d.cpp game/game_scene.cpp game/game_libm.cpp game/game_ball.cpp game/game_players.cpp)
+set_source_files_properties(game/rewrite.cpp game/game_camera.cpp game/game_hud.cpp game/game_cull.cpp game/game_2d.cpp game/game_scene.cpp game/game_libm.cpp game/game_ball.cpp game/game_players.cpp PROPERTIES COMPILE_OPTIONS "-O2;-ffp-contract=off")
 # Native rendering layer (docs/NATIVE_PORT.md): built in by default (runtime switch PES6_NATIVE=off turns it off);
 # the runtime hooks it needs are in ext (recomp/patches/ps2recomp-local.patch, from native-wip.patch).
 option(PES6_NATIVE_LAYER "build the native rendering layer (PES6_ATTRIB / PES6_NATIVE)" ON)

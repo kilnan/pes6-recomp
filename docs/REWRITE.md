@@ -403,9 +403,12 @@ confrontate su 55.767, `0x99FF80` 20.293, **0 differenze**; coperti i gol (fino 
 di entrambi i tempi, l'intervallo, il secondo tempo, il fischio finale e la fine partita (89:59 mostrato). `[statehash]`
 identico al riferimento (la run senza interruttori) su tutti i 1.256 campioni. Con **`PES6_REWRITE=all`** (tutti i gruppi, palla compresa) la stessa partita intera:
 `[statehash]` identico al riferimento su tutti i 1.256 campioni.
-**Supplementari: non coperti**: servono una parità a fine partita e la regola dei supplementari attiva; questa partita
-finisce 6-0 e non si sa ancora se l'amichevole delle opzioni salvate li preveda. Da provare con una coppa, o forzando
-il punteggio (`PES6_STATE_POKE` sui gol `0xCBD8E8`/`0xCBDBDC`) poco prima del fischio finale.
+**Supplementari** (stesso script fino a vb76.000, con `PES6_STATE_POKE` che azzera da vb58.000 a vb61.500 i gol delle
+due squadre, i 4 per periodo e il totale a `0xCBD8E0`/`0xCBDBD4`: 0-0 al 90'): l'amichevole delle opzioni salvate
+**li gioca**. Primo tempo supplementare da vb62.318 (periodo `0x591DCD` = 2, minuti da 0), gol vb66.201 (0-1, niente
+golden goal), secondo tempo supplementare da vb75.763 (periodo 3, lati scambiati). `PES6_REWRITE_VERIFY=c70810,99ff80`
+su tutta la run: `0xC70810` 43.939 chiamate confrontate, `0x99FF80` 25.109, **0 differenze**. Restano da coprire la
+fine del secondo tempo supplementare e gli eventuali rigori (una run più lunga, ~86.000 vblank).
 
 ## 13. Quinto gruppo: la camera per frame (30/11)
 
@@ -575,14 +578,14 @@ rifatti): **IDENTICO**.
 
 ## 20. Prossimi gruppi, in ordine
 
-1. **Copertura dell'HUD**: fischio finale fatto (§12.1); restano i supplementari (una coppa, o l'opzione nella memory
-   card di prova).
+1. **Copertura dell'HUD**: fischio finale e supplementari fatti (§12.1); restano la fine dei supplementari e i rigori.
 2. ~~Fermare le due gambe a un'etichetta~~: fatto come fermata a una chiamata (§21).
 3. ~~tanf e i modi FOV~~ (§23); restano `rem_pio2f` (`0x11A318`) e `0x1A3C90`/`0x1A3AC0` (comportamento della camera),
    `0x1A4210` (il CameraWork con il campo visivo dell'ingresso).
 4. **Liste 2D, il resto** (§17): `0x1EC650` (ricorsiva), `0x1ECAA0` e `0x1EC140` (semafori del kernel, registri).
 5. Piccoli: la nebbia `0x129ED0`/`0x129FD0`.
-6. **Logica di gioco**: la palla (§22, `docs/GAME_BALL.md`); poi i giocatori.
+6. **Logica di gioco**: la palla (§22, `docs/GAME_BALL.md`), il controllo dei giocatori (§24, `docs/GAME_PLAYERS.md`);
+   poi la macchina a stati delle azioni `0xACFAB0` (17 tabelle di salto) e l'AI `0x96F290`.
 
 ## 21. Il confronto fermato a una chiamata (`Rewrite::stopAt`, 1/12)
 
@@ -672,3 +675,31 @@ basta: `0x1A3940` rimette il modo 0 con `SetFocal` prima di ogni ricostruzione.)
 - Trovati: f23 (preservato) va rimesso anche lui; con i limiti fissi dei getter (1.144 cicli) la ricostruzione con
   tanf andava oltre il gate e l'originale si fermava a metà ("over the bound"): da qui il costo dallo stato.
 
+## 24. Undicesimo gruppo: chi controlla i giocatori (1/12)
+
+Gruppo `players` (`recomp/game/game_players.cpp`, tipi `MatchPlayer`/`PadCursor` in `recomp/game/game_types.h`;
+struttura, flusso per tick e regole in **`docs/GAME_PLAYERS.md`**). Tutte in `game.ovl`, riprendibili, `wholeRam`.
+
+| Indirizzo | Nome | Note |
+|---|---|---|
+| `0xAD0A20` | `Pes6Players_ControlTick` | il tick: bersagli +0x48 → +0x49, preparazione (`0x973CA0`, `0x973EC0`, `0x96B4A0`), `0xACFAB0` per ogni giocatore attivo (info+0x2C), `0x9B37F0` per tutti, `0xAFBFD0`; C identico in pes6decomp |
+| `0xAD0720` | `Pes6Player_ControlMode` | pad o CPU → modo 0..15 (+0x47, +0x24); la tabella di salto `0xCAB420` letta dalla RAM come l'originale, con `Declined` se contiene un bersaglio che lo `switch` ricompilato non conosce |
+| `0x99E470` | `Pes6Player_PadCommands` | i comandi del pad nell'intento del giocatore: tasti +0xB0/+0xB4/+0xB8, levette +0xFC/+0xFE/+0x100/+0x101 ruotate del quarto della camera, direzioni in `0x591E7C` |
+
+**Verifica, run base** (`PES6_REWRITE_VERIFY=players`, `PES6_REWRITE_VERIFY_WINDOW=1`): `0xAD0720` 17.704 chiamate
+confrontate su 19.206, `0x99E470` 771 su 839, `0xAD0A20` 824 su 873 (tutte fermate a fine finestra: un tick dei 23
+giocatori costa molto più della finestra), **0 differenze** al primo tentativo. `PES6_REWRITE=players`: `[statehash]`
+identico al riferimento su tutti i 102 campioni.
+
+**CPU contro CPU** (`cpu_vs_cpu_full.txt`, §12.1): verifica fino a vb32.000 (primo tempo intero e intervallo):
+`0xAD0720` 426.185 chiamate confrontate, `0x99E470` 17.464, `0xAD0A20` 18.673 (a fine finestra), **0 differenze**.
+`PES6_REWRITE=all` (tutti i gruppi, ora 45 riscritture) sulla partita intera fino a vb63.000: `[statehash]` identico
+su tutti i 1.256 campioni in comune con il riferimento (`0xAD0720` 907.231 chiamate riscritte, `0x99E470` 35.471,
+`0xAD0A20` 4.216 finite e 37.022 riprese dall'originale a un checkpoint). Il campione vb62.450 c'è solo nella run
+riscritta: è il caricamento del dopopartita (i campioni attorno sono identici).
+
+Limiti di cicli: `0xAD0720` 400 (massimo misurato 256), `0x99E470` 400 (32 nella run base), `0xAD0A20` senza gate
+utile (verifica a finestre). Costo: `0xAD0720` 1.028 → 1.273 ns per chiamata nella gamba riscritta (pesa il registro
+di annullamento), `0xAD0A20` 29.752 → 17.587 fino alla fine della finestra.
+**`rewrite_check base user wide`** con `PES6_REWRITE=all` (giocatori compresi; riferimenti rifatti con la stessa build):
+**IDENTICO**.

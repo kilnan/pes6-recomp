@@ -174,4 +174,5 @@ namespace pes6::rewrite
     void addSceneRewrites(); // game_scene.cpp
     void addLibmRewrites();  // game_libm.cpp
     void addBallRewrites();  // game_ball.cpp
+    void addPlayerRewrites(); // game_players.cpp
 }
