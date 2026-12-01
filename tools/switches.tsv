@@ -33,7 +33,7 @@ PES6_FULLTEX_LOG	diagnostica	spento	In 16:9: logga una volta ogni combinazione d
 PES6_GAME_PROBE	diagnostica	spento	`=cam,2d,2d+,hud`: verifica dal vivo dei dati del gioco (camera e proiezione, liste 2D, dati dell'HUD; pes6_game_types.h, docs/GAME_*.md).
 PES6_GAME_PROBE_EVERY	diagnostica	250	Con PES6_GAME_PROBE: un resoconto ogni n vblank.
 PES6_GRAIN_AB	diagnostica	spento	`=<vblank>`: misura A/B, grana dell'erba accesa e spenta a turno.
-PES6_GS_NORASTER	prova	spento	Fase 2e (opt-in): mentre l'immagine più recente viene dal nostro target, il GS emulato non rasterizza la copia al display, il secondo disegno dei frame 2D (menu) né i draw a solo alfa; caricamenti, CLUT e trasferimenti restano (docs/GS_OFF.md).
+PES6_GS_NORASTER	prova	acceso (con PES6_OWN_TARGET e PES6_WIDE)	Fase 2e: mentre l'immagine più recente viene dal nostro target, il GS emulato non rasterizza la copia al display, il secondo disegno dei frame 2D (menu) né i draw a solo alfa; caricamenti, CLUT e trasferimenti restano; una lettura di pagine non disegnate (righe [gs:stale]) fa disegnare al GS le immagini dopo. `=0`: il GS li disegna come prima (docs/GS_OFF.md).
 PES6_GS_RASTER_LOG	diagnostica	spento	Fase 2e: (`=1`, o `=after` che con PES6_OT_DUMP_HD salva anche le immagini con un draw rasterizzato dopo le corse) una riga [gs:raster] ogni 500 immagini con quello che il GS emulato rasterizza ancora (draw/vertici per motivo) e le immagini senza rasterizzazione GS (docs/GS_OFF.md).
 PES6_GS_READBACK_DUMP	diagnostica	spento	Fase 2e: `=<file>` accoda ogni lettura local->host del gioco (intestazione + byte), per vedere cosa rilegge (il fermo immagine dopo l'ingresso).
 PES6_GS_RECORD_SCENE	diagnostica	spento	`=<scena>[.<liv1>][+<vblank>]`: con PS2X_GS_RECORD_START=armed avvia la registrazione GS a quella scena.
@@ -157,7 +157,9 @@ PES6_STATE_LOG	diagnostica	spento	`=<da>,<a>`: una riga di log per inizio frame 
 PES6_STATE_MATCHREL	diagnostica	spento	Le finestre di PES6_STATE_* contano i frame dall'inizio della partita invece dei vblank.
 PES6_STATE_POKE	diagnostica	spento	`=<da>:<a>:<addr>:<1/2/4/f>:<valore>[;...]`: scrive un valore a ogni inizio frame (esperimenti).
 PES6_STATE_RAMDUMP	diagnostica	spento	`=<dir>,<da>,<a>,<ogni>[,<burst>]`: immagini gzip della RAM agli inizi frame.
+PES6_TEX_DEDUP	prova	acceso con PES6_TEX_NATIVE	Un upload con gli stessi byte dell'ultimo nello stesso posto, senza scritture sulle sue pagine nel frattempo, non si riscrive (la VRAM ha già quei valori). `=0` spento; `=verify`: scrive come sempre e conta se saltarlo avrebbe lasciato la VRAM uguale (righe [gs:dedup]).
 PES6_TEX_DUMP	diagnostica	spento	`=<dir>`: salva una volta ogni texture usata dal nostro renderer come <hash>.png (texture pack).
+PES6_TEX_NATIVE	prova	acceso	Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove; la decodifica nel pool solo per i draw del GS; con lei anche gli upload ripetuti (PES6_TEX_DEDUP). `=0`: come prima (docs/GS_OFF.md §9).
 PES6_TEX_REPLACE	utente	spento	`=<dir>`: texture pack, <hash>.png in quella cartella sostituisce la texture del gioco.
 PES6_TRACE_SDK	diagnostica	spento	Logga le chiamate degli handler SDK collegati.
 PES6_WATCH_MEM	diagnostica	spento	`=<addr hex>`: riporta tra quali dispatch cambia quella parola (serve PES6_RANGE_TRACE).
@@ -251,6 +253,7 @@ PS2X_GS_TEXDUMP	diagnostica	spento	`=<dir>`: scrive ogni texture indicizzata una
 PS2X_GS_TEX_FILTER	prova	spento	`=force-bilinear`: forza il filtro bilineare sulle texture (F3 in gioco).
 PS2X_GS_THREAD	utente	spento (app: 1)	Renderer software su un thread a parte (vale solo per il renderer software).
 PS2X_GS_TRACE_TRI	diagnostica	spento	Logga i triangoli grandi (vertici, Z, TEST, ZBUF).
+PS2X_GS_UPLOAD_ROWS	prova	acceso	Upload nella VRAM emulata a righe intere (l'indirizzo della pagina una volta per pagina): stessi valori agli stessi indirizzi. `=0`: pixel per pixel come prima.
 PS2X_GS_UPLOAD_SLOW	prova	spento	Torna al vecchio ciclo di upload del renderer CPU.
 PS2X_GS_VERIFY	diagnostica	spento	Renderer ombra sulla CPU (o `gpu`: shader di riferimento) per confrontare gli snapshot.
 PS2X_HEADLESS	interno	spento	Senza finestra né audio; lo imposta recomp/harness/main.cpp fuori da PES6_WINDOWED.

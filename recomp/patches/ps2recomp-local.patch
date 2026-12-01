@@ -3220,7 +3220,7 @@ index 3f00d01..d2fe3e9 100644
 +    virtual void DropForRestore() {}
  };
 diff --git a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
-index 2421f9e..670d415 100644
+index 2421f9e..824f879 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
 @@ -4,6 +4,7 @@
@@ -3247,7 +3247,18 @@ index 2421f9e..670d415 100644
  
      void Initialize(uint8_t *vram, uint32_t vramSize) override;
      void Reset() override;
-@@ -24,6 +34,36 @@ public:
+@@ -19,11 +29,47 @@ public:
+     void LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut) override;
+     void BeginTransfer(const GSTransferCommand &command) override;
+     void UploadImage(const uint8_t *data, uint32_t sizeBytes) override;
++    // pes6-recomp (phase 2e, texture uploads that repeat, PES6_TEX_DEDUP): the transfer state exactly as
++    // UploadImage(data, sizeBytes) would leave it, without writing local memory (the caller knows the same texels are
++    // already there). False = a format the fast upload loop does not take (the caller must upload)
++    bool SkipUpload(uint32_t sizeBytes);
++    static bool SkipUploadPsm(uint32_t dpsm);
++    const GSTransferCommand &TransferCommand() const { return m_transfer; }
+ 
+     void Flush() override;
      void TextureFlush() override;
      void Sync(GSSyncReason reason) override;
      PresentationFrame Present(const GSPresentationRequest &request) override;
@@ -3284,7 +3295,7 @@ index 2421f9e..670d415 100644
  
      bool ClearFramebuffer(const GSContext &context, uint32_t rgba) override;
      uint32_t ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes) override;
-@@ -32,6 +72,10 @@ public:
+@@ -32,8 +78,13 @@ public:
      void WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value) override;
      void SnapshotVram(std::vector<uint8_t> &out) const override;
      GSTransferSnapshot GetTransferSnapshot() const override;
@@ -3294,8 +3305,11 @@ index 2421f9e..670d415 100644
 +    bool LoadState(const std::shared_ptr<void> &state) override;
  
  private:
++    void advanceUploadState(uint32_t sizeBytes, uint32_t bpp); // pes6-recomp (phase 2e): caller holds m_mutex
      void ResetUnlocked();
-@@ -65,6 +109,11 @@ private:
+     void LoadClutUnlocked(const GSTex0Reg &tex0, const GSTexClutReg &texclut);
+     uint32_t ReadVramUnlocked(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const;
+@@ -65,6 +116,11 @@ private:
      using ReadVramFunc = uint32_t (*)(uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t);
  
      static constexpr size_t kPsmHandlerCount = 1u << 6u;
@@ -3307,7 +3321,7 @@ index 2421f9e..670d415 100644
      mutable std::mutex m_mutex;
      uint8_t *m_vram = nullptr;
      uint32_t m_vramSize = 0;
-@@ -77,5 +126,6 @@ private:
+@@ -77,5 +133,6 @@ private:
      GSTransferCommand m_transfer{};
      GSTransferSnapshot m_transferState{};
      std::vector<uint8_t> m_localToHostBuffer;
@@ -4081,6 +4095,22 @@ index 2012083..47f0037 100644
 +    friend struct Ps2SaveStateAccess; // pes6-recomp: save states (ps2_savestate.cpp, NATIVE_PORT.md 2.21)
  public:
      using ProcessPacketFn = std::function<void(const uint8_t *, uint32_t)>;
+ 
+diff --git a/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h b/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h
+index c784ff7..5b08d47 100644
+--- a/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h
++++ b/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h
+@@ -558,6 +558,11 @@ namespace GSMem
+ 	void WriteP8H(u8* data, u32 bp, u32 bw, u32 x, u32 y, u32 value);
+ 
+ 	void WriteP4(u8* data, u32 bp, u32 bw, u32 x, u32 y, u32 value);
++	// pes6-recomp (phase 2e): n pixels of one row of an upload from (x, y) on, taken from src as the upload's fast loop
++	// takes them (32 bits: 4 bytes, 24: 3, 16: 2, 8: 1, 4: two per byte, low nibble first; nib0 = 1: the first pixel is
++	// the high nibble of src[0]); the same values at the same addresses as n Write* calls, into each of the ndst images.
++	// False: a format it does not take.
++	bool WriteRow(u32 psm, u8* const* dsts, u32 ndst, u32 bp, u32 bw, u32 x, u32 y, const u8* src, u32 n, u32 nib0);
+ 	void WriteP4HH(u8* data, u32 bp, u32 bw, u32 x, u32 y, u32 value);
+ 	void WriteP4HL(u8* data, u32 bp, u32 bw, u32 x, u32 y, u32 value);
  
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
 index ea86a9c..08d2c15 100644
@@ -7252,7 +7282,7 @@ index 0000000..d3311c9
 +    return true;
 +}
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f0ad507..808da12 100644
+index f0ad507..63f6547 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -1,4 +1,5 @@
@@ -7749,8 +7779,7 @@ index f0ad507..808da12 100644
 +                         fx0, fy0, v0.z, v0.q, fx1, fy1, v1.z, v1.q, fx2, fy2, v2.z, v2.q, v0.r, v0.g, v0.b, v0.a);
 +        }
 +    }
- 
--    for (int y = minY; y <= maxY; ++y)
++
 +    // pes6-recomp patch: PS2X_GS_TRACE_TRI=1 logs large triangles (vertices, Z, TEST, ZBUF) - diagnostics.
 +    static const bool traceTri = std::getenv("PS2X_GS_TRACE_TRI") != nullptr;
 +    if (traceTri && DebugBand() && std::fabs(denom) > 40000.0f)
@@ -7772,7 +7801,8 @@ index f0ad507..808da12 100644
 +            g_triEdge = g_triAfail = g_triDfail = g_triZfail = g_triWritten = 0;
 +        }
 +    }
-+
+ 
+-    for (int y = minY; y <= maxY; ++y)
 +    for (int y = BandFirstRow(minY); y <= maxY; y += m_bandCount)
      {
          float py = static_cast<float>(y) + 0.5f;
@@ -7840,7 +7870,89 @@ index f0ad507..808da12 100644
      m_transferState.x = command.trxpos.dsax;
      m_transferState.y = command.trxpos.dsay;
      m_transferState.totalPixels = static_cast<uint32_t>(command.trxreg.rrw) * static_cast<uint32_t>(command.trxreg.rrh);
-@@ -1485,12 +1908,34 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1477,6 +1900,81 @@ void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
+         PerformLocalToHostTransfer();
+ }
+ 
++// pes6-recomp (phase 2e, PES6_TEX_DEDUP): the formats of UploadImage's fast loop
++bool GSCpuBackend::SkipUploadPsm(uint32_t dpsm)
++{
++    static const bool slow = std::getenv("PS2X_GS_UPLOAD_SLOW") != nullptr;
++    if (slow)
++        return false;
++    switch (dpsm)
++    {
++    case GS_PSM_CT32: case GS_PSM_Z32: case GS_PSM_CT24: case GS_PSM_Z24: case GS_PSM_CT16: case GS_PSM_CT16S: case GS_PSM_Z16:
++    case GS_PSM_Z16S: case GS_PSM_T8: case GS_PSM_T8H: case GS_PSM_T4: case GS_PSM_T4HL: case GS_PSM_T4HH:
++        return true;
++    default:
++        return false;
++    }
++}
++
++// the same steps as the fast loop of UploadImage, counted instead of run: `steps` = whole pixels (two for a 4-bit byte)
++// read from the data, then the same copiedPixels / x / y / direction afterwards
++bool GSCpuBackend::SkipUpload(uint32_t sizeBytes)
++{
++    std::lock_guard<std::mutex> lock(m_mutex);
++    if (sizeBytes == 0u || !m_vram || m_transferState.direction != 0u)
++        return true;
++    if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
++        return true;
++    const uint8_t dpsm = m_transfer.bitbltbuf.dpsm;
++    if (!SkipUploadPsm(dpsm))
++        return false;
++    uint32_t bpp = 0u;
++    switch (dpsm)
++    {
++    case GS_PSM_CT32: case GS_PSM_Z32: bpp = 32u; break;
++    case GS_PSM_CT24: case GS_PSM_Z24: bpp = 24u; break;
++    case GS_PSM_CT16: case GS_PSM_CT16S: case GS_PSM_Z16: case GS_PSM_Z16S: bpp = 16u; break;
++    case GS_PSM_T8: case GS_PSM_T8H: bpp = 8u; break;
++    default: bpp = 4u; break;
++    }
++    advanceUploadState(sizeBytes, bpp);
++    return true;
++}
++
++// the transfer state after UploadImage's fast loop read sizeBytes (bpp of the destination format): as that loop leaves it
++void GSCpuBackend::advanceUploadState(uint32_t sizeBytes, uint32_t bpp)
++{
++    const uint32_t rrw = m_transfer.trxreg.rrw, dsax = m_transfer.trxpos.dsax, dsay = m_transfer.trxpos.dsay;
++    const uint64_t total = m_transferState.totalPixels, copied = m_transferState.copiedPixels;
++    const uint64_t step = bpp == 4u ? 1u : bpp / 8u, perStep = bpp == 4u ? 2u : 1u;
++    if (copied >= total)
++        return; // (not reached: a finished transfer has direction 3)
++    const uint64_t need = (total - copied + perStep - 1u) / perStep; // steps until the transfer is complete
++    const uint64_t k = std::min<uint64_t>(sizeBytes / step, need);
++    const uint64_t now = std::min<uint64_t>(total, copied + k * perStep);
++    int64_t lastPos = -1; // copied after the last step that did not finish the transfer
++    if (k > 0u)
++    {
++        if (now < total)
++            lastPos = int64_t(now);
++        else if (k >= 2u)
++            lastPos = int64_t(copied + (k - 1u) * perStep);
++    }
++    if (now >= total)
++    {
++        m_transferState.copiedPixels = uint32_t(total);
++        m_transferState.direction = 3u;
++        m_transferState.totalPixels = 0u;
++    }
++    else
++        m_transferState.copiedPixels = uint32_t(now);
++    if (lastPos >= 0)
++    {
++        m_transferState.x = dsax + uint32_t(uint64_t(lastPos) % rrw);
++        m_transferState.y = dsay + uint32_t(uint64_t(lastPos) / rrw);
++    }
++}
++
+ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+ {
+     std::lock_guard<std::mutex> lock(m_mutex);
+@@ -1485,12 +1983,34 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
      if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
          return;
  
@@ -7875,7 +7987,7 @@ index f0ad507..808da12 100644
  
      auto advancePixel = [&](uint32_t count)
      {
-@@ -1509,6 +1954,84 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1509,6 +2029,122 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
          m_transferState.y = m_transfer.trxpos.dsay + (m_transferState.copiedPixels / rrw);
      };
  
@@ -7893,6 +8005,44 @@ index f0ad507..808da12 100644
 +        default: break;
 +        }
 +        static const bool slow = std::getenv("PS2X_GS_UPLOAD_SLOW") != nullptr;
++        // pes6-recomp (phase 2e): whole row runs at a time (GSMem::WriteRow: the page arithmetic once per page crossed);
++        // the same values at the same addresses, the same state afterwards. PS2X_GS_UPLOAD_ROWS=0: pixel by pixel below
++        static const bool rows = !(std::getenv("PS2X_GS_UPLOAD_ROWS") && std::strcmp(std::getenv("PS2X_GS_UPLOAD_ROWS"), "0") == 0);
++        if (bpp != 0u && !slow && rows && m_uploadMirrors.size() < 15u)
++        {
++            u8 *dsts[16];
++            uint32_t nd = 0;
++            dsts[nd++] = m_vram;
++            for (uint8_t *m : m_uploadMirrors)
++                dsts[nd++] = m;
++            const uint64_t total = m_transferState.totalPixels, copied = m_transferState.copiedPixels;
++            const uint64_t step = bpp == 4u ? 1u : bpp / 8u;
++            const uint64_t avail = bpp == 4u ? 2ull * sizeBytes : sizeBytes / step;
++            const uint64_t todo = std::min<uint64_t>(avail, total > copied ? total - copied : 0u);
++            uint32_t cx = uint32_t(copied % rrw), cy = uint32_t(copied / rrw);
++            const uint32_t dsay = m_transfer.trxpos.dsay;
++            uint64_t q = 0;
++            bool ok = true;
++            while (q < todo && ok)
++            {
++                const uint32_t run = uint32_t(std::min<uint64_t>(rrw - cx, todo - q));
++                const uint8_t *src = bpp == 4u ? data + (q >> 1) : data + q * step;
++                ok = GSMem::WriteRow(dpsm, dsts, nd, dbp, dbw, dsax + cx, dsay + cy, src, run, bpp == 4u ? uint32_t(q & 1u) : 0u);
++                q += run;
++                cx += run;
++                if (cx == rrw)
++                {
++                    cx = 0u;
++                    ++cy;
++                }
++            }
++            if (ok)
++            {
++                advanceUploadState(sizeBytes, bpp);
++                return;
++            }
++            // (not reached: WriteRow takes every format of this loop; nothing was written by the failed call)
++        }
 +        if (bpp != 0u && !slow)
 +        {
 +            const uint32_t total = m_transferState.totalPixels, dsay = m_transfer.trxpos.dsay;
@@ -7960,7 +8110,7 @@ index f0ad507..808da12 100644
      while (offset < sizeBytes && m_transferState.direction == 0u)
      {
          switch (dpsm)
-@@ -1520,7 +2043,7 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1520,7 +2156,7 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
                  return;
              uint32_t value = 0u;
              std::memcpy(&value, data + offset, sizeof(value));
@@ -7969,7 +8119,7 @@ index f0ad507..808da12 100644
              offset += 4u;
              advancePixel(1u);
              break;
-@@ -1533,7 +2056,7 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1533,7 +2169,7 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
              const uint32_t value = static_cast<uint32_t>(data[offset]) |
                                     (static_cast<uint32_t>(data[offset + 1u]) << 8u) |
                                     (static_cast<uint32_t>(data[offset + 2u]) << 16u);
@@ -7978,7 +8128,7 @@ index f0ad507..808da12 100644
              offset += 3u;
              advancePixel(1u);
              break;
-@@ -1547,14 +2070,14 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1547,14 +2183,14 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
                  return;
              uint16_t value = 0u;
              std::memcpy(&value, data + offset, sizeof(value));
@@ -7995,7 +8145,7 @@ index f0ad507..808da12 100644
              advancePixel(1u);
              break;
          case GS_PSM_T4:
-@@ -1563,14 +2086,14 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1563,14 +2199,14 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
          {
              const uint8_t packed = data[offset++];
              const uint32_t firstPixel = m_transferState.copiedPixels;
@@ -8012,7 +8162,7 @@ index f0ad507..808da12 100644
                                    dsax + (secondPixel % rrw),
                                    m_transfer.trxpos.dsay + (secondPixel / rrw),
                                    (packed >> 4u) & 0x0Fu);
-@@ -1692,6 +2215,17 @@ void GSCpuBackend::PerformLocalToHostTransfer()
+@@ -1692,6 +2328,17 @@ void GSCpuBackend::PerformLocalToHostTransfer()
  
      m_transferState.copiedPixels = total;
      m_transferState.localToHostPendingBytes = m_localToHostBuffer.size();
@@ -8030,7 +8180,7 @@ index f0ad507..808da12 100644
  }
  
  uint32_t GSCpuBackend::ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes)
-@@ -1978,3 +2512,472 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -1978,3 +2625,472 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      result.sourceFbp = selected.fbp;
      return result;
  }
@@ -12649,10 +12799,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..c1e6f48
+index 0000000..61c3912
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4776 @@
+@@ -0,0 +1,5259 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -13660,6 +13810,10 @@ index 0000000..c1e6f48
 +    std::shared_ptr<Target> src; // read directly from this target (session 46), at its version `ver`
 +    uint64_t ver = 0;
 +    uint64_t gen = 0; // unique per decode (native GPU path: expanded RGBA8 copies are kept across submits by it)
++    // PES6_TEX_NATIVE (phase 2e): gen is the texels' content (bit 63 set) and the decode into the pool is made only when
++    // something reads the pool (a GS draw, an expansion that is not cached yet)
++    bool decPending = false;
++    KParams dk{};
 +};
 +
 +struct Op
@@ -13683,6 +13837,7 @@ index 0000000..c1e6f48
 +    // draw belongs to such a frame; menuLean: it is also drawn into our target (vertices copied into sub-draws, each triangle's
 +    // state carrying its anchor), besides its usual draw into the GS target, which stays exact
 +    bool menuFrame = false, menuLean = false;
++    bool rdDisp = false; // Decode/DecodeRT for a draw into the display buffer (phase 2e: the copy to the display)
 +    uint32_t menuSub0 = 0, menuSubN = 0; // its sub-draws (FastRenderer::m_menuSubs), one pipeline each
 +    // phase 2c options (PES6_MENUS_MIXED=wide): a draw of a frame with 3D drawn into our target from copies of its vertices
 +    // (states carrying the menus' anchors): [mixStart, mixStart + mixCount) of m_lean instead of [vStart, vStart + vCount)
@@ -14519,6 +14674,8 @@ index 0000000..c1e6f48
 +        m_waitSite = 1;
 +        cpuReads(pages);
 +        m_waitSite = 0;
++        if (m_staleAny)
++            staleCheck(pages, StClut, tex0.cbp, tex0.cpsm);
 +        m_cpu->LoadClut(tex0, texclut);
 +        m_clutDirty = true;
 +    }
@@ -14531,6 +14688,16 @@ index 0000000..c1e6f48
 +        {
 +            m_transferDst = rectPages(b.dbp, b.dbw, b.dpsm, c.trxpos.dsax, c.trxpos.dsay, c.trxpos.dsax + c.trxreg.rrw - 1u,
 +                                      c.trxpos.dsay + c.trxreg.rrh - 1u);
++            if (dedupBegin(c))
++            {
++                // (PES6_TEX_DEDUP: the same upload as the last one here, nothing written since: local memory, the planes, the
++                // textures decoded from it stay as they are while the data repeats; the first chunk that differs writes)
++                m_cpu->BeginTransfer(c);
++                forPlanes([&](GSCpuBackend &p) { p.BeginTransfer(c); });
++                m_upl = {uint32_t(b.dpsm), uint32_t(b.dbp), std::max<uint32_t>(b.dbw, 1u), uint32_t(c.trxpos.dsax), uint32_t(c.trxpos.dsay),
++                         uint32_t(c.trxreg.rrw), 0u, 0u, 0u, 0u, 0u};
++                return;
++            }
 +            m_waitSite = 2;
 +            if (c.direction == 2u)
 +            {
@@ -14539,6 +14706,9 @@ index 0000000..c1e6f48
 +                m_waitSite = 3;
 +                cpuReads(all);
 +                m_waitSite = 2;
++                if (m_staleAny)
++                    staleCheck(rectPages(b.sbp, b.sbw, b.spsm, c.trxpos.ssax, c.trxpos.ssay, c.trxpos.ssax + c.trxreg.rrw - 1u,
++                                         c.trxpos.ssay + c.trxreg.rrh - 1u), StCopy, b.sbp, b.spsm);
 +                // the plane backends copy on the CPU: the planes must hold every upload queued for fast_mirror
 +                if (mirrorPending(all))
 +                    submit(true);
@@ -14557,6 +14727,7 @@ index 0000000..c1e6f48
 +        }
 +        else
 +        {
++            m_uplMode = 0;
 +            PageSet all;
 +            all.set();
 +            {
@@ -14570,6 +14741,9 @@ index 0000000..c1e6f48
 +            m_waitSite = 4;
 +            cpuReads(all);
 +            m_waitSite = 0;
++            if (m_staleAny)
++                staleCheck(rectPages(b.sbp, b.sbw, b.spsm, c.trxpos.ssax, c.trxpos.ssay, c.trxpos.ssax + c.trxreg.rrw - 1u,
++                                     c.trxpos.ssay + c.trxreg.rrh - 1u), StRead, b.sbp, b.spsm);
 +            m_cpu->BeginTransfer(c);
 +        }
 +    }
@@ -14577,6 +14751,37 @@ index 0000000..c1e6f48
 +    void UploadImage(const uint8_t *data, uint32_t sizeBytes) override
 +    {
 +        std::lock_guard<std::recursive_mutex> lock(m_mutex);
++        uint64_t dh = 0;
++        if (texNativeOn() && !texDedupMode())
++            dedupLog();
++        if (m_uplMode != 0)
++        {
++            dh = dedupHash(data, sizeBytes);
++            if (m_uplMode == 1)
++            {
++                if (m_uplIdx < m_uplCur->chunks.size() && m_uplCur->chunks[m_uplIdx] == dh && dedupUntouched(*m_uplCur) && m_cpu->SkipUpload(sizeBytes))
++                {
++                    // the same bytes as last time: only the transfer's position moves (as UploadImage would leave it)
++                    if (!(m_mirrorGpu && m_kMirror && m_hi && !m_cpuHi.empty()) && !m_uploadMirror)
++                        forPlanes([&](GSCpuBackend &p) { p.SkipUpload(sizeBytes); });
++                    ++m_uplIdx;
++                    m_statDedupBytes += sizeBytes;
++                    if (m_cpu->GetTransferSnapshot().direction != 0u)
++                    {
++                        ++m_statDedupSkipped;
++                        m_uplMode = 0;
++                    }
++                    dedupLog();
++                    return;
++                }
++                // differs from here on: what BeginTransfer left out, then the upload as usual (the chunks before are the
++                // same bytes, already in local memory)
++                ++m_statDedupBroken;
++                dedupWritesNow();
++                m_uplCur->chunks.resize(m_uplIdx);
++                m_uplMode = 2;
++            }
++        }
 +        m_waitSite = 5;
 +        cpuWrites(m_transferDst);
 +        m_waitSite = 0;
@@ -14629,6 +14834,237 @@ index 0000000..c1e6f48
 +                forPlanes([&](GSCpuBackend &p) { p.UploadImage(data, sizeBytes); });
 +        }
 +        wrote(m_transferDst);
++        if (m_uplMode >= 2)
++            dedupRecorded(dh, sizeBytes);
++    }
++
++    // ---- phase 2e, PORT_STATUS.md §4 job 1 (PES6_TEX_DEDUP=1, opt-in; =verify: uploads as usual, counts whether skipping
++    // would have left local memory the same): texture uploads that repeat. The game sends most textures again every
++    // frame to the same place (the GS has 4 MiB). An upload whose bytes, chunk by chunk, are the ones of the last
++    // complete upload with the same destination (BITBLTBUF/TRXPOS/TRXREG), with nothing written on its pages since (no
++    // other upload, copy, clear, store of a drawn target: a stamp per page) and no drawn target on them, would write
++    // the values already there: it is not written. Local memory stays exact (CLUT loads, copies and reads by the game
++    // see the same bytes); the textures decoded from those pages, their RGBA copies and mipmaps stay valid, so nothing is
++    // swizzled, copied, decoded or created again. Animated palettes, drawn textures and copies change the bytes or
++    // stamp the pages: they take the usual path.
++    static int texDedupMode()
++    {
++        static const int m = [] {
++            const char *e = std::getenv("PES6_TEX_DEDUP");
++            if (!e || !*e)
++                return texNativeOn() ? 1 : 0; // (on with PES6_TEX_NATIVE unless PES6_TEX_DEDUP=0)
++            if (std::strcmp(e, "0") == 0)
++                return 0;
++            return std::strcmp(e, "verify") == 0 ? 2 : 1;
++        }();
++        return m;
++    }
++    struct UplRec
++    {
++        std::vector<uint64_t> chunks; // hash of each UploadImage chunk, size included
++        uint64_t stamp = 0;           // m_stampClock when it completed
++        bool complete = false;
++    };
++    std::map<std::array<uint32_t, 3>, UplRec> m_uplRecs;
++    UplRec *m_uplCur = nullptr;
++    int m_uplMode = 0; // 0 nothing, 1 repeating (nothing written yet), 2 recording, 3 verifying (recording + compare)
++    size_t m_uplIdx = 0;
++    uint64_t m_pageStamp[512] = {};
++    uint64_t m_stampClock = 0;
++    std::vector<uint8_t> m_uplVerify; // (=verify: the pages before the upload)
++    std::vector<uint64_t> m_uplOld;   // (=verify: the chunks of the record before this upload)
++    uint64_t m_statDedupVerifyNew = 0;
++    uint64_t m_statDedupSkipped = 0, m_statDedupBytes = 0, m_statDedupBroken = 0, m_statDedupRecorded = 0, m_statDedupBytesWritten = 0,
++             m_statDedupVerifySame = 0, m_statDedupVerifyDiff = 0, m_statDedupCalls = 0;
++    void stampPages(const PageSet &p)
++    {
++        ++m_stampClock;
++        p.forEach([&](uint32_t pg) {
++            if (pg < 512u)
++            {
++                m_pageStamp[pg] = m_stampClock;
++            }
++        });
++    }
++    static uint64_t dedupHash(const uint8_t *d, uint32_t n)
++    {
++        // xxh64-style lanes (4 independent accumulators), then the tail; the size is in the seed
++        constexpr uint64_t P1 = 0x9E3779B185EBCA87ull, P2 = 0xC2B2AE3D27D4EB4Full, P3 = 0x165667B19E3779F9ull;
++        auto rnd = [](uint64_t a, uint64_t x) { a += x * P2; a = (a << 31) | (a >> 33); return a * P1; };
++        uint64_t a = P1 + P2 + n, b = P2 + n, c = n, e = n - P1;
++        uint32_t i = 0;
++        for (; i + 32u <= n; i += 32u)
++        {
++            uint64_t x[4];
++            std::memcpy(x, d + i, 32);
++            a = rnd(a, x[0]);
++            b = rnd(b, x[1]);
++            c = rnd(c, x[2]);
++            e = rnd(e, x[3]);
++        }
++        uint64_t h = ((a << 1) | (a >> 63)) + ((b << 7) | (b >> 57)) + ((c << 12) | (c >> 52)) + ((e << 18) | (e >> 46));
++        for (; i < n; ++i)
++            h = (h ^ d[i]) * P3;
++        h ^= h >> 33;
++        h *= P2;
++        h ^= h >> 29;
++        return h;
++    }
++    bool dedupBegin(const GSTransferCommand &c)
++    {
++        m_uplMode = 0;
++        m_uplCur = nullptr;
++        if (!texDedupMode() || c.direction != 0u || !GSCpuBackend::SkipUploadPsm(c.bitbltbuf.dpsm))
++            return false;
++        const auto &b = c.bitbltbuf;
++        const std::array<uint32_t, 3> key{uint32_t(b.dbp) | (uint32_t(b.dbw) << 16) | (uint32_t(b.dpsm) << 24),
++                                          uint32_t(c.trxpos.dsax) | (uint32_t(c.trxpos.dsay) << 16),
++                                          uint32_t(c.trxreg.rrw) | (uint32_t(c.trxreg.rrh) << 16)};
++        UplRec &r = m_uplRecs[key];
++        m_uplCur = &r;
++        m_uplIdx = 0;
++        const bool same = r.complete && !r.chunks.empty() && dedupUntouched(r);
++
++        if (same && texDedupMode() == 1)
++        {
++            m_uplMode = 1;
++            return true;
++        }
++        if (same)
++        {
++            // =verify: the pages as they are now, compared with what the upload leaves
++            cpuReads(m_transferDst);
++            m_uplVerify.clear();
++            m_transferDst.forEach([&](uint32_t pg) {
++                const size_t off = size_t(pg) * 8192u;
++                if (m_vramPtr && off + 8192u <= m_vramSize)
++                    m_uplVerify.insert(m_uplVerify.end(), m_vramPtr + off, m_vramPtr + off + 8192u);
++            });
++
++            m_uplMode = 3;
++            m_uplOld = r.chunks; // (=verify: counted only when every chunk repeats, as a skip would need)
++        }
++        else
++            m_uplMode = 2;
++        r.chunks.clear();
++        r.complete = false;
++        return false;
++    }
++    // nothing written on the destination's pages since the record completed, and no drawn target there (checked again
++    // before every chunk left out: a store between two chunks stamps the pages)
++    bool dedupUntouched(const UplRec &r) const
++    {
++        bool same = true;
++        m_transferDst.forEach([&](uint32_t pg) {
++            if (pg < 512u && m_pageStamp[pg] > r.stamp)
++                same = false;
++        });
++        if (same)
++            for (auto &kv : m_targets)
++                if (kv.second->dirty && (kv.second->pages & m_transferDst).any())
++                    return false;
++        return same;
++    }
++    // what BeginTransfer does for an upload before the data (left out while the data repeated)
++    void dedupWritesNow()
++    {
++        m_waitSite = 2;
++        cpuWrites(m_transferDst);
++        m_waitSite = 0;
++        wrote(m_transferDst);
++        const GSTransferCommand &c = m_cpu->TransferCommand();
++        if (c.trxpos.dsax + c.trxreg.rrw <= 2048u && c.trxpos.dsay + c.trxreg.rrh <= 2048u)
++            for (int i = 0; i < 8; ++i)
++                m_hiDetail.w[i] &= ~m_transferDst.w[i];
++    }
++    void dedupRecorded(uint64_t h, uint32_t sizeBytes)
++    {
++        if (!m_uplCur)
++        {
++            m_uplMode = 0;
++            return;
++        }
++        m_uplCur->chunks.push_back(h);
++        ++m_uplIdx;
++        m_statDedupBytesWritten += sizeBytes;
++        if (m_cpu->GetTransferSnapshot().direction == 0u)
++            return;
++        m_uplCur->complete = true;
++        m_uplCur->stamp = m_stampClock;
++
++        ++m_statDedupRecorded;
++        if (m_uplMode == 3 && m_uplCur->chunks != m_uplOld)
++            ++m_statDedupVerifyNew; // (new bytes: written, as without the switch)
++        else if (m_uplMode == 3)
++        {
++            size_t k = 0;
++            bool same = true;
++            m_transferDst.forEach([&](uint32_t pg) {
++                const size_t off = size_t(pg) * 8192u;
++                if (m_vramPtr && off + 8192u <= m_vramSize)
++                {
++                    if (same && (k + 8192u > m_uplVerify.size() || std::memcmp(m_uplVerify.data() + k, m_vramPtr + off, 8192u) != 0))
++                        same = false;
++                    k += 8192u;
++                }
++            });
++            ++(same ? m_statDedupVerifySame : m_statDedupVerifyDiff);
++            if (!same && m_statDedupVerifyDiff <= 5u)
++            {
++                size_t kk = 0;
++                m_transferDst.forEach([&](uint32_t pg) {
++                    const size_t off = size_t(pg) * 8192u;
++                    if (m_vramPtr && off + 8192u <= m_vramSize)
++                    {
++                        uint32_t nd = 0, first = ~0u;
++                        for (uint32_t i = 0; i < 8192u && kk + i < m_uplVerify.size(); ++i)
++                            if (m_uplVerify[kk + i] != m_vramPtr[off + i])
++                            {
++                                ++nd;
++                                if (first == ~0u)
++                                    first = i;
++                            }
++                        std::fprintf(stderr, "[gs:dedup]   page %u: %u bytes differ (first at %u: was %02x now %02x), stamp %llu\n", pg, nd, first,
++                                     first != ~0u ? m_uplVerify[kk + first] : 0u, first != ~0u ? m_vramPtr[off + first] : 0u,
++                                     (unsigned long long)m_pageStamp[pg]);
++                        kk += 8192u;
++                    }
++                });
++                for (auto &kv : m_targets)
++                    if ((kv.second->pages & m_transferDst).any())
++                        std::fprintf(stderr, "[gs:dedup]   target bp %u psm %u %ux%u dirty %d on these pages\n", kv.second->bp, kv.second->psm, kv.second->w,
++                                     kv.second->h, kv.second->dirty ? 1 : 0);
++            }
++            if (!same && m_statDedupVerifyDiff <= 5u)
++            {
++                const GSTransferCommand &c = m_cpu->TransferCommand();
++                std::fprintf(stderr, "[gs:dedup] verify: an upload with the same bytes changed local memory: dbp 0x%x dbw %u psm 0x%x at %u,%u size %ux%u\n",
++                             unsigned(c.bitbltbuf.dbp), unsigned(c.bitbltbuf.dbw), unsigned(c.bitbltbuf.dpsm), unsigned(c.trxpos.dsax),
++                             unsigned(c.trxpos.dsay), unsigned(c.trxreg.rrw), unsigned(c.trxreg.rrh));
++            }
++        }
++        m_uplMode = 0;
++        dedupLog();
++    }
++    void dedupLog()
++    {
++        if (++m_statDedupCalls % 20000u != 0u)
++            return;
++        if (texNativeOn())
++            std::fprintf(stderr, "[gs:tex] textures known by content %llu (pool decodes for them %llu), RGBA copies found again %llu, made %llu; "
++                                 "entries looked up again %llu; RGBA copies kept %zu (%.1f MB)\n",
++                         (unsigned long long)m_statNativeTex, (unsigned long long)m_statNativeDecoded, (unsigned long long)m_statNativeHit,
++                         (unsigned long long)m_statNativeMiss, (unsigned long long)m_statNativeRelookup, m_leanTex.size(), m_leanBytes / 1048576.0);
++        if (!texDedupMode())
++            return;
++        std::fprintf(stderr, "[gs:dedup] uploads not written %llu (%.1f MB), written %llu (%.1f MB), repeated then different %llu; "
++                             "records %zu%s\n",
++                     (unsigned long long)m_statDedupSkipped, m_statDedupBytes / 1048576.0, (unsigned long long)m_statDedupRecorded,
++                     m_statDedupBytesWritten / 1048576.0, (unsigned long long)m_statDedupBroken, m_uplRecs.size(),
++                     texDedupMode() == 2 ? (", verify: repeated uploads that left local memory the same " + std::to_string(m_statDedupVerifySame) +
++                                            ", that changed it " + std::to_string(m_statDedupVerifyDiff) + " (new bytes " +
++                                            std::to_string(m_statDedupVerifyNew) + ")").c_str()
++                                         : "");
 +    }
 +
 +    void Flush() override
@@ -15342,6 +15778,9 @@ index 0000000..c1e6f48
 +    // pages `p` of local memory changed outside the targets: targets and textures there are stale
 +    void wrote(const PageSet &p)
 +    {
++        stampPages(p);
++        if (m_staleAny)
++            staleClear(p);
 +        for (auto it = m_targets.begin(); it != m_targets.end();)
 +        {
 +            if ((it->second->pages & p).any())
@@ -15383,12 +15822,18 @@ index 0000000..c1e6f48
 +        t->dx1 = t->dy1 = 0u;
 +        m_pendingVramOps = m_pendingVramWrites = true;
 +        notePages(t->pages, true, 1);
++        stampPages(t->pages);
 +        // what was decoded from these pages is stale now
 +        invalidateTextures(t->pages);
 +        ++m_statStores;
 +    }
 +    void dropAll()
 +    {
++        m_stale.reset(); // (local memory restored or reset: nothing left out of it any more)
++        m_staleAny = false;
++        m_uplRecs.clear();
++        m_uplCur = nullptr;
++        m_uplMode = 0;
 +        m_targets.clear();
 +        m_textures.clear();
 +        m_poolUsed = 0;
@@ -15619,6 +16064,7 @@ index 0000000..c1e6f48
 +                             (unsigned long long)(src ? src->version : 0u));
 +        }
 +        op.k = {uint32_t(t0.psm), t0.tbp0, std::max<uint32_t>(t0.tbw, 1u), 0u, 0u, w, h, e.off, hi ? 1u : 0u};
++        op.rdDisp = m_dbgCtx && uint32_t(m_dbgCtx->context.frame.fbp) == gsHwDisplayFbp();
 +        if (src)
 +        {
 +            op.t = src;
@@ -15629,6 +16075,20 @@ index 0000000..c1e6f48
 +            e.src = src;
 +            e.ver = src->version;
 +            ++m_statDirect;
++        }
++        if (!src && !hi && texNativeOn() && m_vramPtr && shadowable(pages))
++        {
++            // PES6_TEX_NATIVE: local memory holds these texels now and nothing on the GPU will change them while the entry
++            // lives (any write to its pages drops it): the texture is known by its content, and decoded when needed
++            const uint64_t ch = texContentHash(t0, w, h);
++            if (ch != 0u)
++            {
++                e.gen = ch | (1ull << 63);
++                e.decPending = true;
++                e.dk = op.k;
++                ++m_statNativeTex;
++                return &(m_textures[key] = e);
++            }
 +        }
 +        if (!src && m_shadowDecode && shadowable(pages) && !(hi && mirrorPending(pages)))
 +        {
@@ -15647,6 +16107,138 @@ index 0000000..c1e6f48
 +        ++m_statDecodes;
 +        e.gen = ++m_texGen;
 +        return &(m_textures[key] = e);
++    }
++    // (PES6_TEX_NATIVE) the pool decode of an entry known by its content, the first time something reads the pool
++    void ensureDecoded(const TexEntry *cte)
++    {
++        if (!cte || !cte->decPending)
++            return;
++        TexEntry &e = const_cast<TexEntry &>(*cte);
++        e.decPending = false;
++        Op op{Op::Decode};
++        op.k = e.dk;
++        if (m_shadowDecode && shadowable(e.pages))
++        {
++            copyToShadow(e.pages, false);
++            op.shadow = true;
++            m_ops.push_back(op);
++        }
++        else
++        {
++            m_ops.push_back(op);
++            m_pendingVramOps = true;
++            notePages(e.pages, false, 2);
++        }
++        ++m_statDecodes;
++        ++m_statNativeDecoded;
++    }
++    // ---- PES6_TEX_NATIVE (phase 2e, PORT_STATUS.md §4 job 1): textures known by their texels ---------------------------
++    // The game puts the same texture in different places of local memory from one frame to the next. Keyed by where it
++    // is (and a new key at every upload), each upload meant a shadow copy, a decode, an RGBA expansion, a new Metal
++    // texture and its mipmaps. Keyed by the content of its blocks, read in texel order (so the same texels give the same
++    // key wherever they are; tbp and tbw do not change it), with the format and size: the RGBA copy and the mipmaps of
++    // that content stay on the GPU and are found again; the decode into the pool is made only for the GS draws that
++    // sample it. A block shared with other data (textures smaller than a block, 24-bit and high-bit formats) puts that
++    // data in the key too: a miss, never a wrong hit. Local memory is still written by every upload (exact for CLUT
++    // loads, copies, reads by the game, drawn textures).
++    // ---- phase 2e step 5 (docs/GS_OFF.md §2): pages of local memory the emulated GS did not draw (with PES6_GS_NORASTER
++    // or the GS copy of the scene skipped, its frame target misses those draws). Marked where the draws are left out (at
++    // encoding), cleared by a write of the pages (upload, copy, clear) or a frame the GS drew whole. A texture decode, a
++    // copy, a read by the game or a CLUT load from them is counted ([gs:stale]); with PES6_GS_NORASTER the next frames
++    // are drawn by the GS again (m_otLastBad: the frame falls back, its draws reach local memory). The decode for the copy
++    // to the display reads them by design (it is replaced by our picture) and is not counted. Only with
++    // PES6_GS_NORASTER or PES6_GS_RASTER_LOG.
++    enum StaleKind { StTexture, StCopy, StRead, StClut, StCount };
++    PageSet m_stale;
++    bool m_staleAny = false, m_otRunSkippedGs = false;
++    uint64_t m_statStale[StCount] = {}, m_statStaleMarks = 0, m_statFbTexAll = 0;
++    void staleMark(const PageSet &p)
++    {
++        if (!(noRasterOn() || rasterLogOn()))
++            return;
++        m_stale |= p;
++        m_staleAny = m_stale.any();
++        ++m_statStaleMarks;
++    }
++    void staleClear(const PageSet &p)
++    {
++        for (int i = 0; i < 8; ++i)
++            m_stale.w[i] &= ~p.w[i];
++        m_staleAny = m_stale.any();
++    }
++    void staleCheck(const PageSet &p, StaleKind k, uint32_t bp, uint32_t psm)
++    {
++        if (!(m_stale & p).any())
++            return;
++        ++m_statStale[k];
++        static int told = 0;
++        static const char *names[StCount] = {"texture", "copy", "read by the game", "CLUT"};
++        if (told++ < 12)
++            std::fprintf(stderr, "[gs:stale] %s from pages the GS did not draw: bp 0x%x psm 0x%x (%zu pages; frame target bp %u)%s\n", names[k],
++                         unsigned(bp), unsigned(psm), (m_stale & p).count(), m_otGsFrame ? m_otGsFrame->bp : 0u,
++                         noRasterOn() ? ", the next frame is drawn by the GS" : "");
++        if (noRasterOn())
++            m_otLastBad.store(true);
++    }
++    static bool texNativeOn()
++    {
++        // default since 1/12 (docs/GS_OFF.md §9); PES6_TEX_NATIVE=0 = keyed by place as before
++        static const bool on = [] { const char *e = std::getenv("PES6_TEX_NATIVE"); return !(e && *e && std::strcmp(e, "0") == 0); }();
++        return on;
++    }
++    uint64_t m_statNativeTex = 0, m_statNativeRelookup = 0, m_statNativeDecoded = 0, m_statNativeHit = 0, m_statNativeMiss = 0;
++    uint64_t texContentHash(const GSTex0Reg &t0, uint32_t w, uint32_t h) const
++    {
++        // block tables (block index in a page by block column/row) and block sizes in texels, by layout
++        static constexpr uint8_t bC32[4][8] = {{0, 1, 4, 5, 16, 17, 20, 21}, {2, 3, 6, 7, 18, 19, 22, 23}, {8, 9, 12, 13, 24, 25, 28, 29}, {10, 11, 14, 15, 26, 27, 30, 31}};
++        static constexpr uint8_t bC16[8][4] = {{0, 2, 8, 10}, {1, 3, 9, 11}, {4, 6, 12, 14}, {5, 7, 13, 15}, {16, 18, 24, 26}, {17, 19, 25, 27}, {20, 22, 28, 30}, {21, 23, 29, 31}};
++        static constexpr uint8_t bC16S[8][4] = {{0, 2, 16, 18}, {1, 3, 17, 19}, {8, 10, 24, 26}, {9, 11, 25, 27}, {4, 6, 20, 22}, {5, 7, 21, 23}, {12, 14, 28, 30}, {13, 15, 29, 31}};
++        const uint32_t psm = t0.psm;
++        uint32_t bw, bh, pw, ph; // block and page sizes in texels
++        const uint8_t *tab;
++        uint32_t tabCols;
++        switch (psm)
++        {
++        case GS_PSM_CT32: case GS_PSM_CT24: case GS_PSM_T8H: case GS_PSM_T4HL: case GS_PSM_T4HH:
++            bw = 8; bh = 8; pw = 64; ph = 32; tab = &bC32[0][0]; tabCols = 8; break;
++        case GS_PSM_CT16:
++            bw = 16; bh = 8; pw = 64; ph = 64; tab = &bC16[0][0]; tabCols = 4; break;
++        case GS_PSM_CT16S:
++            bw = 16; bh = 8; pw = 64; ph = 64; tab = &bC16S[0][0]; tabCols = 4; break;
++        case GS_PSM_T8:
++            bw = 16; bh = 16; pw = 128; ph = 64; tab = &bC32[0][0]; tabCols = 8; break;
++        case GS_PSM_T4:
++            bw = 32; bh = 16; pw = 128; ph = 128; tab = &bC16[0][0]; tabCols = 4; break;
++        default:
++            return 0u; // (Z formats as textures: decoded as before)
++        }
++        const uint32_t tbw = std::max<uint32_t>(t0.tbw, 1u);
++        const uint32_t pagesPerRow = std::max<uint32_t>((tbw * 64u) / pw, 1u);
++        const uint32_t base = t0.tbp0;
++        constexpr uint64_t P1 = 0x9E3779B185EBCA87ull, P2 = 0xC2B2AE3D27D4EB4Full;
++        auto rnd = [](uint64_t a, uint64_t x) { a += x * P2; a = (a << 31) | (a >> 33); return a * P1; };
++        uint64_t a = P1 ^ psm, b = P2 ^ (uint64_t(w) << 16 | h), c = 0x165667B19E3779F9ull, d = 0x27D4EB2F165667C5ull;
++        for (uint32_t y = 0; y < h; y += bh)
++            for (uint32_t x = 0; x < w; x += bw)
++            {
++                const uint32_t page = base / 32u + (y / ph) * pagesPerRow + x / pw;
++                const uint32_t blk = page * 32u + (base % 32u) + tab[((y % ph) / bh) * tabCols + (x % pw) / bw];
++                const size_t off = (size_t(blk) * 256u) & (size_t(m_vramSize) - 1u);
++                uint64_t v[32];
++                std::memcpy(v, m_vramPtr + off, 256);
++                for (int i = 0; i < 32; i += 4)
++                {
++                    a = rnd(a, v[i]);
++                    b = rnd(b, v[i + 1]);
++                    c = rnd(c, v[i + 2]);
++                    d = rnd(d, v[i + 3]);
++                }
++            }
++        uint64_t hsh = ((a << 1) | (a >> 63)) + ((b << 7) | (b >> 57)) + ((c << 12) | (c >> 52)) + ((d << 18) | (d >> 46));
++        hsh ^= hsh >> 33;
++        hsh *= P2;
++        hsh ^= hsh >> 29;
++        return hsh & ~(1ull << 63);
 +    }
 +
 +    uint32_t clutVersion()
@@ -15702,10 +16294,15 @@ index 0000000..c1e6f48
 +        uint32_t w[kFastStateWords] = {};
 +        const bool fbTex = textured && m_fbTexOn && readsOwnPixel(batch);
 +        if (fbTex)
++        {
 +            ++m_statFbTex;
++            ++m_statFbTexAll; // (phase 2e step 6: sprites that read their own pixel, counted in [gs:stale])
++        }
 +        if (textured && !fbTex)
 +        {
 +            const TexEntry *te = texture(ctx.tex0, hiTex);
++            if (!m_inLean)
++                ensureDecoded(te); // (a GS draw samples the pool)
 +            pr.te = te;
 +            w[kSwTexOff] = te->off;
 +            w[kSwTexWH] = te->w | (te->h << 16);
@@ -15822,6 +16419,27 @@ index 0000000..c1e6f48
 +        pr.stIndex = stIndex;
 +        pr.kind = kind;
 +        pr.hiTex = hiTex;
++        if (pr.te && texNativeOn())
++        {
++            // (PES6_TEX_NATIVE writes into the entry later, on its first pool read: it must still be the live one, not one
++            // dropped by a store of the targets made above)
++            const GSTex0Reg &t0 = ctx.tex0;
++            const uint32_t tw = 1u << std::min<uint32_t>(t0.tw, 10u), th = 1u << std::min<uint32_t>(t0.th, 10u);
++            const uint32_t f = uint32_t(t0.psm) | (hiTex ? 0x100u : 0u);
++            bool live = false;
++            for (uint32_t rt = 0; rt < 2u && !live; ++rt)
++            {
++                auto it = m_textures.find(std::make_tuple(t0.tbp0, uint32_t(t0.tbw), f | (rt ? 0x200u : 0u), tw, th));
++                live = it != m_textures.end() && &it->second == pr.te;
++            }
++            if (!live)
++            {
++                pr.te = texture(ctx.tex0, hiTex);
++                if (!m_inLean)
++                    ensureDecoded(pr.te);
++                ++m_statNativeRelookup;
++            }
++        }
 +    }
 +
 +    // the lean pipeline's texture and sampler for a prepared draw (drawLean, SubmitSkin)
@@ -15833,6 +16451,7 @@ index 0000000..c1e6f48
 +        if (st.prim.tme && pr.te && pr.hiTex)
 +        {
 +            // CT32 texture drawn by us, decoded from the planes (x m_scale): its pool texels are RGBA8 already
++            ensureDecoded(pr.te); // (never by content: hi; for safety)
 +            const LeanKey key{pr.te->gen, 0xFFFFFFFFu, 0u, 0u, 0u};
 +            auto it = m_leanTex.find(key);
 +            if (it != m_leanTex.end())
@@ -15882,15 +16501,22 @@ index 0000000..c1e6f48
 +        {
 +            const uint32_t *w = &m_states[pr.stIndex];
 +            const bool pal = isPalettedPsm(ctx.tex0.psm);
-+            const LeanKey key{pr.te->gen, w[GSW_TEX0A], w[GSW_TEX0B], w[GSW_TEXA], pal ? clutHash(w[GSW_CLUT]) : 0u};
++            // (a texture known by its content: where it is, TBP0/TBW, is not part of what it looks like)
++            const bool byContent = (pr.te->gen >> 63) != 0u;
++            const LeanKey key{pr.te->gen, byContent ? (w[GSW_TEX0A] & ~0xFFFFFu) : w[GSW_TEX0A], w[GSW_TEX0B], w[GSW_TEXA], pal ? clutHash(w[GSW_CLUT]) : 0u};
 +            auto it = m_leanTex.find(key);
 +            if (it != m_leanTex.end())
 +            {
 +                ltex = it->second.tex;
 +                it->second.used = m_statSubmitsAll;
++                if (byContent)
++                    ++m_statNativeHit;
 +            }
 +            else
 +            {
++                if (byContent)
++                    ++m_statNativeMiss;
++                ensureDecoded(pr.te);
 +                MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
 +                                                                                             width:pr.te->w height:pr.te->h mipmapped:NO];
 +                d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
@@ -16763,7 +17389,10 @@ index 0000000..c1e6f48
 +                                break;
 +                        }
 +                        endCompute();
++                        m_otRunSkippedGs = false;
 +                        ownMsaaRun(cmd, m_ops, run, skOut, skCst, sb, m_states.data(), op.t->tex, op.zTex, m_ownMsMain, lvb);
++                        if (m_otRunSkippedGs && op.t)
++                            staleMark(op.t->pages); // (step 5: the GS copy of the scene was not drawn there)
 +                        for (size_t k : run)
 +                            done[k] = 1;
 +                        continue;
@@ -16775,6 +17404,8 @@ index 0000000..c1e6f48
 +                        finalRecordHud(cmd, op);
 +                        continue;
 +                    }
++                    if ((op.kind == Op::Decode || op.kind == Op::DecodeRT) && !op.rdDisp && m_staleAny)
++                        staleCheck(rectPages(op.k.base, op.k.bw, op.k.psm, 0u, 0u, op.k.w - 1u, op.k.h - 1u), StTexture, op.k.base, op.k.psm);
 +                    if (op.kind == Op::DecodeRT && rasterLogOn())
 +                        rasterFrameEnd(); // (phase 2e counters: the copy to the display ends a game frame)
 +                    if (op.kind == Op::DecodeRT && finalOn())
@@ -16825,6 +17456,8 @@ index 0000000..c1e6f48
 +                            {
 +                                ++m_rasterSkipped[why];
 +                                m_rasterSkippedVerts[why] += op.vCount;
++                                if (why != RsDisplay && op.t)
++                                    staleMark(op.t->pages); // (step 5: these pages miss this draw)
 +                                continue;
 +                            }
 +                        }
@@ -17186,9 +17819,9 @@ index 0000000..c1e6f48
 +        auto it = m_clutHash.find(ver);
 +        if (it != m_clutHash.end())
 +            return it->second;
-+        uint64_t h = 1469598103934665603ull;
-+        for (uint32_t i = 0; i < 1024u && ver + i < m_clut.size(); ++i)
-+            h = (h ^ m_clut[ver + i]) * 1099511628211ull;
++        // (four independent lanes, dedupHash: the serial FNV chain over 1024 words was ~3% of the active time in a match)
++        const uint32_t n = ver < m_clut.size() ? uint32_t(std::min<size_t>(1024u, m_clut.size() - ver)) : 0u;
++        const uint64_t h = n ? dedupHash(reinterpret_cast<const uint8_t *>(m_clut.data() + ver), n * 4u) : 1469598103934665603ull;
 +        return m_clutHash[ver] = h | 1u;
 +    }
 +    id<MTLSamplerState> m_leanSmp[2][3][3] = {}; // [linear][wms][wmt]
@@ -18125,10 +18758,10 @@ index 0000000..7755b98
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..cf2a6d5
+index 0000000..85908d6
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,1546 @@
+@@ -0,0 +1,1565 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -18747,12 +19380,20 @@ index 0000000..cf2a6d5
 +// phase 2e (PES6_GS_RASTER_LOG=1, docs/GS_OFF.md): what the emulated GS still rasterizes, by reason, counted where the
 +// draws are encoded into GS targets; a [gs:raster] line every 500 game frames (copies to the display)
 +enum RasterWhy { RwSeed, RwAfter, RwAlpha, RwInPlace, RwMenu, RwOther, RwNoFrame, RwSceneCopy, RwRepCopy, RwCount };
-+// PES6_GS_NORASTER=1 (opt-in, steps 2-3 of docs/GS_OFF.md §2): while the newest frame was shown from our target, the
-+// emulated GS does not rasterize the copy to the display, the 2D frames' second draw (menus) nor alpha-only draws; the
-+// VRAM bookkeeping (uploads, CLUT, transfers) goes on. A frame that does not fit is drawn by the GS as before.
++// PES6_GS_NORASTER (steps 2-3 of docs/GS_OFF.md §2): while the newest frame was shown from our target, the emulated GS
++// does not rasterize the copy to the display, the 2D frames' second draw (menus) nor alpha-only draws; the VRAM
++// bookkeeping (uploads, CLUT, transfers) goes on. A frame that does not fit is drawn by the GS as before, and so are the
++// frames after a read of pages it did not draw (step 5, staleCheck). Default since 1/12 with our wide target
++// (PES6_OWN_TARGET + PES6_WIDE, the user's settings: docs/GS_OFF.md §8); PES6_GS_NORASTER=0 = the GS draws them as before.
 +static bool noRasterOn()
 +{
-+    static const bool on = [] { const char *e = std::getenv("PES6_GS_NORASTER"); return e && *e && std::strcmp(e, "0") != 0; }();
++    static const bool on = [] {
++        auto set = [](const char *n) { const char *e = std::getenv(n); return e && *e && std::strcmp(e, "0") != 0; };
++        const char *e = std::getenv("PES6_GS_NORASTER");
++        if (e && *e)
++            return std::strcmp(e, "0") != 0;
++        return set("PES6_OWN_TARGET") && set("PES6_WIDE");
++    }();
 +    return on;
 +}
 +enum RasterSkip { RsDisplay, RsMenu, RsAlpha, RsCount };
@@ -19232,6 +19873,8 @@ index 0000000..cf2a6d5
 +uint64_t m_statOtFrames = 0, m_statOtFallback = 0, m_statOtTrail = 0, m_statWideKept = 0, m_statWideFull = 0, m_statWideFullTex = 0;
 +void ownTargetPublish(id<MTLCommandBuffer> cmd)
 +{
++    if (m_otFrameDrewGs && m_otGsFrame && m_staleAny)
++        staleClear(m_otGsFrame->pages); // (phase 2e step 5: the GS drew this frame whole)
 +    if (!ownTargetOn() || !m_ot.res || m_otFresh || m_otFrameBad)
 +    {
 +        if (ownTargetOn() && !m_otFresh)
@@ -19294,6 +19937,12 @@ index 0000000..cf2a6d5
 +            std::fprintf(stderr, "[own:target] a frame with a glare from drawn pages fits in our target\n");
 +    }
 +    ++m_statOtFrames;
++    if ((m_statOtFrames + m_statOtFallback) % 500u == 0u && (noRasterOn() || rasterLogOn()))
++        std::fprintf(stderr, "[gs:stale] frames %llu: reads of pages the GS did not draw: textures %llu, copies %llu, reads by the game %llu, CLUT %llu "
++                             "; sprites reading their own pixel %llu (pages marked %llu times, %zu marked now)\n",
++                     (unsigned long long)(m_statOtFrames + m_statOtFallback), (unsigned long long)m_statStale[StTexture],
++                     (unsigned long long)m_statStale[StCopy], (unsigned long long)m_statStale[StRead], (unsigned long long)m_statStale[StClut],
++                     (unsigned long long)m_statFbTexAll, (unsigned long long)m_statStaleMarks, m_stale.count());
 +    if ((m_statOtFrames + m_statOtFallback) % 500u == 0u)
 +        std::fprintf(stderr, "[own:target] frames shown from our target %llu, fallen back to the GS picture %llu, draws after the runs taken in %llu, side triangles kept (16:9) %llu, full-screen flat draws widened %llu (textured %llu), lines as quads %llu\n",
 +                     (unsigned long long)m_statOtFrames, (unsigned long long)m_statOtFallback, (unsigned long long)m_statOtTrail,
@@ -19486,7 +20135,10 @@ index 0000000..cf2a6d5
 +        if (rasterLogOn())
 +            m_rasterSeenRun = true;
 +        if (!keepGs && !m_otLastBad.load() && !m_otFrameMenu)
++        {
++            m_otRunSkippedGs = true; // (phase 2e step 5: the frame target misses this run)
 +            return;
++        }
 +        m_otFrameDrewGs = true;
 +        if (rasterLogOn())
 +        {
@@ -23655,6 +24307,109 @@ index c0507c7..e9d8dbe 100644
      if (!m_processFn)
          return;
  
+diff --git a/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp b/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
+index a8f9fa8..71603ac 100644
+--- a/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
++++ b/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
+@@ -1,4 +1,6 @@
+ #include <array>
++#include <algorithm>
++#include <cstring>
+ 
+ #include "runtime/gs/ps2_gs_memory.h"
+ 
+@@ -255,6 +257,91 @@ namespace GSMem
+         }
+     }
+ 
++    // pes6-recomp (phase 2e): a row run of an upload; the address arithmetic of Address() done once per page crossed
++    template<PixelStorageMode psm>
++    static void WriteRowT(const typename PixelStorageTraits<psm>::PageLookupTableT& table, u8* const* dsts, u32 ndst, u32 bp, u32 bw, u32 x,
++                          u32 y, const u8* src, u32 n, u32 nib0)
++    {
++        using T = PixelStorageTraits<psm>;
++        using PackedT = typename T::PackedT;
++        constexpr auto pe = T::PageExtent();
++        constexpr u32 ubw = static_cast<u32>(UnpackedBitWidth(psm));
++        constexpr u32 boff = static_cast<u32>(T::BitOffset());
++        constexpr u32 bpp = static_cast<u32>(BitsPerPixel(psm));
++        const auto& row = table[bp % T::BlocksPerPage()][y % pe.y];
++        u32 q = 0;
++        while (q < n)
++        {
++            const u32 xx = x + q;
++            const u32 px = xx % pe.x;
++            const u32 seg = std::min<u32>(n - q, pe.x - px);
++            const u32 pageBase = static_cast<u32>(T::PageId(bp, bw, xx, y) * T::PixelsPerPage());
++            for (u32 i = 0; i < seg; ++i, ++q)
++            {
++                const u32 bits = (pageBase + row[px + i]) * ubw + boff;
++                const u32 byte_addr = (bits / 8) & static_cast<u32>(MEMORY_SIZE - sizeof(PackedT));
++                const u32 shift = bits % 8;
++                u32 v;
++                if constexpr (bpp == 32)
++                    std::memcpy(&v, src + 4u * q, 4);
++                else if constexpr (bpp == 24)
++                    v = u32(src[3u * q]) | (u32(src[3u * q + 1u]) << 8) | (u32(src[3u * q + 2u]) << 16);
++                else if constexpr (bpp == 16)
++                {
++                    u16 t;
++                    std::memcpy(&t, src + 2u * q, 2);
++                    v = t;
++                }
++                else if constexpr (bpp == 8)
++                    v = src[q];
++                else
++                {
++                    const u32 k = q + nib0;
++                    v = (src[k >> 1] >> ((k & 1u) * 4u)) & 0x0Fu;
++                }
++                for (u32 d = 0; d < ndst; ++d)
++                {
++                    u8* ptr = dsts[d] + byte_addr;
++                    PackedT value = static_cast<PackedT>(v);
++                    if constexpr (psm == C24 || psm == Z24)
++                    {
++                        PackedT old;
++                        std::memcpy(&old, ptr, sizeof(PackedT));
++                        value = (old & 0xFF000000) | (value & 0x00FFFFFF);
++                    }
++                    else if constexpr (psm == P4 || psm == P4HL || psm == P4HH)
++                    {
++                        PackedT old;
++                        std::memcpy(&old, ptr, sizeof(PackedT));
++                        value = static_cast<PackedT>((old & ~(0x0F << shift)) | ((value & 0x0F) << shift));
++                    }
++                    std::memcpy(ptr, &value, sizeof(PackedT));
++                }
++            }
++        }
++    }
++
++    bool WriteRow(u32 psm, u8* const* dsts, u32 ndst, u32 bp, u32 bw, u32 x, u32 y, const u8* src, u32 n, u32 nib0)
++    {
++        switch (static_cast<PixelStorageMode>(psm & 0x3Fu))
++        {
++        case C32: WriteRowT<C32>(PageTableC32, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        case C24: WriteRowT<C24>(PageTableC32, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        case Z32: WriteRowT<Z32>(PageTableZ32, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        case Z24: WriteRowT<Z24>(PageTableZ32, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        case C16: WriteRowT<C16>(PageTableC16, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        case C16S: WriteRowT<C16S>(PageTableC16S, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        case Z16: WriteRowT<Z16>(PageTableZ16, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        case Z16S: WriteRowT<Z16S>(PageTableZ16S, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        case P8: WriteRowT<P8>(PageTableP8, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        case P8H: WriteRowT<P8H>(PageTableC32, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        case P4: WriteRowT<P4>(PageTableP4, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        case P4HL: WriteRowT<P4HL>(PageTableC32, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        case P4HH: WriteRowT<P4HH>(PageTableC32, dsts, ndst, bp, bw, x, y, src, n, nib0); return true;
++        default: return false;
++        }
++    }
++
+     void WriteCT32(u8* data, u32 bp, u32 bw, u32 x, u32 y, u32 value)
+     {
+         PixelStorageTraits<C32>::Write(PageTableC32, data, bp, bw, x, y, value);
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
 index 37b6a4d..845f8fe 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp

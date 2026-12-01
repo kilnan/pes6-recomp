@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 346: utente 55, prova 70, diagnostica 200, interno 10, da rimuovere 11.
+Totale 352: utente 55, prova 74, diagnostica 202, interno 10, da rimuovere 11.
 
 ## utente (55)
 
@@ -74,7 +74,7 @@ Totale 346: utente 55, prova 70, diagnostica 200, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (71)
+## prova (74)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -83,7 +83,7 @@ Totale 346: utente 55, prova 70, diagnostica 200, interno 10, da rimuovere 11.
 | `PES6_AUDIO_CRI_SYNC` | 3:0 | Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_VOL` | 0x7fff:0x7ffe | Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_DISPLAY_FILL` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | `=0`: la copia al display torna a essere disegnata dal GS (un frame vuoto) invece di ricevere la nostra immagine; con 0 il fermo immagine dopo l'ingresso è nero (docs/GS_OFF.md §4). | `rt/gs/hw/gs_fast_own_class.inl` |
-| `PES6_GS_NORASTER` | spento | Fase 2e (opt-in): mentre l'immagine più recente viene dal nostro target, il GS emulato non rasterizza la copia al display, il secondo disegno dei frame 2D (menu) né i draw a solo alfa; caricamenti, CLUT e trasferimenti restano (docs/GS_OFF.md). | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_GS_NORASTER` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | Fase 2e: mentre l'immagine più recente viene dal nostro target, il GS emulato non rasterizza la copia al display, il secondo disegno dei frame 2D (menu) né i draw a solo alfa; caricamenti, CLUT e trasferimenti restano; una lettura di pagine non disegnate (righe [gs:stale]) fa disegnare al GS le immagini dopo. `=0`: il GS li disegna come prima (docs/GS_OFF.md). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_HARNESS_BUILD` | work/harness-build | play.sh: cartella di build dell'harness da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_HUD_ZALL` | spento | Anche i draw della fase HUD testati contro la Z della scena vanno nell'HUD finale. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_INTERP_GOVERNOR` | acceso | `=0` spegne il regolatore che riduce le immagini intermedie quando il gioco arriva in ritardo. | `rt/gs/hw/gs_fast_interp.inl` |
@@ -113,6 +113,8 @@ Totale 346: utente 55, prova 70, diagnostica 200, interno 10, da rimuovere 11.
 | `PES6_RT_BUILD` | work/ps2runtime-build | play.sh: cartella di build del runtime da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_SCENE_LEAN` | acceso | `=0`: i draw lean non entrano nel passaggio scena del nostro renderer. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_SCENE_NOAFAIL` | spento | Niente pipeline per i frammenti che falliscono il test alfa nella scena nostra. | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_TEX_DEDUP` | acceso con PES6_TEX_NATIVE | Un upload con gli stessi byte dell'ultimo nello stesso posto, senza scritture sulle sue pagine nel frattempo, non si riscrive (la VRAM ha già quei valori). `=0` spento; `=verify`: scrive come sempre e conta se saltarlo avrebbe lasciato la VRAM uguale (righe [gs:dedup]). | `rt/gs/hw/gs_fast_metal.mm` |
+| `PES6_TEX_NATIVE` | acceso | Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove; la decodifica nel pool solo per i draw del GS; con lei anche gli upload ripetuti (PES6_TEX_DEDUP). `=0`: come prima (docs/GS_OFF.md §9). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_WIDE_CULL` | acceso | `=0`: nessun allargamento del culling oltre l'immagine (via vecchia: culling 4:3; alla fonte: senza margine). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_CULL_MARGIN` | 0.15 | Margine di culling oltre i lati dell'immagine larga (frazione di mezza larghezza). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_FULLFLAT` | acceso | `=0`: i draw piatti a tutto schermo (dissolvenze, lampi) non vengono allargati al 16:9 (solo con PES6_WIDE_SOURCE=0). | `rt/gs/hw/gs_fast_metal.mm` |
@@ -142,6 +144,7 @@ Totale 346: utente 55, prova 70, diagnostica 200, interno 10, da rimuovere 11.
 | `PS2X_GS_RENDERER` | spento | Vecchio nome di PES6_GS_RENDERER, letto solo se quello è vuoto (`fast`). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PS2X_GS_RTT` | spento | Renderer software: invalida la cache texture per il render-to-texture (cambiava la dissolvenza del titolo). | `rt/gs/gs_threaded_backend.cpp` (+1) |
 | `PS2X_GS_TEX_FILTER` | spento | `=force-bilinear`: forza il filtro bilineare sulle texture (F3 in gioco). | `rt/gs/hw/gs_hw_renderer.cpp` |
+| `PS2X_GS_UPLOAD_ROWS` | acceso | Upload nella VRAM emulata a righe intere (l'indirizzo della pagina una volta per pagina): stessi valori agli stessi indirizzi. `=0`: pixel per pixel come prima. | `rt/gs/gs_cpu_backend.cpp` |
 | `PS2X_GS_UPLOAD_SLOW` | spento | Torna al vecchio ciclo di upload del renderer CPU. | `rt/gs/gs_cpu_backend.cpp` |
 | `PS2X_IOP_EAGER_CYCLES` | spento | Torna a passare i cicli all'IOP a ogni checkpoint (vecchio percorso). | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_IOP_STARVATION_RELIEF` | spento | Un thread IOP pronto senza CPU per 300k cicli ottiene un quanto anche contro priorità più alte. | `ps2xIOP/src/emulator/core/iop_kernel.cpp` |
@@ -150,7 +153,7 @@ Totale 346: utente 55, prova 70, diagnostica 200, interno 10, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (201)
+## diagnostica (202)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
