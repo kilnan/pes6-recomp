@@ -14,12 +14,15 @@ PROFILES="${*:-base user wide}"
 export BIN="${BIN:-$ROOT/work/harness-build-rewrite/pes6_headless}"
 [ -x "$BIN" ] || { echo "no build at $BIN"; exit 2; }
 mkdir -p "$ROOT/work/portcheck-rewrite"
-COPY="$ROOT/work/portcheck-rewrite/port_check.sh"
+COPY="$ROOT/work/portcheck-rewrite/port_check.$$.sh" # (one copy per run: two agents may check at once)
 sed -e "s#^ROOT=.*#ROOT=\"$ROOT\"#" -e 's#^PC="$ROOT/work/portcheck"#PC="$ROOT/work/portcheck-rewrite"#' "$ROOT/tools/port_check.sh" > "$COPY"
 grep -q 'work/portcheck-rewrite"$' "$COPY" || { echo "tools/port_check.sh changed shape (PC line): update $0"; exit 2; }
 unset PES6_REWRITE PES6_REWRITE_VERIFY
 case "$MODE" in
-ref) exec sh "$COPY" ref $PROFILES ;;
-check) exec env ${REWRITE_ENV:-PES6_REWRITE=all} sh "$COPY" check $PROFILES ;;
-*) echo "usage: $0 ref|check [profile...]"; exit 2 ;;
+ref) sh "$COPY" ref $PROFILES ;;
+check) env ${REWRITE_ENV:-PES6_REWRITE=all} sh "$COPY" check $PROFILES ;;
+*) echo "usage: $0 ref|check [profile...]"; rm -f "$COPY"; exit 2 ;;
 esac
+rc=$?
+rm -f "$COPY"
+exit $rc

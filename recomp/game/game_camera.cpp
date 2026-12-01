@@ -112,12 +112,52 @@ namespace pes6::rewrite
         {
             const CameraModule cam = g.read<CameraModule>(kCam);
             const uint32_t sp = g.sp(), frame = sp - 352u;
-            if (cam.focalMode == 1 || cam.focalMode == 2) // the projection distance from a field of view: tan() of the
-                return Result::Declined;                  // game's libm (0x11D550), left to the original (unused in play)
-            if (!Guest::isPlainRam(frame - 160u, 352u + 160u))
+            if (!Guest::isPlainRam(frame - 256u, 352u + 256u))
                 return Result::Declined;
 
-            const float distance = cam.focal;
+            // the projection distance: given (mode 0), or from a field of view (modes 1/2: 320/tan(fovX/2) or
+            // 240/tan(fovY/2), tanf of the game's libm 0x11D550 through the table, stored back as the focal). The
+            // registers at the call are the original's: the camera fields it has loaded into s0-s5/f24/f25 (tanf's
+            // frame may save them), the mode, the constants; afterwards the callee-saved ones are its own again.
+            float distance = cam.focal;
+            if (cam.focalMode == 1 || cam.focalMode == 2)
+            {
+                R5900Context *c = g.ctx();
+                const __m128i savedS[6] = {g.reg128(16), g.reg128(17), g.reg128(18), g.reg128(19), g.reg128(20), g.reg128(21)};
+                const float savedF23 = c->f[23], savedF24 = c->f[24], savedF25 = c->f[25];
+                const uint64_t raIn = g.reg64(31);
+                const bool fovX = cam.focalMode == 1;
+                SET_GPR_S32(c, 29, int32_t(frame));
+                SET_GPR_S32(c, 16, cam.clipH);                                                  // s0 0x3FB108
+                c->f[25] = g.read<float>(0x003FB10Cu);
+                SET_GPR_S32(c, 21, cam.viewportW); // s5
+                SET_GPR_S32(c, 20, cam.viewportH); // s4
+                SET_GPR_S32(c, 19, cam.zMin); // s3
+                SET_GPR_S32(c, 18, cam.zMax); // s2
+                SET_GPR_S32(c, 17, cam.clipW); // s1
+                SET_GPR_S32(c, 4, int8_t(cam.focalMode));
+                c->f[24] = add(1024.0f, g.read<float>(0x003FB110u));
+                SET_GPR_S32(c, 2, 0x00400000);
+                SET_GPR_S32(c, 3, 0x40000000);
+                c->f[0] = fovX ? cam.fovX : cam.fovY;
+                c->f[1] = 2.0f;
+                c->f[12] = g.fdiv(c->f[0], c->f[1]);
+                const uint32_t site = fovX ? 0x0012A1E8u : 0x0012A234u;
+                c->branch_pc = site; // (a nop in the delay slot: as the recompiled code leaves it, harmless)
+                c->in_delay_slot = false;
+                if (!g.call(0x0011D550u, site)) // (atomic: cannot stop)
+                    return Result::Resumed;
+                SET_GPR_S32(c, 3, fovX ? 0x43A00000 : 0x43700000);
+                SET_GPR_S32(c, 2, 0x00400000);
+                c->f[1] = fovX ? 320.0f : 240.0f;
+                distance = g.fdiv(c->f[1], c->f[0]);
+                g.write(kCam + offsetof(CameraModule, focal), distance); // (f23 holds it in the original, restored at the end)
+                for (int i = 0; i < 6; ++i)
+                    c->r[16 + i] = savedS[i];
+                c->f[23] = savedF23, c->f[24] = savedF24, c->f[25] = savedF25;
+                SET_GPR_U64(c, 31, raIn);
+                SET_GPR_S32(c, 29, int32_t(sp));
+            }
             const float farClip = add(1024.0f, cam.zFar); // the far plane 1024 past zFar
             const float W = fromInt(cam.viewportW), H = fromInt(cam.viewportH);
             const float ax = g.fdiv(W, 512.0f);                                // x: the 512-column buffer to the display
@@ -454,15 +494,25 @@ namespace pes6::rewrite
     {
         // the emulated cycles of one call from the state at entry (rewrite.h, Rewrite::cyclesFor)
         constexpr uint32_t kBuildCycles = 14 * 8 + 15 * 32 + 2 * 32 + 14 * 32; // calls, sceVu0MulMatrix, memset, copy loops
+        constexpr uint32_t kTanfCycles = 8 + 2000; // the FOV modes: tanf (kernel, or rem_pio2f + kernel), a bound
         uint32_t buildCycles(const uint8_t *rdram, const R5900Context *)
         {
-            return game::guestRead<uint8_t>(rdram, kCam + offsetof(CameraModule, viewAxisOn)) ? kBuildCycles - 14 * 32 : kBuildCycles;
+            const uint8_t mode = game::guestRead<uint8_t>(rdram, kCam + offsetof(CameraModule, focalMode));
+            const uint32_t fov = (mode == 1 || mode == 2) ? kTanfCycles : 0u;
+            return fov + (game::guestRead<uint8_t>(rdram, kCam + offsetof(CameraModule, viewAxisOn)) ? kBuildCycles - 14 * 32 : kBuildCycles);
         }
-        uint32_t nodeCullCycles(const uint8_t *rdram, const R5900Context *)
+        // a getter: its own cost, and the rebuild when the camera is dirty (with tanf in the FOV modes)
+        uint32_t getterCycles(const uint8_t *rdram, const R5900Context *ctx)
+        {
+            const bool dirty = game::guestRead<int8_t>(rdram, kCam + offsetof(CameraModule, dirty)) != 0;
+            return 8 + 32 + (dirty ? 8 + buildCycles(rdram, ctx) : 0);
+        }
+        uint32_t drawProjectionCycles(const uint8_t *rdram, const R5900Context *ctx) { return 8 + 64 + getterCycles(rdram, ctx); }
+        uint32_t nodeCullCycles(const uint8_t *rdram, const R5900Context *ctx)
         {
             // 3 x sceVu0MulMatrix, 2 getter calls, 7 turns of the corner loop, and one rebuild when the camera is dirty
             const bool dirty = game::guestRead<int8_t>(rdram, kCam + offsetof(CameraModule, dirty)) != 0;
-            return 3 * (8 + 3 * 32) + 2 * 8 + 7 * 32 + (dirty ? 8 + kBuildCycles + 32 : 0);
+            return 3 * (8 + 3 * 32) + 2 * 8 + 7 * 32 + (dirty ? 8 + buildCycles(rdram, ctx) + 32 : 0);
         }
     }
 
@@ -1099,21 +1149,21 @@ namespace pes6::rewrite
     void addCameraRewrites()
     {
         const std::vector<Region> camera{{kCam, sizeof(CameraModule)}};
-        add({"Pes6Camera_UpdateMatrices", "camera", game::fn::kCameraBuild, &cameraUpdateMatrices, true, kBuildCycles, 64, 512, 0, camera,
+        add({"Pes6Camera_UpdateMatrices", "camera", game::fn::kCameraBuild, &cameraUpdateMatrices, true, kBuildCycles, 64, 768, 0, camera,
              &buildCycles});
         constexpr uint32_t kGetterCycles = 8 + kBuildCycles + 32, kGetterCheckpoints = 66;
         add({"Pes6Camera_GetClipMatrix", "camera", game::fn::kGetClip, &cameraGet<game::fn::kGetClip, 0x003FB330u>, false,
-             kGetterCycles, kGetterCheckpoints, 528, 1u << 2, camera});
+             kGetterCycles, kGetterCheckpoints, 528, 1u << 2, camera, &getterCycles});
         add({"Pes6Camera_GetViewScreenMatrix", "camera", game::fn::kGetViewScreen, &cameraGet<game::fn::kGetViewScreen, 0x003FB1B0u>,
-             false, kGetterCycles, kGetterCheckpoints, 528, 1u << 2, camera});
+             false, kGetterCycles, kGetterCheckpoints, 528, 1u << 2, camera, &getterCycles});
         add({"Pes6Camera_GetInverseMatrix", "camera", game::fn::kGetInverse, &cameraGet<game::fn::kGetInverse, 0x003FB3B0u>, false,
-             kGetterCycles, kGetterCheckpoints, 528, 1u << 2, camera});
+             kGetterCycles, kGetterCheckpoints, 528, 1u << 2, camera, &getterCycles});
         add({"Pes6Camera_GetWorldScreenMatrix", "camera", game::fn::kGetWorldScreen,
-             &cameraGet<game::fn::kGetWorldScreen, 0x003FB2B0u>, false, kGetterCycles, kGetterCheckpoints, 528, 1u << 2, camera});
+             &cameraGet<game::fn::kGetWorldScreen, 0x003FB2B0u>, false, kGetterCycles, kGetterCheckpoints, 528, 1u << 2, camera, &getterCycles});
         add({"Pes6Camera_GetViewMatrix", "camera", game::fn::kGetView, &cameraGet<game::fn::kGetView, 0x003FB270u>, false,
-             kGetterCycles, kGetterCheckpoints, 528, 1u << 2, camera});
+             kGetterCycles, kGetterCheckpoints, 528, 1u << 2, camera, &getterCycles});
         add({"Pes6Draw_BuildProjection", "camera", game::fn::kDrawProjectionBuild, &drawProjectionBuild, false, 8 + kGetterCycles + 64,
-             kGetterCheckpoints + 200, 1024, 0, {{kCam, sizeof(CameraModule)}, {game::kDrawProjection, sizeof(DrawProjection)}}});
+             kGetterCheckpoints + 200, 1024, 0, {{kCam, sizeof(CameraModule)}, {game::kDrawProjection, sizeof(DrawProjection)}}, &drawProjectionCycles});
         add({"Pes6Node_CullTest", "camera", game::fn::kNodeCull, &nodeCullTest, true, 3 * 104 + 2 * (8 + kGetterCycles) + 7 * 32,
              3 * 4 + 2 * (1 + kGetterCheckpoints) + 7, 640, 1u << 2, camera, &nodeCullCycles});
 

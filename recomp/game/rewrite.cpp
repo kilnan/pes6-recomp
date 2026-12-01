@@ -82,6 +82,7 @@ namespace pes6::rewrite
             uint64_t vResult = 0, vScratch = 0, vStack = 0, vTime = 0, vCalls = 0, vUndeclared = 0;
             uint64_t vSkipGate = 0, vDeclined = 0, vAtStop = 0, vOverBound = 0, vMaxCycles = 0;
             uint64_t vWindow = 0, vWindowStopped = 0; // windowed checks (PES6_REWRITE_VERIFY_WINDOW), of which stopped there
+            uint64_t vAtCall = 0;                      // compared where both legs called a stop target (Rewrite::stopAt)
             uint64_t nsOrig = 0, nsRew = 0;
             std::vector<std::string> scratchSeen;
         };
@@ -124,6 +125,49 @@ namespace pes6::rewrite
         std::vector<Undo> *g_undo = nullptr;
 
         uint64_t g_every = 1000, g_nextReport = 0, g_fullEvery = 32, g_diffLines = 20, g_diffShown = 0;
+
+        // PES6_REWRITE_VERIFY_POKE=<hex addr>:<1|2|4|f>:<value>[;...]: written into the RAM before every differential
+        // check (so both legs start from it): a test of branches no run reaches, e.g. the camera's FOV modes
+        // (docs/REWRITE.md §23). The run is not the game's any more; each comparison stays valid.
+        struct VerifyPoke
+        {
+            uint32_t addr;
+            char size;
+            double value;
+        };
+        std::vector<VerifyPoke> g_verifyPokes;
+        void parseVerifyPokes()
+        {
+            const char *e = std::getenv("PES6_REWRITE_VERIFY_POKE");
+            if (!e)
+                return;
+            std::string all(e);
+            size_t pos = 0;
+            while (pos < all.size())
+            {
+                const size_t semi = all.find(';', pos);
+                const std::string item = all.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos);
+                unsigned addr = 0;
+                char size = 0;
+                double value = 0;
+                if (std::sscanf(item.c_str(), "%x:%c:%lf", &addr, &size, &value) == 3)
+                    g_verifyPokes.push_back({addr, size, value});
+                if (semi == std::string::npos)
+                    break;
+                pos = semi + 1;
+            }
+        }
+        void applyVerifyPokes(uint8_t *rdram)
+        {
+            for (const VerifyPoke &p : g_verifyPokes)
+            {
+                uint8_t *d = rdram + (p.addr & 0x01FFFFFFu);
+                if (p.size == '1') { const uint8_t v = uint8_t(int64_t(p.value)); std::memcpy(d, &v, 1); }
+                else if (p.size == '2') { const uint16_t v = uint16_t(int64_t(p.value)); std::memcpy(d, &v, 2); }
+                else if (p.size == '4') { const uint32_t v = uint32_t(int64_t(p.value)); std::memcpy(d, &v, 4); }
+                else if (p.size == 'f') { const float v = float(p.value); std::memcpy(d, &v, 4); }
+            }
+        }
 
         // ---------------------------------------------------------------------------------------- emulated time
         // The scheduler's fast path (EeScheduler::checkpointDue, PS2Runtime::eeCheckpointDue) for `cycles` more:
@@ -241,11 +285,12 @@ namespace pes6::rewrite
                     std::fprintf(stderr,
                                  " | verify: compared %llu (whole RAM %llu, where both stopped %llu), identical %llu, different %llu (result "
                                  "%llu, scratch registers %llu, stack %llu, time %llu, calls %llu, undeclared %llu); windowed %llu (stopped "
-                                 "at the window's end %llu); skipped: gate %llu, declined %llu; ns/call original %.0f rewrite %.0f",
+                                 "at the window's end %llu); stopped at a call %llu; skipped: gate %llu, declined %llu; ns/call original %.0f rewrite %.0f",
                                  (unsigned long long)s.vCompared, (unsigned long long)s.vFull, (unsigned long long)s.vAtStop, (unsigned long long)s.vSame,
                                  (unsigned long long)s.vDiff, (unsigned long long)s.vResult, (unsigned long long)s.vScratch, (unsigned long long)s.vStack,
                                  (unsigned long long)s.vTime, (unsigned long long)s.vCalls, (unsigned long long)s.vUndeclared,
-                                 (unsigned long long)s.vWindow, (unsigned long long)s.vWindowStopped, (unsigned long long)s.vSkipGate, (unsigned long long)s.vDeclined,
+                                 (unsigned long long)s.vWindow, (unsigned long long)s.vWindowStopped, (unsigned long long)s.vAtCall,
+                                 (unsigned long long)s.vSkipGate, (unsigned long long)s.vDeclined,
                                  s.vCompared ? double(s.nsOrig) / double(s.vCompared) : 0.0,
                                  s.vCompared ? double(s.nsRew) / double(s.vCompared) : 0.0);
                     if (final)
@@ -387,9 +432,42 @@ namespace pes6::rewrite
             return end - kWindowMargin;
         }
 
+        // The stop at a call (Rewrite::stopAt, docs/REWRITE.md §21): during each leg the stop targets' table entries
+        // point here. The dispatch has already charged the call (8 cycles, the history) and set pc = the callee and
+        // ra = the return label, as a checkpoint at that dispatch leaves them; the odd pc (never a guest pc) makes the
+        // dispatch return "stopped" and every caller return in turn, up to the check.
+        uint64_t g_stopHits = 0;
+        void stopHere(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            ++g_stopHits;
+            ctx->pc |= 1u;
+        }
+        struct StopSet
+        {
+            std::vector<uint32_t> at;
+            std::vector<PS2Runtime::RecompiledFunction> saved;
+            void arm(PS2Runtime *rt)
+            {
+                const Ps2xDispatchHistory h = g_ps2xDispatchHistory; // (lookupFunction records in the history)
+                saved.resize(at.size());
+                for (size_t i = 0; i < at.size(); ++i)
+                {
+                    saved[i] = rt->lookupFunction(at[i]);
+                    rt->replaceFunction(at[i], &stopHere);
+                }
+                g_ps2xDispatchHistory = h;
+            }
+            void disarm(PS2Runtime *rt)
+            {
+                for (size_t i = 0; i < at.size(); ++i)
+                    rt->replaceFunction(at[i], saved[i]);
+            }
+        };
+
         void verify(Entry &e, uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         {
             Stats &s = e.st;
+            applyVerifyPokes(rdram); // (before the gate: its bound may read what is poked)
             uint64_t windowEnd = 0, savedDeadline = 0;
             if (!fastPathFor(e.r.cyclesFor ? e.r.cyclesFor(rdram, ctx) : e.r.maxCycles, e.r.maxCheckpoints))
             {
@@ -421,6 +499,14 @@ namespace pes6::rewrite
                 uint64_t expected = windowEnd;
                 deadlineSlot->compare_exchange_strong(expected, savedDeadline); // (unless the leg scheduled an event)
             };
+            StopSet stops;
+            stops.at = e.r.stopAt;
+            if (e.r.stopTargets)
+                e.r.stopTargets(rdram, stops.at);
+            std::sort(stops.at.begin(), stops.at.end());
+            stops.at.erase(std::unique(stops.at.begin(), stops.at.end()), stops.at.end());
+            stops.at.erase(std::remove_if(stops.at.begin(), stops.at.end(), [&](uint32_t a) { return !rt->hasFunction(a); }),
+                           stops.at.end());
             using clock = std::chrono::steady_clock;
             const uint64_t vb = rt->eeScheduler().currentVSyncTick();
             const uint32_t sp = GPR_U32(ctx, 29), ra = GPR_U32(ctx, 31);
@@ -431,6 +517,8 @@ namespace pes6::rewrite
             for (int a = 0; a < 4; ++a)
                 if (e.r.argOutBytes[a])
                     regions.push_back({GPR_U32(ctx, 4 + a), e.r.argOutBytes[a]});
+            if (e.r.regionsFor)
+                e.r.regionsFor(rdram, ctx, regions);
 
             // the state before: context, RAM (regions or all), scratchpad, clock, dispatch history
             static std::unique_ptr<uint8_t[]> ramPre, ramOrig;
@@ -456,12 +544,16 @@ namespace pes6::rewrite
             const uint32_t probe0 = k.realtimeProbe;
             const Ps2xDispatchHistory hist0 = g_ps2xDispatchHistory;
 
+            const uint32_t bound = e.r.cyclesFor ? e.r.cyclesFor(rdram, ctx) : e.r.maxCycles; // (from the state before)
             // the original's leg
             const auto t0 = clock::now();
             g_leg = Leg::Original;
+            stops.arm(rt);
+            const uint64_t hits0 = g_stopHits;
             openWindow();
             e.orig(rdram, ctx, rt);
             closeWindow();
+            const bool origAtCall = g_stopHits != hits0;
             g_leg = Leg::None;
             const auto t1 = clock::now();
             // (a function can stop half-way: a checkpoint, or a branch the recompiler made into a jump to another
@@ -474,7 +566,7 @@ namespace pes6::rewrite
                 saveRegions(regions, rdram, regOrig);
             std::memcpy(sprOrig.data(), spr, PS2_SCRATCHPAD_SIZE);
             const uint64_t cycOrig = *k.eeCycle;
-            const uint32_t bound = e.r.cyclesFor ? e.r.cyclesFor(rdram, &ctxPre) : e.r.maxCycles;
+
             if (!window)
                 s.vMaxCycles = std::max<uint64_t>(s.vMaxCycles, cycOrig - cyc0);
             if (!window && cycOrig - cyc0 > bound && s.vOverBound++ < 3) // (the gate was too small: the original may have run the IOP)
@@ -503,6 +595,7 @@ namespace pes6::rewrite
             openWindow();
             const Result res = e.r.run(g);
             closeWindow();
+            stops.disarm(rt);
             stoppedAtWindow = origStoppedAtWindow;
             g_leg = Leg::None;
             g_undo = nullptr;
@@ -515,6 +608,7 @@ namespace pes6::rewrite
                 ++s.vCompared;
                 s.vWindow += window;
                 s.vWindowStopped += window && stoppedAtWindow;
+                s.vAtCall += origAtCall;
                 s.vFull += full;
                 s.vAtStop += origStopped;
                 s.nsOrig += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
@@ -547,7 +641,8 @@ namespace pes6::rewrite
                                           (unsigned long long)o[0], (unsigned long long)w[1], (unsigned long long)w[0]);
                             vals += vb2;
                         }
-                    diffLine(e, vb, "scratch registers differ: %s (original/rewrite, hi:lo)%s", cd.scratch.c_str(), vals.c_str());
+                    diffLine(e, vb, "scratch registers differ: %s (original/rewrite, hi:lo)%s; pc 0x%X%s%s", cd.scratch.c_str(), vals.c_str(), ctxOrig.pc,
+                             window ? ", windowed" : "", origAtCall ? ", stopped at a call" : "");
                     size_t p = 0;
                     while (p < cd.scratch.size())
                     {
@@ -641,6 +736,8 @@ namespace pes6::rewrite
             for (auto u = undo.rbegin(); u != undo.rend(); ++u)
                 std::memcpy(rdram + (u->addr & 0x01FFFFFFu), u->old, u->size);
             std::memcpy((void *)ctx, &ctxOrig, sizeof(R5900Context));
+            if (origAtCall && (ctx->pc & 1u)) // (the stop at a call: the scheduler dispatches the callee next)
+                ctx->pc &= ~1u;
             if (full)
                 std::memcpy(rdram, ramOrig.get(), PS2_RAM_SIZE);
             else
@@ -788,12 +885,14 @@ namespace pes6::rewrite
         g_fullEvery = std::max<uint64_t>(1u, envU64("PES6_REWRITE_VERIFY_FULL", 32u));
         g_windowed = envU64("PES6_REWRITE_VERIFY_WINDOW", 0u) != 0u;
         g_diffLines = envU64("PES6_REWRITE_DIFFS", 20u);
+        parseVerifyPokes();
         addCameraRewrites();
         addHudRewrites();
         addCullRewrites();
         add2dRewrites();
         addSceneRewrites();
         addLibmRewrites();
+        addBallRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);

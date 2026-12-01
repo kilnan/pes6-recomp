@@ -4,8 +4,8 @@
 //             +0xD bit 0 = skipped while drawing), then the end of the frame (0x153CD0, 0x121500, 0x101190, ...)
 // Both are rewritten resumable, every call through the table (the scene handlers and the tasks through the function
 // table, the tasks with the runtime's indirect-call dispatch, as JALR). Their callees do I/O (file loading, DMA kicks,
-// 0x101190 waits on the VIF1 channel), so the differential check cannot run them twice (REWRITE.md §3, point 7): these
-// two are checked by the state hash of the runs with PES6_REWRITE (§18).
+// 0x101190 waits on the VIF1 channel), so the differential check cannot run them twice (REWRITE.md §3, point 7): the
+// check stops both legs at the first such call (Rewrite::stopAt, §21), the rest is covered by the state hash (§18).
 #include "ps2_math.h"
 #include "rewrite.h"
 
@@ -242,6 +242,16 @@ namespace pes6::rewrite
         }
 #undef PES6_SCALL
 #undef PES6_SCALL_D
+        // the functions of the task list (the stop targets of 0x120E80's check)
+        void taskFunctions(const uint8_t *rdram, std::vector<uint32_t> &out)
+        {
+            uint32_t n = game::guestRead<uint32_t>(rdram, kTaskList + 4u);
+            for (int i = 0; i < 256 && n != kTaskList && Guest::isPlainRam(n, 16u); ++i)
+            {
+                out.push_back(game::guestRead<uint32_t>(rdram, n + 8u));
+                n = game::guestRead<uint32_t>(rdram, n + 4u);
+            }
+        }
     }
 
     void addSceneRewrites()
@@ -249,9 +259,18 @@ namespace pes6::rewrite
         // (bounds: only the gate of a differential check, which these two cannot have; whole RAM if one is ever run)
         Rewrite dispatch{"Pes6Scene_Dispatch", "scene", 0x0017A3C0u, &sceneDispatch, false, 16, 8, 1024, 0, {}};
         dispatch.wholeRam = true;
+        // the differential check stops both legs at the handler's call (docs/REWRITE.md §21): the selection is compared
+        dispatch.stopAt.push_back(0x001B4850u);
+        for (const SceneCase &k : kScenes)
+            dispatch.stopAt.push_back(k.handler);
+        dispatch.maxCycles = 256;
         add(dispatch);
         Rewrite frame{"Pes6Task_RunFrame", "scene", 0x00120E80u, &taskRunFrame, false, 16, 8, 1024, 0, {}};
         frame.wholeRam = true;
+        // ... and at the first task (or 0x144B50 when the frame does not draw): the camera's frame update is compared
+        frame.stopAt.push_back(0x00144B50u);
+        frame.stopTargets = &taskFunctions;
+        frame.maxCycles = 6500;
         add(frame);
     }
 }

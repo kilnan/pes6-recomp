@@ -147,6 +147,16 @@ namespace pes6::rewrite
         bool wholeRam = false;
         // bytes it writes through the pointers in a0..a3 (outputs in the caller's frame), checked as declared regions
         uint8_t argOutBytes[4] = {0, 0, 0, 0};
+        // the check stops both legs when they call one of these functions (docs/REWRITE.md §21): for functions whose
+        // tail does I/O (DMA kicks, hardware waits) that the check cannot run twice. The call is dispatched (8 cycles,
+        // the dispatch history) and stopped as a checkpoint at that dispatch would stop it (pc = the callee, ra = the
+        // return label); the legs are compared there and the game continues from the original's stop. Like the windowed
+        // check, a run with these stops is not the reference run (the scheduler's round trip costs cycles).
+        std::vector<uint32_t> stopAt;
+        // ... and these, read from the state at entry (e.g. the functions of a task list)
+        void (*stopTargets)(const uint8_t *rdram, std::vector<uint32_t> &out) = nullptr;
+        // more RAM it writes, from the state at entry (e.g. through a pointer in a register argOutBytes does not cover)
+        void (*regionsFor)(const uint8_t *rdram, const R5900Context *ctx, std::vector<Region> &out) = nullptr;
     };
 
     // pes6_rewrite.cpp: the registry and the switches. installRewrites runs before the other overrides
@@ -163,4 +173,5 @@ namespace pes6::rewrite
     void add2dRewrites();    // game_2d.cpp
     void addSceneRewrites(); // game_scene.cpp
     void addLibmRewrites();  // game_libm.cpp
+    void addBallRewrites();  // game_ball.cpp
 }

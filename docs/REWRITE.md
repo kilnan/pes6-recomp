@@ -531,8 +531,8 @@ Gruppo `libm` (`game_libm.cpp`), dopo la correzione della mappa (§10).
 | Indirizzo | Nome | Modo | Note |
 |---|---|---|---|
 | `0x119770` | `Pes6Libm_logf` | foglia, senza checkpoint | newlib `ef_log.c` (niente denormali, esponente massimo normale): x = 2^k(1+f); f piccolo: k·ln2 − (f − f²(1/2 − f/3)); altrimenti s = f/(2+f) e il polinomio Lg1..Lg7, con la correzione f²/2 quando la mantissa supera 1,5. Zero e denormali: la parola a `0x3C49B4`; negativo: (x−x)/0 con il flag di divisione per zero. Impronta: v0, v1, a0-a2, at con l'ultima costante, f0-f12 (f12 diventa f), f9 = k, f10 = s, la condizione di FCR31 solo nel ramo `c.eq.s` |
-| `0x11C2B8` | `Pes6Libm_kernel_tanf` | riprendibile, **scritta ma non registrata** | `kf_tan.c`: piegatura a π/4 − \|x\| sopra 0,6744, polinomio T[0..12] dalla tabella `0x3C4FC0`, ramo −1/tan con la parte bassa |
-| `0x11D550` | `Pes6Libm_tanf` | riprendibile, `wholeRam`, **scritta ma non registrata** | \|x\| ≤ π/4: kernel(x, 0, 1); altrimenti `rem_pio2f` `0x11A318` (234 istruzioni, lasciata all'originale) e kernel(y0, y1, 1 − 2(n&1)) |
+| `0x11C2B8` | `Pes6Libm_kernel_tanf` | riprendibile (registrata il 1/12, §23) | `kf_tan.c`: piegatura a π/4 − \|x\| sopra 0,6744, polinomio T[0..12] dalla tabella `0x3C4FC0`, ramo −1/tan con la parte bassa |
+| `0x11D550` | `Pes6Libm_tanf` | riprendibile, `wholeRam` (registrata il 1/12, §23) | \|x\| ≤ π/4: kernel(x, 0, 1); altrimenti `rem_pio2f` `0x11A318` (234 istruzioni, lasciata all'originale) e kernel(y0, y1, 1 − 2(n&1)) |
 
 **Verifica**: logf, base, 5.195 chiamate confrontate su 5.197, **0 differenze** (anche il ramo oltre il vecchio
 taglio a `0x1199C0`); `PES6_REWRITE=libm`: tutte riscritte, `[statehash]` identico al riferimento nuovo. Costo 721 →
@@ -545,6 +545,7 @@ campo visivo).
 rifatti): **IDENTICO**.
 
 ## 20. Prossimi gruppi, in ordine
+<!--SEC20-->
 
 1. **Copertura dell'HUD**: il fischio finale e i supplementari (§12: lo script si ferma al secondo gol).
 2. **Fermare le due gambe a un'etichetta** prima dell'I/O (la testa di `0x142ED0`/`0x1428B0`, i dispatcher del §18):
@@ -553,3 +554,76 @@ rifatti): **IDENTICO**.
    camera).
 4. **Liste 2D, il resto** (§17): `0x1EC650` (ricorsiva), `0x1ECAA0` e `0x1EC140` (semafori del kernel, registri).
 5. Piccoli: la nebbia `0x129ED0`/`0x129FD0`.
+
+## 21. Il confronto fermato a una chiamata (`Rewrite::stopAt`, 1/12)
+
+Per le funzioni la cui coda fa I/O (pacchetti DMA, attese sull'hardware) che il confronto non può eseguire due volte
+(§3 punto 7): la riscrittura dichiara le funzioni dove fermarsi (`stopAt`, o `stopTargets` calcolate dallo stato
+d'ingresso). Durante ciascuna gamba le loro voci nella tabella puntano a `stopHere`: il dispatch ha già addebitato la
+chiamata (8 cicli, la cronologia) e messo pc = chiamato, ra = l'etichetta di ritorno, esattamente come li lascia un
+checkpoint in quel dispatch; `stopHere` rende dispari il pc (mai un pc del gioco), così il dispatch dice "fermata" e
+ogni chiamante ritorna a sua volta fino al confronto. Le due gambe si confrontano lì ("where both stopped"), poi il gioco
+prosegue dalla fermata dell'originale con il pc del chiamato: lo scheduler lo esegue e risale la pila come dopo un
+checkpoint. Come la finestra del §16 la run di verifica non è più quella di riferimento (i rimbalzi nello scheduler),
+ma ogni confronto resta valido. Riga `[rewrite]`: `stopped at a call N`. Serve anche `Rewrite::regionsFor` (regioni
+scritte calcolate dai registri d'ingresso, per i puntatori che `argOutBytes` non copre, es. t1).
+
+Trovati facendolo: `lookupFunction` scrive nella cronologia dei dispatch (la sostituzione delle voci va fatta
+salvandola); un'uscita non dichiarata e non ripristinata fa vedere alla gamba riscritta le scritture dell'originale
+(il record del modello +0x24, OR dei bit del test: `v1` diverso "solo nei registri scratch").
+
+| Indirizzo | Nome | Modo | Fermata del confronto |
+|---|---|---|---|
+| `0x142ED0` / `0x1428B0` | `Pes6Model_Draw_Head` / `Draw2_Head` (gruppo `drawhead`) | riprendibile, la coda all'originale (`continueInOriginal`) | `0x142630` (contesto chiuso, modello scartato) o `0x142320` (il disegno) |
+| `0x17A3C0` | `Pes6Scene_Dispatch` (§18) | come prima | il gestore della scena: si confronta la scelta |
+| `0x120E80` | `Pes6Task_RunFrame` (§18) | come prima | il primo task della lista (`stopTargets`: le funzioni dei nodi di `0x3FAE50`) o `0x144B50`: si confronta la camera per frame `0x1A4150` |
+
+La testa di `0x142ED0`/`0x1428B0`: `0x1426C0` (il contesto di disegno dal ring, gp−23412; l'allocatore `0x1398B0` legge
+solo `VIF1_MARK`, quindi si può eseguire due volte), la copia di `DrawProjection` (`0x4FDFD0..0x4FE078`, 10 quadword e
+una doubleword, nello stesso ordine di `lq`/`sq`) nel contesto +0x90..+0x140, `0x1423D0` e `0x1420F0` attraverso la
+tabella, poi il ramo; `0x1428B0` scrive gp−23408 = 1 prima di `0x142320`. gp di questo ELF = `0x3EF370`.
+
+**Verifica, run base** (`PES6_REWRITE_VERIFY=drawhead,scene` con `PES6_REWRITE_VERIFY_WINDOW=1`): `0x142ED0` 19.013 chiamate
+confrontate su 20.543 (16.918 fermate alla chiamata, 2.095 a fine finestra), `0x1428B0` 6.870 su 7.429, `0x17A3C0`
+4.755 (prima del §21: non confrontabile), `0x120E80` 4.492: **0 differenze** in tutte le classi.
+`PES6_REWRITE=drawhead`: `[statehash]` identico al riferimento su tutti i campioni (`0x1428B0` 7.369 finite nella
+riscrittura e nella coda, `0x142ED0` tutte riprese dalla coda all'originale, che si ferma nell'attesa di VIF1 di
+`0x144470` → `0x142090`). Limite di cicli 16.000 (massimo misurato 12.032: `0x1423D0` con un modello con scheletro);
+senza la finestra il 98% delle chiamate andrebbe al gate.
+
+## 23. tanf e i modi FOV della camera (1/12)
+
+**Chi chiama tanf.** Con l'ingresso dei giocatori (`tools/rewrite_run.sh` con `ENTRANCE=1 PAD=.../mc_to_match.txt`,
+nuova opzione) `0x1A4210` (il costruttore del CameraWork con il campo visivo, chiamato da `0x2A7900` dentro
+`0x2A7040`, e dal `game.ovl` a `0xB9F838`) chiama tanf a `0x1A4304`: focale = 320/tan(fov/2), almeno 200, in
+`0x520578`, che poi `0x1A3940` passa a `SetFocal` (modo 0). I modi FOV di `0x12A110` (`focalMode` = 1/2) invece **non
+li imposta nessuno**: l'unica scrittura di `0x3FB404` nel main è `SetFocal` con 0, nessuna negli overlay disassemblati;
+sono codice morto per il gioco, completati comunque.
+
+**`0x12A110` completa**: modo 1/2 = tanf attraverso la tabella (riprendibile dentro una riscrittura atomica: il gate
+copre tanf con `kTanfCycles` = 2.008 cicli nel costo dallo stato `buildCycles`), con i registri dell'originale alla
+chiamata (i campi della camera caricati in s0-s5, f24 = 1024 + far, f25 = near: il frame di tanf li può salvare), poi
+f23 = 320/tan o 240/tan scritto come focale, e i registri preservati (s0-s5, f23-f25, ra) rimessi. I getter e
+`0x142B80` hanno ora il costo dallo stato (`getterCycles`: con la ricostruzione, anche tanf), e `0x143040` usa
+`buildCycles`.
+
+**`PES6_REWRITE_VERIFY_POKE=<addr>:<1|2|4|f>:<valore>[;...]`** (nuovo, diagnostica): scrive nella RAM prima di ogni
+confronto (prima del gate, che può leggere quei byte), così entrambe le gambe partono da lì: un test dei rami che
+nessuna run raggiunge. La run non è più il gioco; ogni confronto resta valido. (`PES6_STATE_POKE` a inizio frame non
+basta: `0x1A3940` rimette il modo 0 con `SetFocal` prima di ogni ricostruzione.)
+
+**Verifica.**
+- tanf e il kernel registrati (gruppo `libm`). Ingresso, `PES6_REWRITE_VERIFY=libm,camera` fino a vb7.000: tanf 643
+  chiamate confrontate, kernel 217, logf 1.644, la camera intera: **0 differenze**; `PES6_REWRITE=libm,camera` sulla
+  stessa run: `[statehash]` identico al riferimento su tutti i 135 campioni.
+- Modi FOV, run base con `PES6_REWRITE_VERIFY_POKE="3fb404:1:1;3fb0f4:f:0.9;3fb402:1:1"` (modo 1, fov 0,9: il ramo
+  |x| ≤ π/4 di tanf; il byte dirty a 1 fa ricostruire a ogni getter) e `"3fb404:1:2;3fb0f8:f:2.0;3fb402:1:1"` (modo 2,
+  fov/2 = 1,0: il ramo di `rem_pio2f`): **0 differenze** in tutte le funzioni dei gruppi `camera` e `libm`. Modo 1:
+  `0x12A110` 715 chiamate dirette confrontate (più le ricostruzioni dentro i 135 mila confronti dei getter), kernel di
+  tanf 45.458; modo 2: `0x12A110` 91 dirette, getter 21.808, kernel 6.899, tanf 22 dirette (con `rem_pio2f`).
+- **`rewrite_check base user wide`** con `PES6_REWRITE=camera,camframe,hud,cull,list2d,scene,libm,drawhead` (i modi FOV,
+  tanf e la testa dei disegni compresi), riferimenti privati rifatti con la build corrente (il runtime condiviso era
+  cambiato): **IDENTICO** sui tre profili.
+- Trovati: f23 (preservato) va rimesso anche lui; con i limiti fissi dei getter (1.144 cicli) la ricostruzione con
+  tanf andava oltre il gate e l'originale si fermava a metà ("over the bound"): da qui il costo dallo stato.
+

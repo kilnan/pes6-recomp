@@ -466,14 +466,11 @@ namespace pes6::rewrite
     void addLibmRewrites()
     {
         add({"Pes6Libm_logf", "libm", 0x00119770u, &logfLeaf, false, 8, 1, 0, 0, {}});
-        // tanf and its kernel are written but NOT registered: no run so far calls them (0 calls on the base run; the
-        // callers are the camera's FOV modes 0x12A1E8/0x12A234 and 0x1A4304), so they are unverified. Register them
-        // (group "libm") once a run that calls tan exists, and check them there first.
-        (void)&kernelTanf;
-        (void)&tanfCall;
-        // add({"Pes6Libm_kernel_tanf", "libm", 0x0011C2B8u, &kernelTanf, false, 64, 4, 32, 0, {}});
-        // Rewrite tan{"Pes6Libm_tanf", "libm", 0x0011D550u, &tanfCall, false, 4000, 200, 256, 0, {}};
-        // tan.wholeRam = true; // (rem_pio2f, the original, writes y[] in its frame and below)
-        // add(tan);
+        // tanf and its kernel: called by the camera's FOV modes (0x12A1E8/0x12A234 in 0x12A110) and by the camera work
+        // builder 0x1A4210 (0x1A4304: the players' entrance, docs/REWRITE.md §23)
+        add({"Pes6Libm_kernel_tanf", "libm", 0x0011C2B8u, &kernelTanf, false, 64, 4, 32, 0, {}});
+        Rewrite tan{"Pes6Libm_tanf", "libm", 0x0011D550u, &tanfCall, false, 4000, 200, 256, 0, {}};
+        tan.wholeRam = true; // (rem_pio2f, the original, writes y[] in its frame and below)
+        add(tan);
     }
 }

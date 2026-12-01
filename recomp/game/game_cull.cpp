@@ -526,6 +526,114 @@ namespace pes6::rewrite
         }
     }
 
+    namespace
+    {
+        // =============================================================================================================
+        // 0x142ED0 Pes6Model_Draw / 0x1428B0 (its twin for the second pass, docs/REWRITE.md §21): the head, up to the first
+        // call that sends packets. a0 = model, a1 = draw record, a2 = local matrix, t1 (0x142ED0) or a1 (0x1428B0) =
+        // the record passed down.
+        //   0x1426C0: the draw context from the packet ring (gp-23412; the ring allocator only reads VIF1_MARK)
+        //   context +0x90..+0x140 = DrawProjection (0x4FDFD0..0x4FE078: 10 quadwords and a doubleword)
+        //   0x1423D0 the matrices, 0x1420F0 the cull test; culled -> 0x142630 (the context closed), else (0x1428B0:
+        //   gp-23408 = 1) 0x142320 and the draw: the rest to the original from the return label of that call.
+        // The differential check stops both legs at 0x142630 / 0x142320 (Rewrite::stopAt): the tail kicks DMA.
+        constexpr uint32_t kGpBase = 0x003EF370u; // gp in this ELF (0x100198: 0x3F0000 - 3216)
+        constexpr uint32_t kDrawProjection = 0x004FDFD0u;
+        template <bool kTwin>
+        Result modelDrawHead(Guest &g)
+        {
+            constexpr uint32_t base = kTwin ? 0x001428B0u : 0x00142ED0u;
+            constexpr auto at = [](uint32_t off) { return base + off; }; // (the two share the layout up to the branch)
+            R5900Context *c = g.ctx();
+            const uint32_t sp = g.sp() - 80u;
+            if (!Guest::isPlainRam(sp, 80u))
+                return Result::Declined;
+            SET_GPR_S32(c, 29, int32_t(sp));
+            g.write64(sp + 64, g.reg64(31));
+            g.write128(sp + 48, g.reg128(19));
+            g.write128(sp + 32, g.reg128(18));
+            SET_GPR_U64(c, 19, g.reg64(6)); // s3 = a2
+            g.write128(sp + 16, g.reg128(17));
+            SET_GPR_U64(c, 18, g.reg64(4)); // s2 = a0
+            g.write128(sp + 0, g.reg128(16));
+            SET_GPR_U64(c, 17, g.reg64(5)); // s1 = a1
+            c->branch_pc = at(0x24);
+            c->in_delay_slot = false;
+            SET_GPR_U64(c, 16, g.reg64(kTwin ? 5 : 9)); // (the call's delay slot)
+            if (!g.call(0x001426C0u, at(0x24)))
+                return Result::Resumed;
+            // DrawProjection into the context, in the original's order of loads and stores
+            SET_GPR_S32(c, 4, 0x00500000);
+            SET_GPR_S32(c, 3, 0x00500000);
+            SET_GPR_VEC(c, 24, g.read<__m128i>(kDrawProjection + 0x00));
+            SET_GPR_S32(c, 14, 0x00500000);
+            SET_GPR_VEC(c, 15, g.read<__m128i>(kDrawProjection + 0x10));
+            SET_GPR_S32(c, 13, 0x00500000);
+            const uint32_t ctxp = g.read<uint32_t>(g.reg(28) - 23412u);
+            SET_GPR_S32(c, 2, int32_t(ctxp));
+            for (int r : {12, 11, 10, 9, 8, 7})
+                SET_GPR_S32(c, r, 0x00500000);
+            SET_GPR_U64(c, 6, g.reg64(19));
+            SET_GPR_U64(c, 4, g.reg64(18));
+            SET_GPR_U64(c, 5, g.reg64(16));
+            SET_GPR_S32(c, 3, 0x00500000);
+            if (!Guest::isPlainRam(ctxp, 0x140u)) // (never: the ring; the stores would be I/O otherwise)
+                return g.continueInOriginal(at(0x2C));
+            g.write128(ctxp + 208, g.reg128(24));
+            g.write128(ctxp + 224, g.reg128(15));
+            SET_GPR_VEC(c, 14, g.read<__m128i>(kDrawProjection + 0x60));
+            SET_GPR_VEC(c, 13, g.read<__m128i>(kDrawProjection + 0x70));
+            SET_GPR_VEC(c, 12, g.read<__m128i>(kDrawProjection + 0x80));
+            SET_GPR_VEC(c, 11, g.read<__m128i>(kDrawProjection + 0x90));
+            g.write128(ctxp + 144, g.reg128(14));
+            g.write128(ctxp + 160, g.reg128(13));
+            g.write128(ctxp + 176, g.reg128(12));
+            g.write128(ctxp + 192, g.reg128(11));
+            SET_GPR_VEC(c, 10, g.read<__m128i>(kDrawProjection + 0x20));
+            SET_GPR_VEC(c, 9, g.read<__m128i>(kDrawProjection + 0x30));
+            g.write128(ctxp + 240, g.reg128(10));
+            g.write128(ctxp + 256, g.reg128(9));
+            SET_GPR_VEC(c, 8, g.read<__m128i>(kDrawProjection + 0x40));
+            SET_GPR_VEC(c, 7, g.read<__m128i>(kDrawProjection + 0x50));
+            g.write128(ctxp + 272, g.reg128(8));
+            g.write128(ctxp + 288, g.reg128(7));
+            SET_GPR_U64(c, 3, g.read<uint64_t>(kDrawProjection + 0xA0));
+            c->branch_pc = at(0xBC);
+            c->in_delay_slot = false;
+            g.write64(ctxp + 312, g.reg64(3)); // (the call's delay slot)
+            if (!g.call(0x001423D0u, at(0xBC)))
+                return Result::Resumed;
+            SET_GPR_U64(c, 4, g.reg64(18));
+            c->branch_pc = at(0xC8);
+            c->in_delay_slot = false;
+            SET_GPR_U64(c, 5, g.reg64(16));
+            if (!g.call(0x001420F0u, at(0xC8)))
+                return Result::Resumed;
+            if (g.reg64(2) != 0u) // culled: the context closed
+            {
+                constexpr uint32_t site = kTwin ? 0x001429F4u : 0x00143010u;
+                if (!g.call(0x00142630u, site))
+                    return Result::Resumed;
+                return g.continueInOriginal(site + 8u);
+            }
+            constexpr uint32_t site = at(kTwin ? 0xE4 : 0xDC); // jal 0x142320
+            if (kTwin)
+            {
+                SET_GPR_S32(c, 2, 1);
+                SET_GPR_U64(c, 5, g.reg64(16));
+                g.write<uint32_t>(g.reg(28) - 23408u, 1u);
+            }
+            else
+                SET_GPR_U64(c, 5, g.reg64(16));
+            c->branch_pc = site;
+            c->in_delay_slot = false;
+            SET_GPR_U64(c, 4, g.reg64(18)); // (the call's delay slot)
+            if (!g.call(0x00142320u, site))
+                return Result::Resumed;
+            return g.continueInOriginal(site + 8u);
+        }
+    }
+
     void addCullRewrites()
     {
         add({"Pes6Part_BoxCullTest", "cull", 0x00134120u, &partBoxCull, false, 0, 0, 0, 1u << 2, {}});
@@ -544,5 +652,19 @@ namespace pes6::rewrite
                        2 * 8 + 2 * 104 + 7 * 32 + kCameraRebuildCycles, 100, 768, 1u << 2, camera};
         effect.cyclesFor = &effectCullCycles;
         add(effect);
+        // the heads of the model draws: resumable (their callees through the table), the check stops at the first call
+        // that sends packets. Bound: 0x1426C0 + 0x1423D0 (the matrices: up to ~12k cycles with a skinned model) + 0x1420F0
+        for (int twin = 0; twin < 2; ++twin)
+        {
+            Rewrite head{twin ? "Pes6Model_Draw2_Head" : "Pes6Model_Draw_Head", "drawhead", twin ? 0x001428B0u : 0x00142ED0u,
+                         twin ? &modelDrawHead<true> : &modelDrawHead<false>, false, 16000, 4000, 1024, 0,
+                         {{kGfxRing, kGfxRingSize}, {0x004FD000u, 0x1100u}, {kGpBase - 23440u, 48u},
+                          {game::kCameraModule, sizeof(game::CameraModule)}}};
+            head.stopAt = {0x00142630u, 0x00142320u};
+            // the draw record the cull test marks (+0x24): t1 for 0x142ED0, a1 for 0x1428B0
+            head.regionsFor = twin ? +[](const uint8_t *, const R5900Context *c, std::vector<Region> &out) { out.push_back({GPR_U32(c, 5), 40u}); }
+                                   : +[](const uint8_t *, const R5900Context *c, std::vector<Region> &out) { out.push_back({GPR_U32(c, 9), 40u}); };
+            add(head);
+        }
     }
 }

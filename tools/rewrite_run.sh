@@ -5,7 +5,8 @@
 #   tools/rewrite_run.sh <name> [NAME=value ...]
 # The run goes to work/portcheck-rewrite/runs/<name>/ (log.txt, statehash.txt, scenes.txt, rewrite.txt = the
 # [rewrite] lines). Environment: BIN (default work/harness-build-rewrite/pes6_headless), PAD (default the base
-# profile's mc_to_match_noentrance.txt; e.g. work/native/pads/cpu_vs_cpu.txt), EXIT_VB (5200), T (timeout in s, 1500).
+# profile's mc_to_match_noentrance.txt; e.g. work/native/pads/cpu_vs_cpu.txt), EXIT_VB (5200), T (timeout in s, 1500),
+# ENTRANCE (set: the entrance is not skipped).
 # One emulator at a time for all the phase-4 runs: it waits for the lock work/portcheck-rewrite/.lock (the one
 # tools/rewrite_check.sh's copy of port_check takes). Stops if less than 4 GB are free or the user is playing.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,6 +14,7 @@ NAME="$1"; [ -n "$NAME" ] || { echo "usage: $0 <name> [NAME=value ...]"; exit 2;
 shift
 BIN="${BIN:-$ROOT/work/harness-build-rewrite/pes6_headless}"
 PAD="${PAD:-$ROOT/recomp/harness/pad/mc_to_match_noentrance.txt}"
+case "$PAD" in /*) ;; *) PAD="$ROOT/$PAD" ;; esac # (the run starts in its own folder)
 EXIT_VB="${EXIT_VB:-5200}"
 T="${T:-1500}"
 [ -x "$BIN" ] || { echo "no build at $BIN"; exit 2; }
@@ -42,7 +44,9 @@ rm -rf "$D"; mkdir -p "$D"
 cp -R "$ROOT/work/optsave/cards/good" "$D/mc0"
 unset PES6_REWRITE PES6_REWRITE_VERIFY PS2X_REALTIME
 export PS2X_AUDIO=0 PS2X_MC_ROOT="$D/mc0" PS2X_VBLANK_HZ=50 PS2X_GS_BACKEND=metal PS2X_DETERMINISTIC=1
-export PS2X_STATE_HASH_EVERY=50 PS2X_EXIT_AT_VB=$EXIT_VB PES6_SCENE_LOG=1 PES6_SKIP_INTRO=1 PES6_SKIP_ENTRANCE=1
+export PS2X_STATE_HASH_EVERY=50 PS2X_EXIT_AT_VB=$EXIT_VB PES6_SCENE_LOG=1 PES6_SKIP_INTRO=1
+# ENTRANCE=1: the players' entrance is played (with a pad script that waits for it, e.g. mc_to_match.txt)
+[ -n "$ENTRANCE" ] || export PES6_SKIP_ENTRANCE=1
 export PS2X_PAD_SCRIPT="$PAD" PS2X_VU1_AOT="$ROOT/work/vu1aot/vu1_aot.dylib" PES6_GS_RENDERER=fast PS2X_GS_RENDERER=fast
 for kv in "$@"; do export "$kv"; done
 start=$(date +%s)
