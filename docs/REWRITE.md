@@ -740,6 +740,11 @@ run senza interruttori: **`[statehash]` identico su tutti i 1.257 campioni**. Ch
 dappertutto), 23 + ~20 volte per tick: in partita la run di verifica va a ~1,5 vblank/s. Per questo la verifica
 chiamata per chiamata copre un tratto di partita (sotto) e la partita intera è garantita dallo `[statehash]`.
 
+**Verifica CPU contro CPU** (`cpu_vs_cpu_full.txt`, `PES6_REWRITE_VERIFY=actions,motion,ai` con la finestra, fermata a
+vb13.046 per la lentezza: ~6.600 vblank di partita dal calcio d'inizio): `0xACFAB0` 106.391 chiamate confrontate su
+115.069 (42.770 fermate a fine finestra), `0x96F290` 1.036 su 1.898, `0x9B3480` 338.816, `0x9B3070` 596.776, `0x9B30B0`
+509.845, `0x9B32D0` 49.579, `0x9B3220` 26.159, `0xA13E50` 29.433, `0xB00970` 3.323: **0 differenze** in tutte le classi.
+
 **`rewrite_check base user wide`** con `PES6_REWRITE=all` (55 riscritture: tutte le precedenti più azioni, movimento e
 AI, `0xA70990` compresa), riferimenti privati del 1/12 (stessa build con gli interruttori spenti): **IDENTICO** sui tre profili.
 
@@ -754,5 +759,6 @@ Gruppo `ai` (`recomp/game/game_ai.cpp`); mappa in **`docs/GAME_AI.md`**.
 |---|---|---|---|
 | `0x96F290` | `Pes6Ai_PlayerTick` | riprendibile, `wholeRam` | palle ferme della coppia del lato, comandi azzerati, `0x96B070`, i tre canali `0x9143D0`, posizionamento a turno (`div`/`divu` con la semantica del codice generato), presa di controllo in classe 7, scelta e comportamento della decisione +0x1DD dalla tabella `0xCA9DF0` (56 voci, lette dalla RAM, `Declined` se una non è nota) |
 
-**Verifica, run base**: 185 chiamate confrontate su 327 (la partita comincia tardi), **0 differenze**; la copertura vera
-è la partita CPU contro CPU (sotto).
+**Verifica**: run base 185 chiamate confrontate su 327 (la partita comincia tardi), CPU contro CPU fino a vb13.046
+1.036 su 1.898 (§25), **0 differenze**; partita CPU contro CPU intera con `PES6_REWRITE=all`: 167.415 chiamate
+riscritte, `[statehash]` identico su tutti i 1.257 campioni (§25).
