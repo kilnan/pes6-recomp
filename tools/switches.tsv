@@ -298,8 +298,10 @@ PS2X_SAVESTATE_SCRIPT	diagnostica	spento	`=<vb>:save,<vb>:load,...`: salvataggi 
 PS2X_SCHED_TRACE_AFTER	diagnostica	spento	`=<vblank>`: logga i 300 dispatch successivi a quel vblank.
 PS2X_SCHED_TRACE_LIVELOCK	diagnostica	spento	Logga fino a 300 dispatch quando lo stesso dispatch si ripete 2000 volte (livelock).
 PS2X_SNAP_TEST	diagnostica	spento	`=<N>:<K>[:<giri>]`: salva al vblank N e ricarica a N+K (test dei save state).
+PS2X_SPU2	prova	fast	Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12).
 PS2X_SPU2_ADMA_DUMP	diagnostica	spento	`=<file>`: scrive l'ingresso AutoDMA grezzo della SPU2.
 PS2X_SPU2_NOREVERB	prova	spento	Spegne il riverbero della SPU2.
+PS2X_SPU2_PROF	diagnostica	spento	Una riga `[spu2:prof]` per secondo di suono (tempo host della SPU2 e del sink, blocchi, voci, hash dell'uscita) e una `[spu2:reads]` ogni 100.000 letture dei registri (hash di cosa l'IOP ha letto e a quale campione): per confrontare fast e ref.
 PS2X_SPU2_TRACE	diagnostica	spento	Traccia della SPU2.
 PS2X_SPU2_TRACE_REGS	diagnostica	spento	Traccia degli accessi ai registri SPU2.
 PS2X_STATE_DUMP_AT	diagnostica	spento	`=<vblank>[,...]`: scrive ee_ram_<vblank>.bin nella cartella di lavoro.

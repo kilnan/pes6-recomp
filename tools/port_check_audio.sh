@@ -46,7 +46,11 @@ if [ "$(basename "$0")" = port_check_audio.sh ]; then
     BIN="${BIN:-$ROOT/work/harness-build/pes6_headless}"
     free_kb=$(df -k "$ROOT" | awk 'NR==2{print $4}')
     [ "$free_kb" -lt 4194304 ] && { echo "less than 4 GB free: stop"; exit 2; }
-    if pgrep -f 'PES 6.app/Contents/MacOS/pes6-game' >/dev/null; then echo "the user is playing (PES 6.app): stop"; exit 2; fi
+    # the user playing = PES 6.app's game process not started by a scripted run (those sit under a perl timeout guard);
+    # the same test as tools/rewrite_run.sh (pgrep -f on the path also matched other shells' command lines)
+    for p in $(pgrep -x pes6-game); do
+        ps -o command= -p "$(ps -o ppid= -p "$p" | tr -d ' ')" 2>/dev/null | grep -q '^perl' || { echo "the user is playing (PES 6.app): stop"; exit 2; }
+    done
     EXIT_VB=${AUDIO_EXIT_VB:-5400}
     game_env() {
         ISO="$(ls "$ROOT"/disc/*.iso | head -1)"

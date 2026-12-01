@@ -230,10 +230,10 @@ index d37a0de..7726d90 100644
                      }
 diff --git a/ps2xIOP/src/emulator/spu2/spu2.cpp b/ps2xIOP/src/emulator/spu2/spu2.cpp
 new file mode 100644
-index 0000000..0a73237
+index 0000000..c02b2f6
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/spu2/spu2.cpp
-@@ -0,0 +1,870 @@
+@@ -0,0 +1,1373 @@
 +// pes6-recomp audio: register-level SPU2 emulation. See spu2.h.
 +//
 +// Sources for the behaviour: the PS1 SPU (whose voice, envelope, ADPCM and reverb design the SPU2 keeps; register
@@ -248,13 +248,28 @@ index 0000000..0a73237
 +//
 +// Switches: PS2X_AUDIO=0 (no SPU2 at all: registers are plain storage as before), PS2X_SPU2_NOREVERB=1,
 +// PS2X_SPU2_TRACE=1 (key-ons, DMA, a status line every 10 s of sound), PS2X_SPU2_TRACE_REGS=1 (register accesses,
-+// ENVX polling left out), PS2X_SPU2_ADMA_DUMP=<file> (raw AutoDMA input as the IOP sent it).
++// ENVX polling left out), PS2X_SPU2_ADMA_DUMP=<file> (raw AutoDMA input as the IOP sent it),
++// PS2X_SPU2=ref (the per-sample reference; default fast, below), PS2X_SPU2_PROF=1 (a line per second of sound: host time,
++// blocks, hash of the output; a line every 100000 register reads: hash of what the IOP read and at which sample).
++//
++// Fast mode (pes6-recomp phase 3d, docs/IOP_AUDIO.md §12): the same arithmetic as the reference, so the same samples,
++// the same register values and the same DMA pacing, but made later and in blocks. advanceTo only counts the samples due;
++// they are made when something could tell the difference: a register write or a DMA (all pending samples first, then
++// the access, as the reference sees it), a read of ENVX/VOLX/NAX (that voice alone catches up: voices do not depend on
++// each other without noise or pitch modulation), a read of ENDX/MVOLX/IRQINFO, an enabled SPU2 interrupt (every
++// advanceTo), a host source of the AutoDMA input (end of each IOP run: it reads EE memory), a reset, or 256 pending
++// samples. A block is made voice by voice (state in registers, fixed volumes once), then the core mixers sample by
++// sample; the reverb's offsets are reduced once per block. Noise or pitch modulation: the reference's per-sample mixer
++// for that block. Differences from the reference: the sink gets larger blocks (up to 5 ms later), the samples pending
++// when the process exits are not made, and a voice that plays from a reverb work area would read it before that block's
++// reverb writes (never seen; counted and said in the log).
 +#include "spu2.h"
 +
 +#include "ps2x/iop/spu2_output.h"
 +
 +#include <algorithm>
 +#include <atomic>
++#include <chrono>
 +#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
@@ -308,6 +323,46 @@ index 0000000..0a73237
 +
 +    constexpr int32_t kFilterPos[5] = {0, 60, 115, 98, 122};
 +    constexpr int32_t kFilterNeg[5] = {0, 0, -52, -55, -60};
++
++    inline uint64_t profNow()
++    {
++        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                                         std::chrono::steady_clock::now().time_since_epoch())
++                                         .count());
++    }
++
++    inline void fnv(uint64_t &h, uint64_t v)
++    {
++        for (int i = 0; i < 4; ++i)
++        {
++            h ^= (v >> (i * 16)) & 0xFFFFu;
++            h *= 0x100000001b3ull;
++        }
++    }
++
++    // 4-point Hermite between y1 and y2 (the one expression both modes use, so the float rounding is the same)
++    inline int32_t hermite(uint32_t counter, int16_t h0, int16_t h1, int16_t h2, int16_t h3)
++    {
++        const float t = static_cast<float>(counter) * (1.0f / 4096.0f);
++        const float y0 = h0, y1 = h1, y2 = h2, y3 = h3;
++        const float c1 = 0.5f * (y2 - y0);
++        const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
++        const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
++        return static_cast<int32_t>(((c3 * t + c2) * t + c1) * t + y1);
++    }
++
++    // reverb work area of one core, read once per block (the registers do not change inside a block)
++    struct RevBlock
++    {
++        bool on = false;
++        uint32_t esa = 0, size = 0;
++        // offsets already reduced modulo size
++        uint32_t mLSAME, mRSAME, dLSAME, dRSAME, mLDIFF, mRDIFF, dLDIFF, dRDIFF, mLSAME1, mRSAME1, mLDIFF1, mRDIFF1;
++        uint32_t mLCOMB1, mRCOMB1, mLCOMB2, mRCOMB2, mLCOMB3, mRCOMB3, mLCOMB4, mRCOMB4;
++        uint32_t mLAPF1, mRAPF1, mLAPF2, mRAPF2, mLAPF1b, mRAPF1b, mLAPF2b, mRAPF2b;
++        int32_t vIIR, vCOMB1, vCOMB2, vCOMB3, vCOMB4, vWALL, vAPF1, vAPF2, vLIN, vRIN, vLOUT, vROUT;
++    };
++    thread_local RevBlock g_rev[2];
 +}
 +
 +extern "C" void ps2x_spu2_set_sink(ps2x_spu2_sink_fn fn, void *user)
@@ -354,13 +409,22 @@ index 0000000..0a73237
 +        m_trace = std::getenv("PS2X_SPU2_TRACE") != nullptr;
 +        m_traceRegs = std::getenv("PS2X_SPU2_TRACE_REGS") != nullptr;
 +        m_noReverb = std::getenv("PS2X_SPU2_NOREVERB") != nullptr;
++        {
++            const char *mode = std::getenv("PS2X_SPU2");
++            m_fast = mode == nullptr || std::strcmp(mode, "ref") != 0;
++        }
++        m_prof = std::getenv("PS2X_SPU2_PROF") != nullptr;
++        if (m_prof)
++            std::fprintf(stderr, "[spu2:prof] mode=%s\n", m_fast ? "fast" : "ref");
 +        reset();
 +    }
 +
 +    void Spu2::reset()
 +    {
++        sync(); // the reference made these samples (with the state before the reset) at its last advanceTo
 +        std::fill(m_ram.begin(), m_ram.end(), uint16_t{0});
 +        m_regs.fill(0);
++        m_special = -1;
 +        for (Core &core : m_cores)
 +            core = Core{};
 +        m_tsa.fill(0);
@@ -371,14 +435,44 @@ index 0000000..0a73237
 +        m_irqInfo = 0;
 +        m_out.clear();
 +        m_samples = 0;
++        m_pending = 0;
 +    }
 +
 +    // ---------------------------------------------------------------- registers
 +
 +    uint16_t Spu2::read16(uint32_t phys)
 +    {
++        if (m_pending != 0u)
++        {
++            // only what the sound making changes needs the pending samples: a voice's ENVX/VOLXL/VOLXR/NAX (that voice
++            // alone), ENDX, MVOLX, IRQINFO; the rest are plain registers
++            const uint32_t off = (phys - RegBase) & 0x7FEu;
++            const uint32_t r = off & 0x3FFu;
++            if (off < 0x760u && r < 0x180u)
++            {
++                if ((r & 0xFu) >= 0xAu)
++                    catchUpVoice(static_cast<int>(off >> 10), static_cast<int>(r >> 4));
++            }
++            else if (off < 0x760u && r >= 0x1C0u && r < 0x2E0u)
++            {
++                const uint32_t field = (r - 0x1C0u) % 0xCu;
++                if (field == 8u || field == 0xAu)
++                    catchUpVoice(static_cast<int>(off >> 10), static_cast<int>((r - 0x1C0u) / 0xCu));
++            }
++            else if ((off < 0x760u && (r == 0x340u || r == 0x342u)) || (off >= 0x760u && off < 0x7B0u) || off == 0x7C2u)
++                renderPending();
++        }
 +        const uint16_t value = read16Impl(phys);
 +        const uint32_t traceOff = phys - RegBase;
++        if (m_prof)
++        {
++            // what the IOP read and when (in samples): the same in both modes
++            const uint64_t at = m_samples + m_pending;
++            fnv(m_readHash, (at << 32) | (static_cast<uint64_t>(traceOff) << 16) | value);
++            if (++m_profReads % 100000u == 0u)
++                std::fprintf(stderr, "[spu2:reads] n=%llu at=%llu read_hash=%016llx\n", static_cast<unsigned long long>(m_profReads),
++                             static_cast<unsigned long long>(at), static_cast<unsigned long long>(m_readHash));
++        }
 +        if (m_traceRegs && m_regTraceCount < 200000u && !(((traceOff & 0x3FFu) < 0x180u) && (traceOff & 0xFu) == 0xAu && traceOff < 0x760u))
 +        {
 +            ++m_regTraceCount;
@@ -449,6 +543,12 @@ index 0000000..0a73237
 +
 +    void Spu2::write16(uint32_t phys, uint16_t value)
 +    {
++        sync();
++        m_special = -1;
++        if (m_prof)
++        {
++            ++m_profWrites;
++        }
 +        if (m_traceRegs && m_regTraceCount < 200000u)
 +        {
 +            ++m_regTraceCount;
@@ -537,6 +637,7 @@ index 0000000..0a73237
 +
 +    uint64_t Spu2::dmaStart(int core, uint8_t *iopRam, uint32_t iopRamSize, uint32_t madr, uint32_t halfwords, bool toSpu)
 +    {
++        sync();
 +        Core &c = m_cores[core & 1];
 +        m_dmaSeen[core & 1] = true;
 +        madr &= 0x1FFFFFu;
@@ -674,6 +775,24 @@ index 0000000..0a73237
 +        (void)core;
 +        v.nax &= kRamMask & ~7u;
 +        checkIrqAddress(v.nax, 8u);
++        if (m_fast)
++        {
++            // the fast mode decodes a block's voices before that block's reverb writes: same result unless a voice
++            // plays from a reverb work area (never seen; counted, and said once)
++            for (int rc = 0; rc < 2; ++rc)
++            {
++                if ((coreReg(rc, 0x19Au) & 0x80u) == 0u || m_noReverb)
++                    continue;
++                const uint32_t esa = coreAddr(rc, 0x2E0u);
++                const uint32_t eea = ((static_cast<uint32_t>(coreReg(rc, 0x33Cu)) & 0xFu) << 16) | 0xFFFFu;
++                if (eea > esa && v.nax + 8u > esa && v.nax <= eea)
++                {
++                    if (m_profOverlap++ == 0u)
++                        std::fprintf(stderr, "[spu2] warning: a voice plays from the reverb area of core %d (0x%05x): the fast mode may differ from ref\n",
++                                     rc, v.nax);
++                }
++            }
++        }
 +        const uint16_t header = m_ram[v.nax];
 +        int shift = header & 0xF;
 +        if (shift > 12)
@@ -805,6 +924,8 @@ index 0000000..0a73237
 +        dryL = dryR = wetL = wetR = 0;
 +        if (c.activeMask == 0u)
 +            return;
++        if (m_prof)
++            m_profVoiceSamples += static_cast<uint64_t>(__builtin_popcount(c.activeMask));
 +        const uint32_t pmon = coreBits24(core, 0x180u);
 +        const uint32_t non = coreBits24(core, 0x184u);
 +        const uint32_t vmixl = coreBits24(core, 0x188u);
@@ -836,12 +957,7 @@ index 0000000..0a73237
 +            }
 +
 +            // 4-point Hermite between hist[1] and hist[2]
-+            const float t = static_cast<float>(v.counter) * (1.0f / 4096.0f);
-+            const float y0 = v.hist[0], y1 = v.hist[1], y2 = v.hist[2], y3 = v.hist[3];
-+            const float c1 = 0.5f * (y2 - y0);
-+            const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
-+            const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
-+            int32_t sample = static_cast<int32_t>(((c3 * t + c2) * t + c1) * t + y1);
++            int32_t sample = hermite(v.counter, v.hist[0], v.hist[1], v.hist[2], v.hist[3]);
 +            sample = clamp16(sample);
 +            if ((non & bit) != 0u)
 +                sample = static_cast<int16_t>(c.noiseLevel);
@@ -1057,8 +1173,33 @@ index 0000000..0a73237
 +            m_cycle = iopCycle;
 +            return;
 +        }
++        if (m_fast)
++        {
++            // where the reference would be after its loop: m_cycle + m_pending samples
++            const uint64_t at = m_cycle + m_pending * CyclesPerSample;
++            if (iopCycle < at + CyclesPerSample)
++                return;
++            if (m_prof)
++                ++m_profAdvance;
++            if (iopCycle - at > 48000u * CyclesPerSample) // the reference's cap, at the same call
++            {
++                renderPending();
++                m_cycle = iopCycle - 48000u * CyclesPerSample;
++            }
++            const uint64_t add = (iopCycle - at) / CyclesPerSample;
++            if (m_pending + add > kBlock) // a voice may have made part of the pending block: that block first
++                renderPending();
++            m_pending += add;
++            // with an SPU2 interrupt enabled a voice can raise it at any sample: made now, as the reference
++            if (m_pending >= kBlock || ((coreReg(0, 0x19Au) | coreReg(1, 0x19Au)) & 0x40u) != 0u)
++                renderPending();
++            return;
++        }
 +        if (iopCycle < m_cycle + CyclesPerSample)
 +            return;
++        const uint64_t t0 = m_prof ? profNow() : 0u;
++        if (m_prof)
++            ++m_profAdvance;
 +        // a huge jump (should not happen; the IOP runs in small batches) is capped at one second
 +        if (iopCycle - m_cycle > 48000u * CyclesPerSample)
 +            m_cycle = iopCycle - 48000u * CyclesPerSample;
@@ -1066,50 +1207,412 @@ index 0000000..0a73237
 +        {
 +            int16_t l, r;
 +            mixSample(l, r);
-+            m_out.push_back(l);
-+            m_out.push_back(r);
-+            const int32_t a = std::max(l < 0 ? -l : l, r < 0 ? -r : r);
-+            m_peak = std::max(m_peak, a);
 +            m_cycle += CyclesPerSample;
-+            ++m_samples;
-+            if (m_trace && m_samples % (48000u * 10u) == 0u)
-+            {
-+                uint32_t active = 0;
-+                for (const Core &c : m_cores)
-+                    active += static_cast<uint32_t>(__builtin_popcount(c.activeMask));
-+                std::fprintf(stderr,
-+                             "[spu2] t=%llus keyons=%llu active=%u dma_hw=%llu adma_hw=%llu adma_underruns=%llu "
-+                             "adma_q=%zu/%zu peak=%d mvol=%04x/%04x\n",
-+                             static_cast<unsigned long long>(m_samples / 48000u), static_cast<unsigned long long>(m_keyOns),
-+                             active, static_cast<unsigned long long>(m_dmaWords), static_cast<unsigned long long>(m_admaWords),
-+                             static_cast<unsigned long long>(m_admaUnderruns), m_cores[0].adma.size(),
-+                             m_cores[1].adma.size(), m_peak, masterReg(1, 0), masterReg(1, 1));
-+                m_peak = 0;
-+            }
-+            if (m_out.size() >= kFlushFrames * 2u)
-+                flush();
++            emitSample(l, r);
 +        }
 +        flush();
++        if (m_prof)
++            m_profNs += profNow() - t0;
++    }
++
++    void Spu2::emitSample(int16_t l, int16_t r)
++    {
++        m_out.push_back(l);
++        m_out.push_back(r);
++        const int32_t a = std::max(l < 0 ? -l : l, r < 0 ? -r : r);
++        m_peak = std::max(m_peak, a);
++        ++m_samples;
++        if (m_prof)
++        {
++            fnv(m_outHash, (static_cast<uint64_t>(static_cast<uint16_t>(l)) << 16) | static_cast<uint16_t>(r));
++            if (m_samples % 48000u == 0u)
++                profLine();
++        }
++        if (m_trace && m_samples % (48000u * 10u) == 0u)
++        {
++            uint32_t active = 0;
++            for (const Core &c : m_cores)
++                active += static_cast<uint32_t>(__builtin_popcount(c.activeMask));
++            std::fprintf(stderr,
++                         "[spu2] t=%llus keyons=%llu active=%u dma_hw=%llu adma_hw=%llu adma_underruns=%llu "
++                         "adma_q=%zu/%zu peak=%d mvol=%04x/%04x\n",
++                         static_cast<unsigned long long>(m_samples / 48000u), static_cast<unsigned long long>(m_keyOns),
++                         active, static_cast<unsigned long long>(m_dmaWords), static_cast<unsigned long long>(m_admaWords),
++                         static_cast<unsigned long long>(m_admaUnderruns), m_cores[0].adma.size(),
++                         m_cores[1].adma.size(), m_peak, masterReg(1, 0), masterReg(1, 1));
++            m_peak = 0;
++        }
++        if (m_out.size() >= kFlushFrames * 2u)
++            flush();
++    }
++
++    void Spu2::profLine()
++    {
++        std::fprintf(stderr,
++                     "[spu2:prof] s=%llu ns=%llu sink_ns=%llu advance=%llu blocks=%llu catchups=%llu voice_samples=%llu "
++                     "fallback=%llu overlap=%llu reads=%llu writes=%llu | out_hash=%016llx\n",
++                     static_cast<unsigned long long>(m_samples / 48000u), static_cast<unsigned long long>(m_profNs),
++                     static_cast<unsigned long long>(m_profSinkNs), static_cast<unsigned long long>(m_profAdvance),
++                     static_cast<unsigned long long>(m_profBlocks), static_cast<unsigned long long>(m_profCatchUps),
++                     static_cast<unsigned long long>(m_profVoiceSamples),
++                     static_cast<unsigned long long>(m_profFallback), static_cast<unsigned long long>(m_profOverlap),
++                     static_cast<unsigned long long>(m_profReads), static_cast<unsigned long long>(m_profWrites),
++                     static_cast<unsigned long long>(m_outHash));
++    }
++
++    // ---------------------------------------------------------------- fast mode
++
++    void Spu2::renderPending()
++    {
++        const uint64_t t0 = m_prof ? profNow() : 0u;
++        while (m_pending != 0u)
++        {
++            const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(m_pending, kBlock));
++            renderBlock(n);
++            m_pending -= n;
++            m_cycle += static_cast<uint64_t>(n) * CyclesPerSample;
++        }
++        flush();
++        if (m_prof)
++        {
++            m_profNs += profNow() - t0;
++            ++m_profBlocks;
++        }
++    }
++
++    bool Spu2::blockIsSpecial()
++    {
++        // PMON/NON only change with a register write, which makes the pending samples first: kept until then
++        if (m_special < 0)
++            m_special = (((coreBits24(0, 0x180u) | coreBits24(1, 0x180u)) & ~1u) | coreBits24(0, 0x184u) | coreBits24(1, 0x184u)) != 0u ? 1 : 0;
++        return m_special != 0;
++    }
++
++    void Spu2::endOfRun()
++    {
++        if (m_pending != 0u && (g_input[0] != nullptr || g_input[1] != nullptr))
++            renderPending();
++    }
++
++    // A voice's state was read (ENVX, VOLX, NAX): that voice alone makes its part of the pending block, the others and
++    // the core mixers wait. The voices do not depend on each other (no noise, no pitch modulation: else everything).
++    void Spu2::catchUpVoice(int core, int index)
++    {
++        if (m_pending > kBlock || blockIsSpecial())
++        {
++            renderPending();
++            return;
++        }
++        uint16_t &done = m_voiceDone[core][index];
++        if (done >= m_pending)
++            return;
++        if ((m_cores[core].activeMask & (1u << index)) != 0u)
++            renderVoice(core, index, done, static_cast<uint32_t>(m_pending));
++        done = static_cast<uint16_t>(m_pending);
++        if (m_prof)
++            ++m_profCatchUps;
++    }
++
++    void Spu2::renderBlock(uint32_t n)
++    {
++        if (blockIsSpecial())
++        {
++            // noise or pitch modulation: voices depend on each other sample by sample
++            for (uint32_t s = 0; s < n; ++s)
++            {
++                int16_t l, r;
++                mixSample(l, r);
++                emitSample(l, r);
++            }
++            if (m_prof)
++                m_profFallback += n;
++            return;
++        }
++        for (int core = 0; core < 2; ++core)
++        {
++            const uint32_t mask = m_cores[core].activeMask;
++            for (int i = 0; i < 24; ++i)
++            {
++                uint16_t &done = m_voiceDone[core][i];
++                if ((mask & (1u << i)) != 0u && done < n)
++                    renderVoice(core, i, done, n);
++                done = 0;
++            }
++        }
++        for (int core = 0; core < 2; ++core)
++        {
++            RevBlock &rb = g_rev[core];
++            rb.on = false;
++            if ((coreReg(core, 0x19Au) & 0x80u) == 0u || m_noReverb)
++                continue;
++            const uint32_t esa = coreAddr(core, 0x2E0u);
++            const uint32_t eea = ((static_cast<uint32_t>(coreReg(core, 0x33Cu)) & 0xFu) << 16) | 0xFFFFu;
++            if (eea <= esa)
++                continue;
++            const uint32_t size = eea - esa + 1u;
++            rb.on = true;
++            rb.esa = esa;
++            rb.size = size;
++            auto off = [&](int i) -> uint32_t
++            {
++                const uint32_t r = 0x2E4u + static_cast<uint32_t>(i) * 4u;
++                return ((static_cast<uint32_t>(coreReg(core, r)) & 0xFu) << 16) | coreReg(core, r + 2u);
++            };
++            auto vol = [&](uint32_t index) -> int32_t
++            {
++                return static_cast<int16_t>(masterReg(core, index));
++            };
++            const uint32_t minus1 = size - 1u;
++            const uint32_t apf1Back = size - (off(0) % size);
++            const uint32_t apf2Back = size - (off(1) % size);
++            rb.mLSAME = off(2) % size;
++            rb.mRSAME = off(3) % size;
++            rb.mLCOMB1 = off(4) % size;
++            rb.mRCOMB1 = off(5) % size;
++            rb.mLCOMB2 = off(6) % size;
++            rb.mRCOMB2 = off(7) % size;
++            rb.dLSAME = off(8) % size;
++            rb.dRSAME = off(9) % size;
++            rb.mLDIFF = off(10) % size;
++            rb.mRDIFF = off(11) % size;
++            rb.mLCOMB3 = off(12) % size;
++            rb.mRCOMB3 = off(13) % size;
++            rb.mLCOMB4 = off(14) % size;
++            rb.mRCOMB4 = off(15) % size;
++            rb.dLDIFF = off(16) % size;
++            rb.dRDIFF = off(17) % size;
++            rb.mLAPF1 = off(18) % size;
++            rb.mRAPF1 = off(19) % size;
++            rb.mLAPF2 = off(20) % size;
++            rb.mRAPF2 = off(21) % size;
++            rb.mLSAME1 = (off(2) + minus1) % size;
++            rb.mRSAME1 = (off(3) + minus1) % size;
++            rb.mLDIFF1 = (off(10) + minus1) % size;
++            rb.mRDIFF1 = (off(11) + minus1) % size;
++            rb.mLAPF1b = (off(18) + apf1Back) % size;
++            rb.mRAPF1b = (off(19) + apf1Back) % size;
++            rb.mLAPF2b = (off(20) + apf2Back) % size;
++            rb.mRAPF2b = (off(21) + apf2Back) % size;
++            rb.vIIR = vol(10);
++            rb.vCOMB1 = vol(11);
++            rb.vCOMB2 = vol(12);
++            rb.vCOMB3 = vol(13);
++            rb.vCOMB4 = vol(14);
++            rb.vWALL = vol(15);
++            rb.vAPF1 = vol(16);
++            rb.vAPF2 = vol(17);
++            rb.vLIN = vol(18);
++            rb.vRIN = vol(19);
++            rb.vLOUT = static_cast<int16_t>(masterReg(core, 2));
++            rb.vROUT = static_cast<int16_t>(masterReg(core, 3));
++        }
++        for (uint32_t s = 0; s < n; ++s)
++        {
++            int32_t extL = 0, extR = 0;
++            for (int core = 0; core < 2; ++core)
++            {
++                // (all zero when no voice played: clamp16(0) = 0, as mixCoreVoices without active voices)
++                const int32_t dryL = clamp16(m_voiceMix[core * 4][s]), dryR = clamp16(m_voiceMix[core * 4 + 1][s]);
++                const int32_t wetL = clamp16(m_voiceMix[core * 4 + 2][s]), wetR = clamp16(m_voiceMix[core * 4 + 3][s]);
++                mixCoreTail(core, dryL, dryR, wetL, wetR, extL, extR);
++            }
++            emitSample(static_cast<int16_t>(extL), static_cast<int16_t>(extR));
++        }
++        for (auto &column : m_voiceMix)
++            std::fill_n(column.data(), n, 0);
++    }
++
++    // One voice over samples [from, to) of the pending block: mixCoreVoices' body for that voice, sample after sample.
++    void Spu2::renderVoice(int core, int index, uint32_t from, uint32_t to)
++    {
++        int32_t *dryL = m_voiceMix[core * 4].data(), *dryR = m_voiceMix[core * 4 + 1].data();
++        int32_t *wetL = m_voiceMix[core * 4 + 2].data(), *wetR = m_voiceMix[core * 4 + 3].data();
++        Core &c = m_cores[core];
++        Voice &v = c.voices[index];
++        const uint32_t bit = 1u << index;
++        const uint16_t *regs = &m_regs[((static_cast<uint32_t>(core) * 0x400u) + static_cast<uint32_t>(index) * 0x10u) >> 1];
++        const uint16_t volL = regs[0], volR = regs[1], adsr1 = regs[3], adsr2 = regs[4];
++        const uint32_t step = regs[2] & 0x3FFFu;
++        const bool toDryL = (coreBits24(core, 0x188u) & bit) != 0u, toWetL = (coreBits24(core, 0x18Cu) & bit) != 0u;
++        const bool toDryR = (coreBits24(core, 0x190u) & bit) != 0u, toWetR = (coreBits24(core, 0x194u) & bit) != 0u;
++        // a fixed volume (bit 15 clear) gives the same VOLX and sweep level at every sample: once per call
++        const bool sweepL = (volL & 0x8000u) != 0u, sweepR = (volR & 0x8000u) != 0u;
++        if (!sweepL)
++            v.volXL = sweepVolume(volL, v.sweepL);
++        if (!sweepR)
++            v.volXR = sweepVolume(volR, v.sweepR);
++        uint32_t s = from;
++        for (; s < to; ++s)
++        {
++            int32_t sample = clamp16(hermite(v.counter, v.hist[0], v.hist[1], v.hist[2], v.hist[3]));
++            envelopeTick(v, adsr1, adsr2);
++            if (v.phase == Phase::Release && v.env <= 0)
++            {
++                v.phase = Phase::Off;
++                v.env = 0;
++                c.activeMask &= ~bit;
++            }
++            const int32_t out = mulVol(sample, v.env);
++            v.out = out;
++            if (sweepL)
++                v.volXL = sweepVolume(volL, v.sweepL);
++            if (sweepR)
++                v.volXR = sweepVolume(volR, v.sweepR);
++            const int32_t l = mulVol(out, v.volXL);
++            const int32_t r = mulVol(out, v.volXR);
++            if (toDryL)
++                dryL[s] += l;
++            if (toDryR)
++                dryR[s] += r;
++            if (toWetL)
++                wetL[s] += l;
++            if (toWetR)
++                wetR[s] += r;
++            v.counter += step;
++            while (v.counter >= 0x1000u && v.phase != Phase::Off)
++            {
++                v.counter -= 0x1000u;
++                advanceSample(core, index, v);
++            }
++            if (v.phase == Phase::Off)
++            {
++                v.out = 0;
++                ++s;
++                break;
++            }
++        }
++        if (m_prof)
++            m_profVoiceSamples += s - from;
++    }
++
++    // mixSample's work for one core after the voices: input, MMIX, reverb, master volume. extL/extR: in = the core 0
++    // output (for core 1), out = this core's output.
++    void Spu2::mixCoreTail(int core, int32_t dryL, int32_t dryR, int32_t wetL, int32_t wetR, int32_t &extL, int32_t &extR)
++    {
++        Core &c = m_cores[core];
++        int32_t inL, inR;
++        readInput(core, inL, inR);
++        inL = mulVol(inL, static_cast<int16_t>(masterReg(core, 6)));
++        inR = mulVol(inR, static_cast<int16_t>(masterReg(core, 7)));
++        if (core == 1)
++        {
++            extL = mulVol(extL, static_cast<int16_t>(masterReg(core, 4)));
++            extR = mulVol(extR, static_cast<int16_t>(masterReg(core, 5)));
++        }
++        const uint16_t mmix = coreReg(core, 0x198u);
++        int32_t tdL = 0, tdR = 0, twL = 0, twR = 0;
++        if (mmix & 0x800u) tdL += dryL;
++        if (mmix & 0x400u) tdR += dryR;
++        if (mmix & 0x200u) twL += wetL;
++        if (mmix & 0x100u) twR += wetR;
++        if (mmix & 0x080u) tdL += inL;
++        if (mmix & 0x040u) tdR += inR;
++        if (mmix & 0x020u) twL += inL;
++        if (mmix & 0x010u) twR += inR;
++        if (mmix & 0x008u) tdL += extL;
++        if (mmix & 0x004u) tdR += extR;
++        if (mmix & 0x002u) twL += extL;
++        if (mmix & 0x001u) twR += extR;
++        int32_t rvL, rvR;
++        reverbFast(core, clamp16(twL), clamp16(twR), rvL, rvR);
++        const int32_t mixL = clamp16(tdL + rvL);
++        const int32_t mixR = clamp16(tdR + rvR);
++        c.mvolXL = sweepVolume(masterReg(core, 0), c.mvolSweepL);
++        c.mvolXR = sweepVolume(masterReg(core, 1), c.mvolSweepR);
++        extL = clamp16(mulVol(mixL, c.mvolXL));
++        extR = clamp16(mulVol(mixR, c.mvolXR));
++    }
++
++    // reverb() with the block's precomputed offsets: same reads and writes in the same order
++    void Spu2::reverbFast(int core, int32_t inL, int32_t inR, int32_t &outL, int32_t &outR)
++    {
++        Core &c = m_cores[core];
++        const RevBlock &rb = g_rev[core];
++        outL = outR = 0;
++        if (!rb.on)
++            return;
++        c.revPhase = !c.revPhase;
++        if (c.revPhase)
++        {
++            c.revInL = inL;
++            c.revInR = inR;
++            outL = (c.revPrevOutL + c.revOutL) >> 1;
++            outR = (c.revPrevOutR + c.revOutR) >> 1;
++            return;
++        }
++        const int32_t mixL = (c.revInL + inL) >> 1;
++        const int32_t mixR = (c.revInR + inR) >> 1;
++        const uint32_t size = rb.size, cur = c.revCur;
++        uint16_t *ram = m_ram.data();
++        auto at = [&](uint32_t om) -> uint32_t
++        {
++            uint32_t x = cur + om; // (cur + offset) % size, with om = offset % size
++            if (x >= size)
++                x -= size;
++            if (x >= size)
++                x %= size;
++            return (rb.esa + x) & kRamMask;
++        };
++        auto rd = [&](uint32_t om) -> int32_t
++        {
++            return static_cast<int16_t>(ram[at(om)]);
++        };
++        auto wr = [&](uint32_t om, int32_t value)
++        {
++            ram[at(om)] = static_cast<uint16_t>(clamp16(value));
++        };
++        const int32_t vIIR = rb.vIIR, vWALL = rb.vWALL, vAPF1 = rb.vAPF1, vAPF2 = rb.vAPF2;
++        const int32_t lin = mulVol(mixL, rb.vLIN);
++        const int32_t rin = mulVol(mixR, rb.vRIN);
++        wr(rb.mLSAME, mulVol(lin + mulVol(rd(rb.dLSAME), vWALL) - rd(rb.mLSAME1), vIIR) + rd(rb.mLSAME1));
++        wr(rb.mRSAME, mulVol(rin + mulVol(rd(rb.dRSAME), vWALL) - rd(rb.mRSAME1), vIIR) + rd(rb.mRSAME1));
++        wr(rb.mLDIFF, mulVol(lin + mulVol(rd(rb.dRDIFF), vWALL) - rd(rb.mLDIFF1), vIIR) + rd(rb.mLDIFF1));
++        wr(rb.mRDIFF, mulVol(rin + mulVol(rd(rb.dLDIFF), vWALL) - rd(rb.mRDIFF1), vIIR) + rd(rb.mRDIFF1));
++        int32_t l = mulVol(rd(rb.mLCOMB1), rb.vCOMB1) + mulVol(rd(rb.mLCOMB2), rb.vCOMB2) + mulVol(rd(rb.mLCOMB3), rb.vCOMB3) + mulVol(rd(rb.mLCOMB4), rb.vCOMB4);
++        int32_t r = mulVol(rd(rb.mRCOMB1), rb.vCOMB1) + mulVol(rd(rb.mRCOMB2), rb.vCOMB2) + mulVol(rd(rb.mRCOMB3), rb.vCOMB3) + mulVol(rd(rb.mRCOMB4), rb.vCOMB4);
++        l = clamp16(l - mulVol(rd(rb.mLAPF1b), vAPF1));
++        wr(rb.mLAPF1, l);
++        l = clamp16(mulVol(l, vAPF1) + rd(rb.mLAPF1b));
++        r = clamp16(r - mulVol(rd(rb.mRAPF1b), vAPF1));
++        wr(rb.mRAPF1, r);
++        r = clamp16(mulVol(r, vAPF1) + rd(rb.mRAPF1b));
++        l = clamp16(l - mulVol(rd(rb.mLAPF2b), vAPF2));
++        wr(rb.mLAPF2, l);
++        l = clamp16(mulVol(l, vAPF2) + rd(rb.mLAPF2b));
++        r = clamp16(r - mulVol(rd(rb.mRAPF2b), vAPF2));
++        wr(rb.mRAPF2, r);
++        r = clamp16(mulVol(r, vAPF2) + rd(rb.mRAPF2b));
++        c.revCur = (c.revCur + 1u) % size;
++
++        c.revPrevOutL = c.revOutL;
++        c.revPrevOutR = c.revOutR;
++        c.revOutL = mulVol(l, rb.vLOUT);
++        c.revOutR = mulVol(r, rb.vROUT);
++        outL = c.revOutL;
++        outR = c.revOutR;
 +    }
 +
 +    void Spu2::flush()
 +    {
 +        if (m_out.empty())
 +            return;
++        const uint64_t t0 = m_prof ? profNow() : 0u;
 +        {
 +            std::lock_guard lock(g_sinkMutex);
 +            if (g_sink != nullptr)
 +                g_sink(m_out.data(), m_out.size() / 2u, g_sinkUser);
 +        }
 +        m_out.clear();
++        if (m_prof)
++            m_profSinkNs += profNow() - t0;
 +    }
 +}
 diff --git a/ps2xIOP/src/emulator/spu2/spu2.h b/ps2xIOP/src/emulator/spu2/spu2.h
 new file mode 100644
-index 0000000..5fcd5be
+index 0000000..0139084
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/spu2/spu2.h
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,189 @@
 +#pragma once
 +// pes6-recomp audio: register-level SPU2 emulation for the IOP emulator.
 +//
@@ -1149,8 +1652,20 @@ index 0000000..5fcd5be
 +        // playback so the input queue stays about kAdmaLeadFrames deep.
 +        uint64_t dmaStart(int core, uint8_t *iopRam, uint32_t iopRamSize, uint32_t madr, uint32_t halfwords, bool toSpu);
 +
-+        // Run the SPU2 up to this IOP cycle.
++        // Run the SPU2 up to this IOP cycle. In the fast mode (the default; PS2X_SPU2=ref for the per-sample reference)
++        // the samples are only counted here and made in blocks at the next point where someone can see them (spu2.cpp).
 +        void advanceTo(uint64_t iopCycle);
++
++        // Make the samples counted so far (fast mode); nothing to do in the reference mode.
++        void sync()
++        {
++            if (m_pending != 0u)
++                renderPending();
++        }
++
++        // End of an IOP run, before the EE goes on: a host source of the AutoDMA input (our CRI renderer) reads EE
++        // memory while samples are made, so with one set the samples are made here; otherwise they can wait.
++        void endOfRun();
 +
 +        // True once per raised SPU2 interrupt (IOP INTC line 9).
 +        bool takeIrq() noexcept
@@ -1242,6 +1757,18 @@ index 0000000..5fcd5be
 +        void reverb(int core, int32_t inL, int32_t inR, int32_t &outL, int32_t &outR);
 +        void noiseTick(int core);
 +        void flush();
++        // fast mode (pes6-recomp phase 3d): the same arithmetic, voice by voice over a block, then the core mixers
++        // sample by sample. Falls back to mixSample() per sample when a core uses noise or pitch modulation.
++        static constexpr uint32_t kBlock = 256u;
++        void renderPending();
++        void renderBlock(uint32_t n);
++        void renderVoice(int core, int index, uint32_t from, uint32_t to);
++        void catchUpVoice(int core, int index);
++        bool blockIsSpecial();
++        void mixCoreTail(int core, int32_t dryL, int32_t dryR, int32_t wetL, int32_t wetR, int32_t &extL, int32_t &extR);
++        void reverbFast(int core, int32_t inL, int32_t inR, int32_t &outL, int32_t &outR);
++        void emitSample(int16_t l, int16_t r);
++        void profLine();
 +
 +        std::vector<uint16_t> m_ram; // 1 M halfwords = 2 MB
 +        std::array<uint16_t, 0x400> m_regs{};
@@ -1261,5 +1788,17 @@ index 0000000..5fcd5be
 +        // statistics for the trace
 +        uint64_t m_keyOns = 0, m_dmaWords = 0, m_admaWords = 0, m_admaUnderruns = 0;
 +        int32_t m_peak = 0;
++        // fast mode
++        bool m_fast = true;
++        uint64_t m_pending = 0; // samples counted by advanceTo and not made yet
++        int8_t m_special = -1;  // PMON/NON in use (1), not (0), not known since the last register write (-1)
++        std::array<std::array<int32_t, kBlock>, 8> m_voiceMix{}; // per core: dry L/R, wet L/R (zero past what is made)
++        std::array<std::array<uint16_t, 24>, 2> m_voiceDone{};   // samples of the pending block a voice has made already
++        // PS2X_SPU2_PROF=1: a line per second of sound (host time, blocks, voices, hashes of what the IOP read and of
++        // the output, for comparing the two modes)
++        bool m_prof = false;
++        uint64_t m_profNs = 0, m_profSinkNs = 0, m_profBlocks = 0, m_profAdvance = 0, m_profVoiceSamples = 0;
++        uint64_t m_profReads = 0, m_profWrites = 0, m_profFallback = 0, m_profOverlap = 0, m_profCatchUps = 0;
++        uint64_t m_readHash = 0xcbf29ce484222325ull, m_outHash = 0xcbf29ce484222325ull;
 +    };
 +}

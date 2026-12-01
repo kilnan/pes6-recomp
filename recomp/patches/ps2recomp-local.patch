@@ -1614,7 +1614,7 @@ index 3d80897..e3f77cd 100644
                  continue;
              if (result == 0u)
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index e5f63a9..ea74279 100644
+index e5f63a9..db5a4ff 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -1,3 +1,10 @@
@@ -2139,7 +2139,7 @@ index e5f63a9..ea74279 100644
                  while (totalCycles < target)
                  {
                      servicePendingDmaInterrupts();
-@@ -576,15 +941,40 @@ namespace ps2x::iop::detail
+@@ -576,15 +941,42 @@ namespace ps2x::iop::detail
                          continue;
                      }
                      const uint64_t before = totalCycles;
@@ -2165,6 +2165,8 @@ index e5f63a9..ea74279 100644
                      if (totalCycles == before)
                          ++totalCycles;
                  }
++                if (Spu2 *spu = memory.spu2()) // pes6-recomp phase 3d: what the EE may see of the SPU2 before it runs again
++                    spu->endOfRun();
              }
 -            catch (...)
 +            catch (const std::exception &e)
@@ -2182,7 +2184,7 @@ index e5f63a9..ea74279 100644
              }
          }
  
-@@ -614,20 +1004,58 @@ namespace ps2x::iop::detail
+@@ -614,20 +1006,58 @@ namespace ps2x::iop::detail
              module.entry = loaded.entry;
              module.gp = loaded.gp;
  
@@ -2247,7 +2249,7 @@ index e5f63a9..ea74279 100644
              result.moduleId = module.id;
              result.startResult = static_cast<int32_t>(startResult);
              modules[module.id] = std::move(module);
-@@ -671,6 +1099,7 @@ namespace ps2x::iop::detail
+@@ -671,6 +1101,7 @@ namespace ps2x::iop::detail
              kernel.terminateThreadsInRange(it->second.base, it->second.size);
              rpc.removeServersInRange(it->second.base, it->second.size);
              imports.eraseRange(it->second.base, it->second.size);
@@ -2255,7 +2257,7 @@ index e5f63a9..ea74279 100644
              modules.erase(it);
              kernel.cleanupDeadThreads();
              if (result)
-@@ -710,8 +1139,74 @@ namespace ps2x::iop::detail
+@@ -710,8 +1141,74 @@ namespace ps2x::iop::detail
          GuestCallback secrMcCommandHandler;
          GuestCallback secrMcDevIdHandler;
          GuestCallback checkKelfPathCallback;
@@ -2330,7 +2332,7 @@ index e5f63a9..ea74279 100644
      IopEmulator::IopEmulator(IopHost &host)
          : m_impl(std::make_unique<Impl>(host))
      {
-@@ -739,13 +1234,46 @@ namespace ps2x::iop::detail
+@@ -739,13 +1236,46 @@ namespace ps2x::iop::detail
          return m_impl->stopModule(moduleId, result);
      }
  
@@ -2377,7 +2379,7 @@ index e5f63a9..ea74279 100644
      }
  
      RpcResult IopEmulator::handleRpc(const RpcRequest &request)
-@@ -827,4 +1355,40 @@ namespace ps2x::iop::detail
+@@ -827,4 +1357,40 @@ namespace ps2x::iop::detail
          return static_cast<uint32_t>(m_impl->rpc.serverCount());
      }
  

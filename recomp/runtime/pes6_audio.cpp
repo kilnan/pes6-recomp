@@ -131,10 +131,12 @@ namespace
         {
             std::fwrite(stereo, 4u, frames, o.wav);
             o.wavFrames += frames;
-            if (o.wavFrames - o.wavHeaderAt >= kRate)
+            if (o.wavFrames / kRate > o.wavHeaderAt / kRate)
             {
+                // the header says whole seconds while running (the final count at shutdownAudio): the same file
+                // whatever the size of the blocks the SPU2 hands over (PS2X_SPU2=fast makes them larger)
                 o.wavHeaderAt = o.wavFrames;
-                writeWavHeader(o.wav, o.wavFrames);
+                writeWavHeader(o.wav, o.wavFrames / kRate * kRate);
             }
         }
         if (o.speakers && !g_muted.load(std::memory_order_relaxed))

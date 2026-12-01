@@ -74,7 +74,7 @@ Totale 346: utente 55, prova 70, diagnostica 200, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (70)
+## prova (71)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -147,9 +147,10 @@ Totale 346: utente 55, prova 70, diagnostica 200, interno 10, da rimuovere 11.
 | `PS2X_IOP_STARVATION_RELIEF` | spento | Un thread IOP pronto senza CPU per 300k cicli ottiene un quanto anche contro priorità più alte. | `ps2xIOP/src/emulator/core/iop_kernel.cpp` |
 | `PS2X_NEURAL_UNITS` | ane | Unità Core ML per il filtro neurale: `ane`, `all`, `gpu`, `cpu`. | `rt/ps2_neural.mm` |
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
+| `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (200)
+## diagnostica (201)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -321,6 +322,7 @@ Totale 346: utente 55, prova 70, diagnostica 200, interno 10, da rimuovere 11.
 | `PS2X_SCHED_TRACE_LIVELOCK` | spento | Logga fino a 300 dispatch quando lo stesso dispatch si ripete 2000 volte (livelock). | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_SNAP_TEST` | spento | `=<N>:<K>[:<giri>]`: salva al vblank N e ricarica a N+K (test dei save state). | `rt/gs/hw/gs_fast_metal.mm` (+1) |
 | `PS2X_SPU2_ADMA_DUMP` | spento | `=<file>`: scrive l'ingresso AutoDMA grezzo della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
+| `PS2X_SPU2_PROF` | spento | Una riga `[spu2:prof]` per secondo di suono (tempo host della SPU2 e del sink, blocchi, voci, hash dell'uscita) e una `[spu2:reads]` ogni 100.000 letture dei registri (hash di cosa l'IOP ha letto e a quale campione): per confrontare fast e ref. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_TRACE` | spento | Traccia della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_TRACE_REGS` | spento | Traccia degli accessi ai registri SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_STATE_DUMP_AT` | spento | `=<vblank>[,...]`: scrive ee_ram_<vblank>.bin nella cartella di lavoro. | `rt/Kernel/EeScheduler.cpp` |
