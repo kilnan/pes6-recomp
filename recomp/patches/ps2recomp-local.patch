@@ -3417,7 +3417,7 @@ index 0000000..4a8e369
 +// shader text: GS_INL is defined as INLINE just before it (see GSHwRenderer::ShaderDefines)
 +static const char *const kGsFillRuleShader = "#define GS_INL INLINE\n" GS_FILL_RULE_STR(GS_FILL_RULE_SOURCE(GS_INL)) "\n";
 diff --git a/ps2xRuntime/include/runtime/gs/gs_frontend.h b/ps2xRuntime/include/runtime/gs/gs_frontend.h
-index 4c3f641..2c5a37a 100644
+index 4c3f641..7517277 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_frontend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_frontend.h
 @@ -98,6 +98,7 @@ struct GSDebugHistoryEntry
@@ -3471,15 +3471,17 @@ index 4c3f641..2c5a37a 100644
      mutable std::mutex m_backendLifetimeMutex;
      mutable std::mutex m_presentationMutex;
  
-@@ -195,6 +210,7 @@ private:
+@@ -195,6 +210,9 @@ private:
      uint16_t m_curU = 0, m_curV = 0;
      uint8_t m_curFog = 0;
      uint8_t m_fogR = 0, m_fogG = 0, m_fogB = 0;
 +    uint8_t m_hostTag = 0; // pes6-recomp (PES6_HUD): see writeRegisterPacked
++    uint8_t m_hostFlags = 0;  // pes6-recomp (PES6_MENUS options): see writeRegisterPacked
++    uint16_t m_hostName = 0;
  
      bool m_prmodecont = true;
      bool m_pabe = false;
-@@ -241,6 +257,18 @@ private:
+@@ -241,6 +259,18 @@ private:
      uint64_t m_debugLastVsyncTick = UINT64_MAX;
      bool m_debugHistoryPaused = true;
  
@@ -4046,16 +4048,21 @@ index 0000000..8c6a2b5
 +    std::vector<std::thread> m_threads;
 +};
 diff --git a/ps2xRuntime/include/runtime/gs/gs_types.h b/ps2xRuntime/include/runtime/gs/gs_types.h
-index 836a3ff..751061a 100644
+index 836a3ff..76fad00 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_types.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_types.h
-@@ -247,7 +247,11 @@ struct GSDrawState
+@@ -247,7 +247,16 @@ struct GSDrawState
      uint16_t textureWidth = 1;
      uint16_t textureHeight = 1;
      bool linearFilter = false;
 +    // pes6-recomp (phase 2b, PES6_HUD): a host tag carried by the guest's packet in the spare bits of an A+D TEX0 qword
 +    // (GS::writeRegisterPacked); 0 = none. It sits in what was padding, so the size and the recorded traces stay as they are
 +    uint8_t hostTag = 0;
++    // pes6-recomp (phase 2c, PES6_MENUS=own with its options): the menus' tag ('MN6' qwords, GS::writeRegisterPacked):
++    // flags (bit 0 a menus object, bit 1 a text's glyphs) and the texture's name id (pes6_menus.cpp's registry) of the
++    // last TEX0; also in what was padding
++    uint8_t hostFlags = 0;
++    uint16_t hostName = 0;
  };
 +static_assert(sizeof(GSDrawState) == 184, "GSDrawState: the GS recorder's traces store it raw");
  
@@ -8495,7 +8502,7 @@ index f0ad507..808da12 100644
 +}
 +
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-index 9281d5f..90d8792 100644
+index 9281d5f..58da0a1 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 @@ -1,12 +1,41 @@
@@ -8782,15 +8789,17 @@ index 9281d5f..90d8792 100644
      if (!data || sizeBytes < 16 || !m_backend)
          return;
  
-@@ -676,6 +897,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -676,6 +897,9 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
          offset += 16;
  
          m_curQ = 1.0f;
 +        m_hostTag = 0; // pes6-recomp (PES6_HUD): a host tag lasts within its GIF tag
++        m_hostFlags = 0;
++        m_hostName = 0;
  
          uint32_t nloop = static_cast<uint32_t>(tagLo & 0x7FFF);
          uint8_t flg = static_cast<uint8_t>((tagLo >> 58) & 0x3);
-@@ -739,6 +961,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -739,6 +963,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
  
  bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)
  {
@@ -8798,15 +8807,17 @@ index 9281d5f..90d8792 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      if (!data || sizeBytes < 16u || !m_backend)
          return false;
-@@ -749,6 +972,7 @@ bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -749,6 +974,9 @@ bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)
      const bool processed = visitPackedGifPacket(data, sizeBytes, [&](const PackedGifPacketTag &tag)
                                                  {
          m_curQ = 1.0f;
 +        m_hostTag = 0; // pes6-recomp (PES6_HUD): a host tag lasts within its GIF tag
++        m_hostFlags = 0;
++        m_hostName = 0;
  
          recordGifTagDebugEventUnlocked(sizeBytes, tag.nloop, GIF_FMT_PACKED, tag.nreg);
  
-@@ -784,6 +1008,7 @@ void GS::uploadImageNative(uint64_t bitbltbuf,
+@@ -784,6 +1012,7 @@ void GS::uploadImageNative(uint64_t bitbltbuf,
                             const uint8_t *data,
                             uint32_t sizeBytes)
  {
@@ -8814,7 +8825,7 @@ index 9281d5f..90d8792 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      uploadImageNativeUnlocked(bitbltbuf, trxpos, trxreg, trxdir, data, sizeBytes);
  }
-@@ -808,6 +1033,7 @@ void GS::uploadImageNativeUnlocked(uint64_t bitbltbuf,
+@@ -808,6 +1037,7 @@ void GS::uploadImageNativeUnlocked(uint64_t bitbltbuf,
  
  bool GS::tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeBytes)
  {
@@ -8822,7 +8833,7 @@ index 9281d5f..90d8792 100644
      constexpr uint32_t kSetupRegisters = 4u;
      constexpr uint32_t kPackedAdPayloadBytes = kSetupRegisters * 16u;
      constexpr uint64_t kPackedAdDescriptor = 0x0Eull;
-@@ -878,6 +1104,7 @@ bool GS::tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeByt
+@@ -878,6 +1108,7 @@ bool GS::tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeByt
  
  void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
  {
@@ -8830,7 +8841,7 @@ index 9281d5f..90d8792 100644
      switch (regDesc)
      {
      case 0x00:
-@@ -930,7 +1157,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -930,7 +1161,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(x) / 16.0f;
          vtx.y = static_cast<float>(y) / 16.0f;
@@ -8839,7 +8850,7 @@ index 9281d5f..90d8792 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -967,7 +1194,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -967,7 +1198,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(x) / 16.0f;
          vtx.y = static_cast<float>(y) / 16.0f;
@@ -8848,7 +8859,7 @@ index 9281d5f..90d8792 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1001,7 +1228,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -1001,7 +1232,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(lo & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((lo >> 32) & 0xFFFF) / 16.0f;
@@ -8857,7 +8868,7 @@ index 9281d5f..90d8792 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1032,7 +1259,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -1032,7 +1263,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(lo & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((lo >> 32) & 0xFFFF) / 16.0f;
@@ -8866,21 +8877,40 @@ index 9281d5f..90d8792 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1049,6 +1276,13 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -1049,6 +1280,32 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
      case 0x0E:
      {
          uint8_t addr = static_cast<uint8_t>(hi & 0xFF);
 +        // pes6-recomp (phase 2b, PES6_HUD, recomp/runtime/pes6_hud.cpp): bits 72..127 of an A+D qword are ignored by the
 +        // GS; the game-side layer puts 'HUD6' in bits 96..127 and a tag in bits 72..79 of a TEX0 qword. The tag goes with
 +        // the draws that follow (GSDrawState::hostTag) until a TEX0 without it or the next GIF tag.
++        // The menus' options (pes6_menus.cpp) use 'MN6' in bits 104..127 instead: tag in 72..79 as above, flags in 80..87
++        // and, on a TEX0 qword, the texture's name id in 88..103 (GSDrawState::hostFlags/hostName).
++        const bool tex0 = addr == GS_REG_TEX0_1 || addr == GS_REG_TEX0_2;
 +        if ((hi >> 32) == 0x48554436ull)
++        {
 +            m_hostTag = static_cast<uint8_t>((hi >> 8) & 0xFFu);
-+        else if (addr == GS_REG_TEX0_1 || addr == GS_REG_TEX0_2)
++            m_hostFlags = 0;
++            if (tex0)
++                m_hostName = 0;
++        }
++        else if ((hi >> 40) == 0x4D4E36ull)
++        {
++            m_hostTag = static_cast<uint8_t>((hi >> 8) & 0xFFu);
++            m_hostFlags = static_cast<uint8_t>((hi >> 16) & 0xFFu);
++            if (tex0)
++                m_hostName = static_cast<uint16_t>((hi >> 24) & 0xFFFFu);
++        }
++        else if (tex0)
++        {
 +            m_hostTag = 0;
++            m_hostFlags = 0;
++            m_hostName = 0;
++        }
          writeRegisterUnlocked(addr, lo);
          break;
      }
-@@ -1062,6 +1296,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -1062,6 +1319,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
  
  void GS::writeRegister(uint8_t regAddr, uint64_t value)
  {
@@ -8888,7 +8918,7 @@ index 9281d5f..90d8792 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      writeRegisterUnlocked(regAddr, value);
  }
-@@ -1189,7 +1424,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+@@ -1189,7 +1447,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(value & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((value >> 16) & 0xFFFF) / 16.0f;
@@ -8897,7 +8927,7 @@ index 9281d5f..90d8792 100644
          vtx.fog = static_cast<uint8_t>((value >> 56) & 0xFF);
          vtx.r = m_curR;
          vtx.g = m_curG;
-@@ -1209,7 +1444,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+@@ -1209,7 +1467,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(value & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((value >> 16) & 0xFFFF) / 16.0f;
@@ -8906,7 +8936,7 @@ index 9281d5f..90d8792 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1482,6 +1717,19 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+@@ -1482,6 +1740,19 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
              m_backend->Flush();
              m_backend->Sync(GSSyncReason::Finish);
          }
@@ -8926,7 +8956,7 @@ index 9281d5f..90d8792 100644
          if (m_privRegs)
              m_privRegs->csr.fetch_or(0x2);
          break;
-@@ -1529,6 +1777,23 @@ void GS::vertexKick(bool drawing)
+@@ -1529,6 +1800,23 @@ void GS::vertexKick(bool drawing)
  {
      ++m_vtxCount;
      ++m_vtxIndex;
@@ -8950,13 +8980,13 @@ index 9281d5f..90d8792 100644
  
      PS2_IF_AGRESSIVE_LOGS({
          const uint32_t debugIndex = s_debugGsVertexKickCount.fetch_add(1, std::memory_order_relaxed);
-@@ -1573,11 +1838,44 @@ void GS::vertexKick(bool drawing)
+@@ -1573,11 +1861,44 @@ void GS::vertexKick(bool drawing)
      if (m_vtxCount < needed)
          return;
  
 -    if (drawing && m_backend)
 +    if (drawing && m_backend && m_stripCollect)
-     {
++    {
 +        // nativeStrip: the same triangle (queue order), its state taken once per strip
 +        if (m_stripCollect->empty())
 +        {
@@ -8970,7 +9000,7 @@ index 9281d5f..90d8792 100644
 +        recordDrawDebugEventUnlocked(needed);
 +    }
 +    else if (drawing && m_backend)
-+    {
+     {
 +        // pes6-recomp patch (session 45): the raster backends compute triangle set-up on the CPU in float. XGKICK from
 +        // the VU1 interpreter arrives here with the FPU in round-toward-zero (the VU's mode, ps2_vu1_*.cpp), PATH2/3
 +        // from the EE in round-to-nearest: the same primitive gave different edge/texture-coordinate bits depending on
@@ -8997,7 +9027,7 @@ index 9281d5f..90d8792 100644
          recordDrawDebugEventUnlocked(needed);
      }
  
-@@ -1610,6 +1908,7 @@ void GS::vertexKick(bool drawing)
+@@ -1610,6 +1931,7 @@ void GS::vertexKick(bool drawing)
  
  void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
  {
@@ -9005,7 +9035,7 @@ index 9281d5f..90d8792 100644
      if (m_backend)
          m_backend->UploadImage(data, sizeBytes);
  }
-@@ -1617,18 +1916,21 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
+@@ -1617,18 +1939,21 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
  
  bool GS::clearFramebufferContext(uint32_t contextIndex, uint32_t rgba)
  {
@@ -9027,7 +9057,7 @@ index 9281d5f..90d8792 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      return m_backend ? m_backend->ConsumeLocalToHostBytes(dst, maxBytes) : 0u;
  }
-@@ -1664,12 +1966,14 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
+@@ -1664,12 +1989,14 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
  
  uint32_t GS::ReadVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const
  {
@@ -9042,11 +9072,13 @@ index 9281d5f..90d8792 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      if (m_backend)
          m_backend->WriteVram(psm, base, bw, x, y, value);
-@@ -1699,13 +2003,155 @@ GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const
+@@ -1699,13 +2026,157 @@ GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const
      const uint8_t mmag = static_cast<uint8_t>((tex1 >> 5u) & 0x1u);
      const uint8_t mmin = static_cast<uint8_t>((tex1 >> 6u) & 0x7u);
      batch.state.linearFilter = mmag != 0u || mmin == 1u || (mmin & 0x4u) != 0u;
 +    batch.state.hostTag = m_hostTag;
++    batch.state.hostFlags = m_hostFlags;
++    batch.state.hostName = m_hostName;
      return batch;
  }
  
@@ -12615,10 +12647,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..b73bde8
+index 0000000..c1e6f48
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,4702 @@
+@@ -0,0 +1,4776 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -12730,6 +12762,63 @@ index 0000000..b73bde8
 +bool gsHwLastFrame2D()
 +{
 +    return g_pes6LastFrame2D.load(std::memory_order_relaxed);
++}
++// pes6-recomp (phase 2c options, docs/GAME_MENUS.md §10): what our target does with the menus' 2D, one rule for the
++// renderer and the game side (recomp/runtime/pes6_menus.cpp reads it too). Only with PES6_MENUS=own; the first three are
++// on by default there (1/12), each off with its other value:
++//   PES6_MENUS_TEXT=crisp     the texts' glyphs (16-colour font pages) magnified sharp at the output resolution from the
++//                             game's own glyph bitmaps (bit 1); =game: the atlas as it is
++//   PES6_MENUS_FILTER=smooth  the sprites' textures filtered (bicubic, premultiplied) and kept inside each quad's own
++//                             texels (bit 2); =game: the game's sampler
++//   PES6_MENUS_MIXED=wide     a frame with 3D (Edit's player) places the menus' 2D drawn into it by their anchors, as the
++//                             2D frames do: the background over the whole wide picture (bit 4); =off: as before
++//   PES6_MENUS_TEX=<dir>      <dir>/<name>.png replaces the menus' texture of that name (layout banks' names) (bit 8)
++//   PES6_MENUS_TEX_DUMP=<dir> every named menus texture once as <dir>/<name>.png (diagnostics, bit 16)
++uint32_t gsHwMenuOptions()
++{
++    static const uint32_t opts = [] {
++        const char *m = std::getenv("PES6_MENUS");
++        if (!m || std::strcmp(m, "own") != 0)
++            return 0u;
++        auto is = [](const char *name, const char *on, bool def) {
++            const char *e = std::getenv(name);
++            return (e && *e) ? std::strcmp(e, on) == 0 : def;
++        };
++        auto dir = [](const char *name) {
++            const char *e = std::getenv(name);
++            return e && *e;
++        };
++        uint32_t o = 0;
++        if (is("PES6_MENUS_TEXT", "crisp", true))
++            o |= 1u;
++        if (is("PES6_MENUS_FILTER", "smooth", true))
++            o |= 2u;
++        if (is("PES6_MENUS_MIXED", "wide", true))
++            o |= 4u;
++        if (dir("PES6_MENUS_TEX"))
++            o |= 8u;
++        if (dir("PES6_MENUS_TEX_DUMP"))
++            o |= 16u;
++        return o;
++    }();
++    return opts;
++}
++// the menus' texture names (GSDrawState::hostName = index + 1), registered by the game side
++static std::mutex g_menuTexMx;
++static std::vector<std::string> g_menuTexNames;
++void gsHwMenuTexName(uint16_t id, const char *name)
++{
++    std::lock_guard<std::mutex> lock(g_menuTexMx);
++    if (id == 0u)
++        return;
++    if (g_menuTexNames.size() < id)
++        g_menuTexNames.resize(id);
++    g_menuTexNames[id - 1u] = name;
++}
++static std::string menuTexName(uint16_t id)
++{
++    std::lock_guard<std::mutex> lock(g_menuTexMx);
++    return id && id <= g_menuTexNames.size() ? g_menuTexNames[id - 1u] : std::string();
 +}
 +#include "gs_hw_movie.inl" // phase 2d: movies decoded on the Mac
 +static bool pes6WideSource()
@@ -13593,6 +13682,9 @@ index 0000000..b73bde8
 +    // state carrying its anchor), besides its usual draw into the GS target, which stays exact
 +    bool menuFrame = false, menuLean = false;
 +    uint32_t menuSub0 = 0, menuSubN = 0; // its sub-draws (FastRenderer::m_menuSubs), one pipeline each
++    // phase 2c options (PES6_MENUS_MIXED=wide): a draw of a frame with 3D drawn into our target from copies of its vertices
++    // (states carrying the menus' anchors): [mixStart, mixStart + mixCount) of m_lean instead of [vStart, vStart + vCount)
++    uint32_t mixStart = 0, mixCount = 0;
 +    float sk[4] = {0, 0, 0, 0}; // Skin: ofx, ofy, sx, sy
 +    bool lean = false;   // Draw: a native strip with the lean pipeline (vStart/vCount in m_lean); Expand: k.off = state
 +    id<MTLTexture> ltex = nil;
@@ -14371,6 +14463,9 @@ index 0000000..b73bde8
 +        op.ltex = ltex;
 +        op.lsmp = smp;
 +        op.sprite = uint8_t(m_leanSprite);
++        // phase 2c options (PES6_MENUS_TEX / PES6_MENUS_TEX_DUMP): a menus texture by its name in the layout bank
++        if (st.prim.tme && st.hostName && ltex && (gsHwMenuOptions() & 24u))
++            menuTexByName(st, op);
 +        // texture pack for the GS draws too (PES6_TEX_DUMP / PES6_TEX_REPLACE, 3.3 piece 1: the HUD): a replacement is
 +        // drawn with a linear sampler; without one the draw keeps its own texture and sampler (level 0 of the copy)
 +        if (st.prim.tme && (tpDir(true) || tpDir(false)) && ltex)
@@ -15706,13 +15801,18 @@ index 0000000..b73bde8
 +            if (paletted)
 +                w[GSW_CLUT] = clutVersion();
 +        }
++        // (phase 2c options: the menus' flags and texture name of the state, beside it: m_stAux)
++        const uint32_t aux = gsHwMenuOptions() ? (uint32_t(st.hostFlags) | (uint32_t(st.hostName) << 16)) : 0u;
 +        uint32_t stIndex;
-+        if (m_lastState != ~0u && std::memcmp(&m_states[m_lastState], w, sizeof(w)) == 0)
++        if (m_lastState != ~0u && std::memcmp(&m_states[m_lastState], w, sizeof(w)) == 0 && aux == m_lastAux)
 +            stIndex = m_lastState;
 +        else
 +        {
 +            stIndex = m_lastState = static_cast<uint32_t>(m_states.size());
 +            m_states.insert(m_states.end(), w, w + kFastStateWords);
++            m_lastAux = aux;
++            if (aux)
++                m_stAux[stIndex] = aux;
 +        }
 +
 +        pr.ft = ft;
@@ -16589,6 +16689,7 @@ index 0000000..b73bde8
 +                                for (uint32_t q = 0; q < o.menuSubN; ++q)
 +                                {
 +                                    Op c = o;
++                                    c.mixCount = 0;
 +                                    c.vStart = m_menuSubs[o.menuSub0 + q].first;
 +                                    c.vCount = m_menuSubs[o.menuSub0 + q].second;
 +                                    c.ownSt = m_lean[c.vStart].st;
@@ -16875,6 +16976,7 @@ index 0000000..b73bde8
 +                }
 +                endRender();
 +                endCompute();
++                menuTexDumpEncode(cmd); // (PES6_MENUS_TEX_DUMP)
 +                std::shared_ptr<std::atomic<uint64_t>> gpuNs = m_gpuNs;
 +                for (int slot : snapSlots)
 +                {
@@ -16931,6 +17033,8 @@ index 0000000..b73bde8
 +            }
 +            m_clutHash.clear();
 +            m_states.clear();
++            m_stAux.clear();
++            m_lastAux = 0;
 +            m_records.clear();
 +            m_clut.clear();
 +            m_lastState = ~0u;
@@ -17091,6 +17195,8 @@ index 0000000..b73bde8
 +    std::vector<float> m_records;
 +    std::vector<uint32_t> m_clut;
 +    uint32_t m_lastState = ~0u, m_clutVersion = ~0u;
++    uint32_t m_lastAux = 0;
++    std::unordered_map<uint32_t, uint32_t> m_stAux; // state index -> menus' flags | name id << 16 (gsHwMenuOptions on)
 +    bool m_clutDirty = true;
 +    bool m_pendingVramOps = false, m_pendingVramWrites = false;
 +    struct Inflight
@@ -17323,10 +17429,10 @@ index 0000000..b73bde8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
 new file mode 100644
-index 0000000..d351247
+index 0000000..7755b98
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
-@@ -0,0 +1,593 @@
+@@ -0,0 +1,688 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1, PES6_RENDERER=own:players): our shading for the lit model parts the GPU
 +// transforms (native_skin): light per pixel with the game's formula and the interpolated normal, float colour, mipmapped
 +// trilinear/anisotropic texture; then the same GS pixel pipeline as lean_fs (alpha test, emulated Z, GS blend) on the
@@ -17493,7 +17599,10 @@ index 0000000..d351247
 +    o.pos.x *= xs.x; // 3.7 16:9 (PES6_WIDE): the horizontal field of view widened in clip space (1 = as the game draws)
 +    o.gx = -1e9;
 +    o.gw = xs.w > 0.5 ? xs.z : 0.0; // (> 0: a menu run)
-+    if (xs.y > 0.5)
++    // (phase 2c options, PES6_MENUS_MIXED: in a run of a frame with 3D, xs.w < 0, a menus' triangle whose state copy says
++    // so (GSW_FLAGS bit 15, GSW_CLUT bit 0) is placed by its anchor too; no GS x for the scissor there)
++    const bool mixAnchor = xs.w < -0.5 && (st[i.st + GSW_FLAGS] & 0x8000u) != 0u && (st[i.st + GSW_CLUT] & 1u) != 0u;
++    if (xs.y > 0.5 || mixAnchor)
 +    {
 +        const uint a = (st[i.st + GSW_FOGCOL] >> 24u) & 7u;
 +        const float w = i.pos.w;
@@ -17506,7 +17615,8 @@ index 0000000..d351247
 +        else if (a != 6u && abs(i.pos.x / w) >= 0.995)
 +            o.pos.x = i.pos.x; // (centred: a vertex on the 4:3 frame's edge goes to the wide picture's edge, so a bar or
 +                               // panel that starts at the edge of the screen still does)
-+        o.gx = (i.pos.x / w + 1.0) * 0.5 * xs.z;
++        if (xs.y > 0.5)
++            o.gx = (i.pos.x / w + 1.0) * 0.5 * xs.z;
 +    }
 +    o.pos.z = clamp((i.z + 1.0) / zdiv, 0.0, 1.0) * i.pos.w; // after the divide: z / zdiv, linear in screen space as the GS's
 +                                                            // (+1: never below the depth written, see OwnMsFrag)
@@ -17645,6 +17755,93 @@ index 0000000..d351247
 +    o.d = clamp(float(z.read(g).x & p.y) / as_type<float>(p.z), 0.0, 1.0);
 +    return o;
 +}
++// ---- phase 2c options (docs/GAME_MENUS.md §10): a menus texture read inside its quad's own texels (the rectangle of the
++// state copy, GSW_CLAMP0/1 in 1/32768 of the texture) and magnified at the output resolution; returns 0..255 as
++// tex.sample * 255 (alpha 128 = opaque). tpp: texels per output pixel (fwidth of the texel position, taken where the
++// control flow is uniform)
++static float4 own_mtexel(texture2d<float> tex, int2 c, int2 lo, int2 hi)
++{
++    return tex.read(uint2(clamp(c, lo, hi)));
++}
++static float own_cr(float t, int k)
++{
++    // Catmull-Rom weights
++    return k == 0 ? t * (-0.5 + t * (1.0 - 0.5 * t)) : k == 1 ? 1.0 + t * t * (-2.5 + 1.5 * t) : k == 2 ? t * (0.5 + t * (2.0 - 1.5 * t)) : t * t * (-0.5 + 0.5 * t);
++}
++static float4 own_menu_sample(texture2d<float> tex, float2 uv, uint mode, uint c0, uint c1, float2 tpp)
++{
++    const float2 sz = float2(tex.get_width(), tex.get_height());
++    const float2 r0 = float2(float(c0 & 0xFFFFu), float(c1 & 0xFFFFu)) / 32768.0 * sz;
++    const float2 r1 = float2(float(c0 >> 16u), float(c1 >> 16u)) / 32768.0 * sz;
++    const int2 lo = int2(floor(r0 + 1.0 / 64.0));
++    const int2 hi = max(lo, int2(ceil(r1 - 1.0 / 64.0)) - 1);
++    const float2 p = uv * sz - 0.5;
++    const float2 pf = floor(p);
++    const float2 f = p - pf;
++    const int2 i0 = int2(pf);
++    if ((mode & 2u) != 0u)
++    {
++        // a text's glyphs (16-colour font page: body = colours 0..7, alpha below 128, antialiased; outline = colours 8..15,
++        // alpha 128): two layers from the game's bitmap, each a field interpolated between texel centres and cut at half
++        // its local height (a one-texel stroke keeps its width and its ink, an edge stays where the bitmap puts it), the
++        // cut softened over one output pixel; the body over the outline. At texel centres the texel itself.
++        float4 c[4] = {own_mtexel(tex, i0, lo, hi), own_mtexel(tex, i0 + int2(1, 0), lo, hi), own_mtexel(tex, i0 + int2(0, 1), lo, hi),
++                       own_mtexel(tex, i0 + int2(1, 1), lo, hi)};
++        float oc[4], bc[4];
++        float pb = 0.0;
++        for (int k = 0; k < 4; ++k)
++        {
++            const float A = c[k].w * 255.0;
++            oc[k] = A >= 127.5 ? 1.0 : 0.0;
++            bc[k] = A >= 127.5 ? 0.0 : A / 128.0;
++            pb = max(pb, bc[k]);
++        }
++        const float wx0 = 1.0 - f.x, wy0 = 1.0 - f.y;
++        const float w4[4] = {wx0 * wy0, f.x * wy0, wx0 * f.y, f.x * f.y};
++        float o = 0.0, b = 0.0;
++        float3 co = float3(0.0), cb = float3(0.0), cany = float3(0.0);
++        for (int k = 0; k < 4; ++k)
++        {
++            o += w4[k] * oc[k];
++            b += w4[k] * bc[k];
++            co += w4[k] * oc[k] * c[k].xyz;
++            cb += w4[k] * bc[k] * c[k].xyz;
++            cany += w4[k] * c[k].xyz;
++        }
++        co = o > 1e-5 ? co / o : cany;
++        cb = b > 1e-5 ? cb / b : cany;
++        // the fields' slopes per output pixel (analytic: d/du, d/dv of the bilinear field times texels per pixel)
++        const float dox = wy0 * (oc[1] - oc[0]) + f.y * (oc[3] - oc[2]), doy = wx0 * (oc[2] - oc[0]) + f.x * (oc[3] - oc[1]);
++        const float dbx = wy0 * (bc[1] - bc[0]) + f.y * (bc[3] - bc[2]), dby = wx0 * (bc[2] - bc[0]) + f.x * (bc[3] - bc[1]);
++        const float fo = max(abs(dox) * tpp.x + abs(doy) * tpp.y, 1e-3), fb = max(abs(dbx) * tpp.x + abs(dby) * tpp.y, 1e-3);
++        const float O = saturate((o - 0.5) / fo + 0.5);
++        const float B = pb > 0.0 ? pb * saturate((b - 0.5 * pb) / fb + 0.5) : 0.0;
++        const float a = B + O * (1.0 - B);
++        const float3 rgb = a > 1e-5 ? (cb * B + co * O * (1.0 - B)) / a : cany;
++        // (alpha in GS units: the body below 128 as the bitmap's, the outline 128)
++        return float4(rgb * 255.0, a * 128.0);
++    }
++    // a sprite's texture: bicubic (Catmull-Rom) on premultiplied texels, kept between the 2x2 texels around (no ringing)
++    float4 acc = float4(0.0), mn = float4(1e9), mx = float4(-1e9);
++    for (int y = 0; y < 4; ++y)
++    {
++        const float wy = own_cr(f.y, y);
++        for (int x = 0; x < 4; ++x)
++        {
++            float4 t = own_mtexel(tex, i0 + int2(x - 1, y - 1), lo, hi);
++            t.xyz *= t.w;
++            acc += t * (wy * own_cr(f.x, x));
++            if ((x == 1 || x == 2) && (y == 1 || y == 2))
++            {
++                mn = min(mn, t);
++                mx = max(mx, t);
++            }
++        }
++    }
++    acc = clamp(acc, mn, mx);
++    const float3 rgb = acc.w > 1e-5 ? acc.xyz / acc.w : float3(0.0);
++    return float4(saturate(rgb), acc.w) * 255.0;
++}
 +// the colour of one of our fragments as the GS would compute it before the blend (0..255), false = alpha test fails
 +// 0 = outside the scissor, 1 = alpha test passes, 2 = alpha test fails (drawn by the AFAIL pass, 3.7 step 2)
 +static int own_scene_colour(OwnMsOut in, const device uint *st, constant SkinConsts &c, texture2d<float> tex, sampler smp, thread float4 &o, float grain,
@@ -17652,6 +17849,8 @@ index 0000000..d351247
 +{
 +    const uint sti = in.st;
 +    const uint flags = st[sti + GSW_FLAGS];
++    // (phase 2c options: texels per output pixel for the menus' sampling, here where the control flow is uniform)
++    const float2 tpp = fwidth(in.uv * float2(tex.get_width(), tex.get_height()));
 +    // the GS scissor (the background quads reach past the frame)
 +    // (pxs: output pixels per GS pixel: the GS target's scale, or our own target's, 3.7)
 +    // (pxs < 0: our widened target, 16:9: no horizontal scissor, the frame's sides are outside the game's 512 columns)
@@ -17681,7 +17880,9 @@ index 0000000..d351247
 +    o = col;
 +    if ((flags & GSF_TME) != 0u)
 +    {
-+        float4 t = tex.sample(smp, in.uv) * 255.0;
++        float4 t = (flags & 0x8000u) != 0u && (st[sti + GSW_CLUT] & 6u) != 0u
++                       ? own_menu_sample(tex, in.uv, st[sti + GSW_CLUT], st[sti + GSW_CLAMP0], st[sti + GSW_CLAMP1], tpp)
++                       : tex.sample(smp, in.uv) * 255.0;
 +        // grass grain (PES6_RENDERER=...:grain, phase C): where an unlit texture is magnified (less than a texel per
 +        // pixel) and green, the texture's own fine structure is added back at a higher frequency (a detail layer made
 +        // from the same texture: no new data, the grain stays the game's), so the pitch does not turn to a smooth blur
@@ -17922,10 +18123,10 @@ index 0000000..d351247
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..6240ec1
+index 0000000..cf2a6d5
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,1349 @@
+@@ -0,0 +1,1546 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -18504,7 +18705,10 @@ index 0000000..6240ec1
 +    // projection, phase 2a: 1, the game already drew the wide view into its columns and our target stretches it)
 +    static const float wxs = pes6WideXs();
 +    // (phase 2c, PES6_MENUS=own: a 2D frame of the menus, each triangle placed by its anchor in the wide picture)
-+    const float xs4[4] = {ownWide() && !pes6WideSource() ? wxs : 1.0f, menu && ownWide() ? 1.0f : 0.0f, float(ftex.width) / float(m_scale), menu ? 1.0f : 0.0f};
++    // (xs4[3]: 1 a menu run; -1 a run of a frame with 3D where the menus' anchored copies are placed too, PES6_MENUS_MIXED)
++    static const bool mixedOn = (gsHwMenuOptions() & 4u) != 0u;
++    const float xs4[4] = {ownWide() && !pes6WideSource() ? wxs : 1.0f, menu && ownWide() ? 1.0f : 0.0f, float(ftex.width) / float(m_scale),
++                          menu ? 1.0f : (mixedOn && ownWide() ? -1.0f : 0.0f)};
 +    [e setVertexBytes:xs4 length:sizeof(xs4) atIndex:2];
 +    [e setVertexBuffer:sb offset:0 atIndex:6];
 +    [e setFragmentBytes:&zdiv length:sizeof(zdiv) atIndex:1];
@@ -18601,12 +18805,75 @@ index 0000000..6240ec1
 +                 (unsigned long long)m_rasterFramesClean, s.c_str());
 +}
 +uint64_t m_statMenuRuns = 0, m_statMenuFrames = 0, m_statMenuFallback = 0, m_statMenuDraws = 0, m_statMenuRefused = 0, m_statMenuTris[6] = {};
++// phase 2c options: the state copy of a menus triangle. Words of a copy that our pass does not read carry what it needs
++// (only with kMenuCopy in GSW_FLAGS, never set by the GS front end): GSW_CLUT = mode (bit 0 placed by its anchor in a run
++// of a frame with 3D, PES6_MENUS_MIXED; bit 1 a text's glyphs magnified sharp, PES6_MENUS_TEXT; bit 2 the texture filtered
++// smooth, PES6_MENUS_FILTER), GSW_CLAMP0/1 = the triangle's texture rectangle (u0 | u1 << 16, v0 | v1 << 16, in 1/32768 of
++// the texture: the texels of its quad, nothing of the neighbours in the page)
++static constexpr uint32_t kMenuCopy = 1u << 15;
++using MenuCopyKey = std::array<uint32_t, 5>;
++uint32_t menuCopyState(std::map<MenuCopyKey, uint32_t> &copies, uint32_t st, uint32_t anchor, const LeanVertex *tri, bool mixed)
++{
++    const uint32_t opts = gsHwMenuOptions();
++    uint32_t mode = mixed ? 1u : 0u, r0 = 0, r1 = 0;
++    const uint32_t *w = &m_states[st];
++    if ((opts & 3u) && (w[GSW_FLAGS] & GSF_TME) != 0u)
++    {
++        auto ai = m_stAux.find(st);
++        const bool text = ai != m_stAux.end() && (ai->second & 2u) != 0u;
++        const uint32_t psm = (w[GSW_TEX0A] >> 20u) & 63u;
++        const bool four = psm == 20u || psm == 36u || psm == 44u;
++        uint32_t m = 0;
++        if (text && four)
++            m = (opts & 1u) ? 2u : 0u;
++        else
++            m = (opts & 2u) ? 4u : 0u;
++        float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f;
++        for (int k = 0; k < 3; ++k)
++        {
++            u0 = std::min(u0, tri[k].uv[0]);
++            u1 = std::max(u1, tri[k].uv[0]);
++            v0 = std::min(v0, tri[k].uv[1]);
++            v1 = std::max(v1, tri[k].uv[1]);
++        }
++        // (a texture repeated over the triangle keeps the game's sampler)
++        const bool inside = u0 >= -1e-4f && v0 >= -1e-4f && u1 <= 1.0001f && v1 <= 1.0001f;
++        ++m_statCopyMode[m && inside ? (m == 2u ? 0 : 1) : 2];
++        if (m && inside)
++        {
++            auto q = [](float x) { return uint32_t(std::clamp(std::lround(double(x) * 32768.0), 0l, 32768l)); };
++            mode |= m;
++            r0 = q(u0) | (q(u1) << 16);
++            r1 = q(v0) | (q(v1) << 16);
++        }
++    }
++    const MenuCopyKey key{st, anchor, mode, r0, r1};
++    auto it = copies.find(key);
++    if (it != copies.end())
++        return it->second;
++    const uint32_t ns = uint32_t(m_states.size());
++    uint32_t words[kFastStateWords];
++    std::memcpy(words, &m_states[st], sizeof(words));
++    m_states.insert(m_states.end(), words, words + kFastStateWords);
++    m_states[ns + GSW_FOGCOL] = (m_states[ns + GSW_FOGCOL] & 0xF8FFFFFFu) | (anchor << 24u);
++    if (mode)
++    {
++        m_states[ns + GSW_FLAGS] |= kMenuCopy;
++        m_states[ns + GSW_CLUT] = mode;
++        m_states[ns + GSW_CLAMP0] = r0;
++        m_states[ns + GSW_CLAMP1] = r1;
++    }
++    copies.emplace(key, ns);
++    return ns;
++}
++uint64_t m_statMixDraws = 0, m_statMixTris = 0, m_statCopyMode[3] = {}; // (copies: crisp, smooth, textured with the game's sampler)
 +void menuMark()
 +{
 +    if (!menusOn() || !ownTargetOn())
 +        return;
-+    std::unordered_map<uint64_t, uint32_t> retag; // (state << 3 | anchor) -> the state's copy with that anchor
++    std::map<MenuCopyKey, uint32_t> retag; // (state, anchor, mode, rectangle) -> the state's copy
 +    m_menuSubs.clear();
++    const bool mixedOn = (gsHwMenuOptions() & 4u) != 0u && ownWide();
 +    size_t seg = 0;
 +    for (size_t i = 0; i <= m_ops.size(); ++i)
 +    {
@@ -18674,29 +18941,59 @@ index 0000000..6240ec1
 +                        m_menuSubs.push_back({uint32_t(m_lean.size()), 0u});
 +                        cur = k5;
 +                    }
++                    const LeanVertex tri[3] = {m_lean[t], m_lean[t + 1u], m_lean[t + 2u]};
 +                    for (uint32_t k3 = 0; k3 < 3u; ++k3)
 +                    {
-+                        LeanVertex lv = m_lean[t + k3];
++                        LeanVertex lv = tri[k3];
 +                        const uint32_t tagged = (m_states[lv.st + GSW_FOGCOL] >> 24u) & 7u;
 +                        // (untagged: the draw across the whole width -> stretched, else centred)
 +                        const uint32_t a = tagged ? tagged : (x0 <= -0.98f && x1 >= 0.98f) ? 5u : 3u;
 +                        if (k3 == 0u)
 +                            ++m_statMenuTris[a == 6u ? 3u : std::min<uint32_t>(a, 5u)];
-+                        const uint64_t key = (uint64_t(lv.st) << 3) | a;
-+                        auto it = retag.find(key);
-+                        if (it == retag.end())
-+                        {
-+                            const uint32_t ns = uint32_t(m_states.size());
-+                            m_states.insert(m_states.end(), m_states.begin() + lv.st, m_states.begin() + lv.st + kFastStateWords);
-+                            m_states[ns + GSW_FOGCOL] = (m_states[ns + GSW_FOGCOL] & 0xF8FFFFFFu) | (a << 24u);
-+                            it = retag.emplace(key, ns).first;
-+                        }
-+                        lv.st = it->second;
++                        lv.st = menuCopyState(retag, lv.st, a, tri, false);
 +                        m_lean.push_back(lv);
 +                    }
 +                    m_menuSubs.back().second += 3u;
 +                }
 +                o.menuSubN = uint32_t(m_menuSubs.size()) - o.menuSub0;
++            }
++        }
++        else if (own && mixedOn && !m_stAux.empty())
++        {
++            // PES6_MENUS_MIXED=wide: a frame with 3D (Edit's player): the lean GS draws of the menus' objects (marked by the
++            // game side) get copies of their vertices whose states carry the anchors; a draw that goes into our target as
++            // part of a run (sceneLean: the background before the player) is drawn from them (ownSceneDraw)
++            for (size_t k = seg; k < i; ++k)
++            {
++                Op &o = m_ops[k];
++                if (o.kind != Op::Draw || !o.lean || o.skinOut || o.own || o.ownMs || o.vCount == 0u || o.vCount % 3u != 0u)
++                    continue;
++                bool menus = false;
++                for (uint32_t v = o.vStart; v < o.vStart + o.vCount && !menus; v += 3u)
++                {
++                    auto ai = m_stAux.find(m_lean[v].st);
++                    menus = ai != m_stAux.end() && (ai->second & 1u) != 0u && ((m_states[m_lean[v].st + GSW_FOGCOL] >> 24u) & 7u) != 0u;
++                }
++                if (!menus)
++                    continue;
++                o.mixStart = uint32_t(m_lean.size());
++                for (uint32_t t = o.vStart; t + 2u < o.vStart + o.vCount; t += 3u)
++                {
++                    const LeanVertex tri[3] = {m_lean[t], m_lean[t + 1u], m_lean[t + 2u]};
++                    for (uint32_t k3 = 0; k3 < 3u; ++k3)
++                    {
++                        LeanVertex lv = tri[k3];
++                        auto ai = m_stAux.find(lv.st);
++                        const uint32_t a = (m_states[lv.st + GSW_FOGCOL] >> 24u) & 7u;
++                        // (a state without the menus' tag in the same draw: as before, the centred 4:3 layout)
++                        if (ai != m_stAux.end() && (ai->second & 1u) != 0u && a != 0u)
++                            lv.st = menuCopyState(retag, lv.st, a, tri, true);
++                        m_lean.push_back(lv);
++                    }
++                    ++m_statMixTris;
++                }
++                o.mixCount = uint32_t(m_lean.size()) - o.mixStart;
++                ++m_statMixDraws;
 +            }
 +        }
 +        m_menuFrameOwn = own;
@@ -18711,6 +19008,83 @@ index 0000000..6240ec1
 +        }
 +        seg = i + 1;
 +    }
++}
++
++// ---- phase 2c options (docs/GAME_MENUS.md §10): the menus' textures by name. The game side (pes6_menus.cpp) puts the
++// texture's name id (its name in the layout bank, "mo_main00") on the TEX0 of each part of a layout sprite;
++// PES6_MENUS_TEX=<dir>: <dir>/<name>.png (any size, same aspect, alpha as the game's: 128 = opaque, as PES6_TEX_REPLACE)
++// is drawn instead, with a linear sampler, into the GS target and into ours; PES6_MENUS_TEX_DUMP=<dir>: each named
++// texture once as <dir>/<name>.png (the texels after CLUT/TEXA). Only the mechanism: no texture of ours ships.
++std::unordered_map<std::string, id<MTLTexture>> m_menuTexRepl; // name -> replacement (nil: none on disk)
++std::unordered_set<std::string> m_menuTexDumped;
++std::vector<std::pair<std::string, id<MTLTexture>>> m_menuTexDumpReq; // this submit's textures to write
++uint64_t m_statMenuTexRepl = 0, m_statMenuTexDump = 0;
++static std::string menuTexFile(const std::string &name)
++{
++    std::string f;
++    for (char c : name)
++        f += (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.') ? c : '_';
++    return f.empty() || f[0] == '.' ? std::string() : f + ".png";
++}
++void menuTexByName(const GSDrawState &st, Op &op)
++{
++    const std::string name = menuTexName(st.hostName);
++    const std::string file = menuTexFile(name);
++    if (file.empty())
++        return;
++    const uint32_t opts = gsHwMenuOptions();
++    if ((opts & 16u) && m_menuTexDumped.insert(name).second && op.ltex && op.ltex != m_leanDummy)
++        m_menuTexDumpReq.push_back({file, op.ltex});
++    if (opts & 8u)
++    {
++        static const char *dir = std::getenv("PES6_MENUS_TEX");
++        auto it = m_menuTexRepl.find(name);
++        if (it == m_menuTexRepl.end())
++        {
++            NSString *path = [NSString stringWithFormat:@"%s/%s", dir, file.c_str()];
++            it = m_menuTexRepl.emplace(name, [[NSFileManager defaultManager] fileExistsAtPath:path] ? texPackLoad(path) : nil).first;
++        }
++        if (it->second)
++        {
++            op.ltex = it->second;
++            op.lsmp = ownSampler(static_cast<uint32_t>(st.context.clamp & 3u), static_cast<uint32_t>((st.context.clamp >> 2) & 3u));
++            ++m_statMenuTexRepl;
++        }
++    }
++}
++void menuTexDumpEncode(id<MTLCommandBuffer> cmd)
++{
++    if (m_menuTexDumpReq.empty())
++        return;
++    static const char *dir = std::getenv("PES6_MENUS_TEX_DUMP");
++    for (const auto &rq : m_menuTexDumpReq)
++    {
++        id<MTLTexture> t = rq.second;
++        const NSUInteger w = t.width, h = t.height;
++        if (w < 1 || h < 1 || t.pixelFormat != MTLPixelFormatRGBA8Unorm)
++            continue;
++        id<MTLBuffer> buf = [m_dev newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
++        id<MTLBlitCommandEncoder> b = [cmd blitCommandEncoder];
++        [b copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:buf
++           destinationOffset:0 destinationBytesPerRow:w * 4 destinationBytesPerImage:w * h * 4];
++        [b endEncoding];
++        const std::string path = std::string(dir) + "/" + rq.first;
++        ++m_statMenuTexDump;
++        [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
++          @autoreleasepool
++          {
++              unsigned char *planes[1] = {static_cast<unsigned char *>([buf contents])};
++              NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:planes pixelsWide:w pixelsHigh:h bitsPerSample:8
++                                                                         samplesPerPixel:4 hasAlpha:YES isPlanar:NO
++                                                                          colorSpaceName:NSDeviceRGBColorSpace
++                                                                            bitmapFormat:NSBitmapFormatAlphaNonpremultiplied
++                                                                             bytesPerRow:w * 4 bitsPerPixel:32];
++              [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithUTF8String:path.c_str()]
++                                                                                       atomically:YES];
++          }
++        }];
++    }
++    m_menuTexDumpReq.clear();
 +}
 +
 +// PES6_MENUS_CHECK=<n> (diagnostics): every n-th 2D frame shown from our target, when our target has the GS frame's
@@ -18739,7 +19113,16 @@ index 0000000..6240ec1
 +    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
 +      @autoreleasepool
 +      {
-+          const NSUInteger hw = w / 2, hh = h / 2;
++          // (PES6_MENUS_DUMP_CROP=x,y,w,h: that rectangle of the full-size picture instead, to look at the texts' edges)
++          static int crop[4] = {-1, 0, 0, 0};
++          if (crop[0] == -1)
++          {
++              crop[0] = -2;
++              if (const char *c = std::getenv("PES6_MENUS_DUMP_CROP"))
++                  std::sscanf(c, "%d,%d,%d,%d", &crop[0], &crop[1], &crop[2], &crop[3]);
++          }
++          const bool full = crop[0] >= 0 && crop[2] > 0 && crop[3] > 0;
++          const NSUInteger hw = full ? NSUInteger(crop[2]) : w / 2, hh = full ? NSUInteger(crop[3]) : h / 2;
 +          NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:hw pixelsHigh:hh bitsPerSample:8
 +                                                                      samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
 +                                                                          bytesPerRow:hw * 3 bitsPerPixel:24];
@@ -18749,6 +19132,12 @@ index 0000000..6240ec1
 +              for (NSUInteger x = 0; x < hw; ++x)
 +                  for (int c = 0; c < 3; ++c)
 +                  {
++                      if (full)
++                      {
++                          const NSUInteger sx = std::min<NSUInteger>(NSUInteger(crop[0]) + x, w - 1), sy = std::min<NSUInteger>(NSUInteger(crop[1]) + y, h - 1);
++                          dst[(y * hw + x) * 3 + c] = px[(sy * w + sx) * 4 + c];
++                          continue;
++                      }
 +                      const size_t a0 = ((2 * y) * w + 2 * x) * 4 + c, b0 = a0 + w * 4;
 +                      dst[(y * hw + x) * 3 + c] = uint8_t((px[a0] + px[a0 + 4] + px[b0] + px[b0 + 4] + 2) / 4);
 +                  }
@@ -18886,6 +19275,13 @@ index 0000000..6240ec1
 +                         (unsigned long long)m_statMenuFrames, (unsigned long long)m_statMenuFallback, (unsigned long long)m_statMenuRuns,
 +                         (unsigned long long)m_statMenuDraws, (unsigned long long)m_statMenuRefused, (unsigned long long)m_statMenuTris[1],
 +                         (unsigned long long)m_statMenuTris[2], (unsigned long long)m_statMenuTris[3], (unsigned long long)m_statMenuTris[5]);
++        // (phase 2c options: what the state copies did)
++        if (gsHwMenuOptions() && (m_statMenuFrames + m_statMenuFallback) % 250u == 0u)
++            std::fprintf(stderr, "[own:menus] options 0x%x: vertices with crisp glyphs %llu, smooth texture %llu, the game's sampler %llu; frames with 3D: "
++                                 "draws anchored %llu (%llu triangles); textures replaced by name %llu, dumped %llu\n",
++                         gsHwMenuOptions(), (unsigned long long)m_statCopyMode[0], (unsigned long long)m_statCopyMode[1],
++                         (unsigned long long)m_statCopyMode[2], (unsigned long long)m_statMixDraws, (unsigned long long)m_statMixTris,
++                         (unsigned long long)m_statMenuTexRepl, (unsigned long long)m_statMenuTexDump);
 +    }
 +    m_otHdPending = m_otHdFrame;
 +    m_otHdFrame = false;
@@ -18987,7 +19383,9 @@ index 0000000..6240ec1
 +    [e setFragmentSamplerState:o.lsmp atIndex:0];
 +    const uint32_t pass = 0u;
 +    [e setFragmentBytes:&pass length:sizeof(pass) atIndex:4];
-+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:o.vStart vertexCount:o.vCount];
++    // (phase 2c options, PES6_MENUS_MIXED: a menus' draw of a frame with 3D from its anchored copy)
++    const uint32_t vS = o.mixCount && !o.skinOut ? o.mixStart : o.vStart, vC = o.mixCount && !o.skinOut ? o.mixCount : o.vCount;
++    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:vS vertexCount:vC];
 +    if (afail != 0u && m_ownSceneFailPipe[afail])
 +    {
 +        id<MTLRenderPipelineState> fp = m_ownSceneFailPipe[afail];
@@ -19002,7 +19400,7 @@ index 0000000..6240ec1
 +        static const uint32_t failMode = std::getenv("PES6_AFAIL_RED") ? 2u : 1u;
 +        const uint32_t fail = failMode;
 +        [e setFragmentBytes:&fail length:sizeof(fail) atIndex:4];
-+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:o.vStart vertexCount:o.vCount];
++        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:vS vertexCount:vC];
 +    }
 +}
 +uint64_t m_statOwnTargetRuns = 0;
@@ -19576,10 +19974,10 @@ index 0000000..5c28cd8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
 new file mode 100644
-index 0000000..5ff54ba
+index 0000000..b4ad95f
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,69 @@
 +// pes6-recomp patch (session 37): presentation that does not wait for the GPU. Private to the runtime (not seen by
 +// the generated code).
 +#pragma once
@@ -19635,6 +20033,11 @@ index 0000000..5ff54ba
 +void gsHwSetWideSource(float k);
 +// pes6-recomp (phase 2c, PES6_MENUS): whether the newest game frame was a 2D frame (no draw of ours: menus, results)
 +bool gsHwLastFrame2D();
++// pes6-recomp (phase 2c options, docs/GAME_MENUS.md §10): PES6_MENUS_TEXT/_FILTER/_MIXED/_TEX/_TEX_DUMP as bits (1 crisp
++// texts, 2 smooth sprites, 4 anchors in frames with 3D, 8 textures by name, 16 dump by name); 0 without PES6_MENUS=own.
++// gsHwMenuTexName: the game side registers the texture name of id (GSDrawState::hostName)
++uint32_t gsHwMenuOptions();
++void gsHwMenuTexName(uint16_t id, const char *name);
 +// pes6-recomp phase 2d (gs_hw_movie.inl): a movie decoded on the Mac with AVFoundation, shown by the presenter in place
 +// of the game's picture at displayAspect until it ends or gsHwMovieStop; false when the file cannot be decoded
 +// startSeconds (gsHwSteadySeconds clock): when its first picture is due; the movie's sound is paced on the same clock

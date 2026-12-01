@@ -164,4 +164,5 @@ dopo uno che è entrato mostra la nostra immagine precedente (non quella GS, che
 - L'effetto dopo il gol: nessuna ricaduta nella sequenza; non isolato come tale.
 - Edit, banda sinistra: la banda piena senza l'interruttore è il seme che estende ai lati il contenuto del target GS
   (la destra è nera in entrambi i casi): un artefatto, non il fondo giusto. Con l'interruttore le due bande sono nere
-  e simmetriche. Il fondo di Edit allargato al 16:9 è un lavoro dei menu (2c), non del GS.
+  e simmetriche. Il fondo di Edit allargato al 16:9 è un lavoro dei menu (2c), non del GS: fatto il 1/12
+  (`PES6_MENUS_MIXED`, GAME_MENUS.md §10.6), lo sfondo riempie le bande con o senza l'interruttore.

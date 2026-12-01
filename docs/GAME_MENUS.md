@@ -367,7 +367,7 @@ limitano a 128): senza, la dissolvenza dal bianco dei loghi era grigia.
   immagine all'altro (2D dal nostro target, 3D come prima).
 - **Del gioco**: i quad (vertici, UV, colori) sono quelli del pacchetto GIF, con le texture del gioco (anche l'atlante
   dei font): non rifatti dalle strutture del §2/§3 (che servono alle ancore). Font nostro (TTF/SDF) e sostituzione delle
-  texture per nome non fatti: il testo è nitido solo quanto l'atlante del gioco ingrandito.
+  texture per nome non fatti: il testo è nitido solo quanto l'atlante del gioco ingrandito (poi fatti, §10).
 - **Ricade sul GS** (4:3): un'immagine 2D con un draw che il passaggio non sa fare (`ownSceneOk`: maschera di colore,
   Z a 32 bit) dopo la prima corsa; 0 nelle run fatte. Il filmato introduttivo (saltato di default) non è stato visto.
 - **Verificato dopo (30/11 sera)**, immagini d'uscita 16:9 a mezza risoluzione:
@@ -382,3 +382,88 @@ limitano a 128): senza, la dissolvenza dal bianco dei loghi era grigia.
 - **Non verificato**: intro della partita e scheda giocatore (immagini con il 3D, restano del presentatore come prima;
   la scheda giocatore non è attribuita, §8), Edit con il giocatore in 3D, Coppe/League, il filmato (fase 2d,
   GAME_MOVIES.md), l'interpolazione dal vivo con la finestra vera.
+
+## 10. Testi nitidi, sprite filtrati, texture per nome, Edit largo (1/12) [F]
+
+Codice: `gsHwMenuOptions`/`gsHwMenuTexName` e il registro dei nomi in `gs_fast_metal.mm`, `menuCopyState`,
+`menuTexByName`, `menuTexDumpEncode` e il ramo "frames with 3D" di `menuMark` in `gs_fast_own_class.inl`,
+`own_menu_sample` e l'ancora nelle corse miste in `gs_fast_own.inl`; lato gioco `pes6_menus.cpp` (tag `'MN6'`,
+`texNameFor`); front end GS (`GSDrawState::hostFlags/hostName`). Profilo `menushd` di `tools/port_check.sh`.
+
+**Interruttori** (solo con `PES6_MENUS=own`; i primi tre accesi di default, `SWITCHES.md`):
+- `PES6_MENUS_TEXT=crisp|game`, `PES6_MENUS_FILTER=smooth|game`, `PES6_MENUS_MIXED=wide|off`;
+- `PES6_MENUS_TEX=<dir>` (sostituzione per nome, spento), `PES6_MENUS_TEX_DUMP=<dir>` (diagnostica);
+- con tutti spenti (o senza `PES6_MENUS=own`) i pacchetti e le immagini sono quelli di prima (`'HUD6'`, profilo `menus`).
+
+### 10.1 Il canale
+Con le opzioni il blocco di ogni oggetto porta `'MN6'` nei bit 104..127 del qword A+D (invece di `'HUD6'`): ancora
+nei bit 72..79 come prima, flag nei bit 80..87 (bit 0 oggetto dei menu, bit 1 testo) e, sul TEX0 di ogni parte di uno
+sprite di layout, l'id del **nome della texture** (bit 88..103). Il nome viene dalla banca: la `BankResource` il cui
+nodo texture (+0x10) ha lo stesso TEX0 (indirizzo, larghezza, formato, misure, CBP) del pacchetto, e il nome dalla
+directory delle risorse del file (§2.1). Il front end tiene flag e nome nello stato del draw (`hostFlags`, `hostName`,
+nel padding: tracce e dimensioni invariate); il renderer li tiene accanto allo stato (`m_stAux`).
+
+### 10.2 Le copie degli stati
+Ogni triangolo dei menu nel nostro target ha già una copia del proprio stato (l'ancora, §9.1). Con le opzioni la
+copia porta anche (bit 15 di `GSW_FLAGS`, mai scritto dal front end; parole che il nostro passaggio non legge):
+`GSW_CLUT` = modo (1 ancora in una corsa con il 3D, 2 glifi nitidi, 4 texture filtrata), `GSW_CLAMP0/1` = il
+rettangolo di texel del triangolo (in 1/32768 della texture: vale anche per una sostituzione più grande). Il
+rettangolo è il riquadro UV del triangolo (per un quad allineato agli assi è quello del quad): le letture restano
+dentro i texel della parte, nessun bordo preso dalle celle vicine dell'atlante. Una texture ripetuta (UV fuori da
+[0,1]) tiene il campionatore del gioco.
+
+### 10.3 Testi nitidi (`own_menu_sample`, modo 2)
+Solo per i testi (flag del lato gioco) su pagine a 16 colori (T4: i font; le icone dei tasti a 256 colori seguono il
+modo 4). La pagina dell'atlante è la bitmap del glifo del gioco già decodificata (CLUT: 0..7 corpo bianco con alfa
+0..0x7F antialiasato, 8..15 contorno alfa 0x80, §3.2): ingrandirla dalla bitmap invece di decodificare di nuovo i 31
+font (formato compresso ancora aperto, §8) dà gli stessi glifi, per costruzione nelle stesse posizioni (stessi quad,
+stessi UV), anche per testi colorati e contorni ricolorati. Due strati: contorno (alfa = 128) e corpo; ognuno è un
+campo interpolato fra i centri dei texel e **tagliato a metà della sua altezza locale** (il massimo dei 2×2 texel
+attorno): un tratto di un texel con alfa a resta largo un texel con alfa a (l'inchiostro si conserva), un bordo
+resta dove la bitmap lo mette; il taglio è sfumato su un pixel d'uscita (pendenza analitica × texel per pixel); corpo
+sopra il contorno. Ai centri dei texel torna il texel (a 1× quasi la bitmap).
+
+### 10.4 Sprite (modo 4)
+Bicubico Catmull-Rom su texel premoltiplicati (niente frange chiare/scure ai bordi trasparenti), limitato fra minimo e
+massimo dei 2×2 texel attorno (niente aloni), dentro il rettangolo della parte. È il massimo che texture a 1× danno
+senza asset nuovi; i bordi dei pannelli e delle icone sono più puliti, le immagini non diventano più dettagliate.
+
+### 10.5 Texture per nome (`PES6_MENUS_TEX`)
+`<dir>/<nome>.png` (qualsiasi dimensione con le stesse proporzioni, alfa come il gioco: 128 = opaco, come
+`PES6_TEX_REPLACE`) sostituisce la texture con quel nome per i draw degli sprite (nel target GS e nel nostro, con un
+campionatore lineare); `PES6_MENUS_TEX_DUMP=<dir>` scrive ogni texture con nome una volta (`mo_sub_bg.png`,
+`topmenu_logo.png`, `common_wind.png`, ...). Solo il meccanismo: nessun asset nostro. Una texture con nome condivisa da
+più sprite (il logo e la scritta "MATCH" evidenziata stanno in `topmenu_logo`) cambia per tutti. I testi non hanno
+nome (pagine dell'atlante dinamico).
+
+### 10.6 Edit con il giocatore 3D (`PES6_MENUS_MIXED`, modo 1)
+In un'immagine con il 3D i draw dei menu (flag del lato gioco) ricevono copie dei vertici con l'ancora; quelli che
+entrano in una corsa della scena (lo sfondo prima del giocatore, `sceneLean`) sono disegnati dalle copie
+(`ownSceneDraw`) e `own_ms_vs` li piazza come nelle immagini 2D: lo sfondo (ancora 5) su tutto il 16:9, il giocatore
+com'era. Il 2D dopo il 3D resta del presentatore (`finalPublishHud`, già con le ancore). Nella partita le ancore ci
+sono solo dopo un'immagine 2D e con la proiezione larga (`pes6WideSource`) il fattore è 1: nessun effetto.
+
+### 10.7 Verifiche
+- **4:3 contro il GS a 1×** (`PES6_MENUS_CHECK=1`, `PES6_WIDE=0 PS2X_GS_SCALE=1 PES6_OT_MAXH=512`, run
+  `mc_to_match_noentrance` fino a vb4400, 3.717 immagini 2D, senza `PES6_GS_NORASTER`):
+
+  | | identiche | < 1% oltre 16 livelli | > 3% | differenza media | pixel oltre 48 (media / max) |
+  |---|---|---|---|---|---|
+  | opzioni spente | 936 | 2.488 | 330 | 0,73 | 0,44% / 3,5% |
+  | solo testi nitidi | 936 | 2.314 | 907 | 0,95 | 0,59% / 3,8% |
+  | testi + sprite | 936 | 1.728 | 1.058 | 1,60 | 0,67% / 4,1% |
+
+  Le immagini delle differenze (a coppie) mostrano solo i bordi dei glifi e dei pannelli: testi nelle stesse
+  posizioni, nessun glifo mancante o in più, il corpo più pieno (i texel antialiasati del corpo diventano tratto
+  pieno, il bordo resta dove era). Le 936 identiche sono le immagini senza testo (dialogo PAL, carta, loghi).
+- **16:9** a piena risoluzione (ritagli con `PES6_MENUS_DUMP_CROP`): "Player Settings", "HOME/AWAY", "OK" con
+  bordi netti invece dei blocchi dell'atlante ingrandito; icone e pannelli puliti.
+- **Texture per nome**: run fino al menu principale con due sostituzioni sintetiche (colori invertiti, 2×, fatte
+  dal dump, in `work/`): il logo cambia, 1.656 draw sostituiti, nessun altro cambiamento.
+- **Edit** (script `edit` = menu principale, 5 × DOWN, CROSS ogni 200 vb fino al giocatore): con `MIXED` lo sfondo
+  riempie il 16:9, il giocatore è identico; senza, bande nere.
+- `tools/port_check.sh` con le opzioni spente (profili base, user, wide, hud, menus, native, replay): IDENTICO;
+  nuovo profilo `menushd` (opzioni di default).
+- **Non verificato**: testi sopra il 3D (pre-partita, risultati, Edit dopo il giocatore: passano dal presentatore,
+  restano l'atlante ingrandito); l'HUD della partita non usa font (cifre da un atlante proprio, `GAME_HUD.md` §3):
+  invariato; i font a 256 colori (se ce ne sono oltre alle icone) restano col filtro degli sprite.

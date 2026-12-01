@@ -20,7 +20,12 @@
 #   menus   the wide profile with the menus drawn into our target (PES6_MENUS=own, phase 2c, docs/GAME_MENUS.md §9): 10
 #           pictures of the 2D frames of our target (PES6_MENUS_DUMP, half size, hashed then deleted) + the counters
 #           (2D frames shown from our target / fallen back, draws taken / refused, triangles by anchor) and the
-#           objects anchored by the game side. The game state is not compared (the packets carry the anchors)
+#           objects anchored by the game side. The game state is not compared (the packets carry the anchors). The menus'
+#           options of GAME_MENUS.md §10 (on by default with PES6_MENUS=own since 1/12) are off here (=game/=off): the
+#           profile stays the 2c path as it was
+#   menushd the menus profile with those options at their default (texts sharp from the game's glyphs, sprites filtered
+#           inside their quads, anchors in frames with 3D): the same 10 pictures + the counters, also the options' line
+#           (copies by sampling mode, draws anchored in frames with 3D)
 #   noraster (not in the default list) the menus profile with our HUD and the emulated GS not rasterizing what it does
 #           not need to (PES6_GS_NORASTER=1, phase 2e, docs/GS_OFF.md): the same 10 pictures of the 2D frames and 4 of our
 #           target as without it (hashed then deleted) + the counters ([own:target]/[own:menus] fallbacks, [gs:raster]:
@@ -38,7 +43,7 @@
 # Exit code: 0 = identical, 1 = different, 2 = could not run.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODE="${1:-check}"; [ $# -gt 0 ] && shift
-PROFILES="${*:-base user wide hud menus native replay patch}"
+PROFILES="${*:-base user wide hud menus menushd native replay patch}"
 BIN="${BIN:-$ROOT/work/harness-build/pes6_headless}"
 REPLAY="${REPLAY:-$ROOT/work/harness-build/gs_replay}"
 TRACE="${TRACE:-$ROOT/work/native/runs/heavy.trace.gz}"
@@ -50,7 +55,7 @@ case "$MODE" in
 ref) OUT="$PC/ref" ;;
 check) OUT="$PC/run" ;;
 list) sed -n '/^# Profiles/,/^# Binary/p' "$0" | sed '$d'; exit 0 ;;
-*) echo "usage: $0 ref|check|list [base user wide hud menus native replay patch audio noraster]"; exit 2 ;;
+*) echo "usage: $0 ref|check|list [base user wide hud menus menushd native replay patch audio noraster]"; exit 2 ;;
 esac
 
 mkdir -p "$PC"
@@ -135,18 +140,22 @@ profile_hud() {
      [ -s "$D/counters.txt" ] || { echo "  no [pes6:hud] check lines"; exit 1; }
      rm -f "$D/statehash.txt")
 }
-profile_menus() {
+profile_menus() { # <hd>: with the options of GAME_MENUS.md §10 at their default (menushd), else off
     (game_env
      export PES6_NATIVE=all PES6_NATIVE_SKIN=all PES6_NATIVE_GPU=all PES6_RENDERER=own:players:msaa:scene:grain
      export PES6_OWN_TARGET=1 PES6_WIDE=1 PES6_FINAL=1 PES6_PRESENT_FRAME=1 PES6_INTERP=1 PES6_INTERP_NOBACK=1
      export PS2X_GS_SCALE=2 PS2X_VU1_THREAD=1 PS2X_VU1_MODE=fast PS2X_MULTITAP=both PS2X_AA=off PS2X_DEINTERLACE=off
      export PES6_MENUS=own PES6_MENUS_LOG=1000
+     if [ "$1" = hd ]; then unset PES6_MENUS_TEXT PES6_MENUS_FILTER PES6_MENUS_MIXED
+     else export PES6_MENUS_TEXT=game PES6_MENUS_FILTER=game PES6_MENUS_MIXED=off; fi
+     unset PES6_MENUS_TEX PES6_MENUS_TEX_DUMP
      mkdir -p "$D/mn"; export PES6_MENUS_DUMP="$D/mn" PES6_MENUS_DUMP_FROM=200 PES6_MENUS_DUMP_EVERY=350
      run_game || exit 1
      (cd "$D/mn" && for f in $(ls menu_* | sort -t_ -k2 -n); do printf '%s %s\n' "$f" "$(shasum "$f" | cut -c1-16)"; done) > "$D/pictures.txt"
      rm -rf "$D/mn"
      [ -s "$D/pictures.txt" ] || { echo "  no pictures of the 2D frames (PES6_MENUS_DUMP)"; exit 1; }
      { grep -a '^\[own:menus\] 2D frames' "$D/log.txt"
+       grep -a '^\[own:menus\] options' "$D/log.txt"
        grep -a '^\[pes6:menus\] vb[0-9]* scene' "$D/log.txt"
      } > "$D/counters.txt"
      [ -s "$D/counters.txt" ] || { echo "  no [own:menus] lines"; exit 1; }
@@ -158,6 +167,7 @@ profile_noraster() {
      export PES6_OWN_TARGET=1 PES6_WIDE=1 PES6_FINAL=1 PES6_PRESENT_FRAME=1 PES6_INTERP=1 PES6_INTERP_NOBACK=1
      export PS2X_GS_SCALE=2 PS2X_VU1_THREAD=1 PS2X_VU1_MODE=fast PS2X_MULTITAP=both PS2X_AA=off PS2X_DEINTERLACE=off
      export PES6_HUD=own PES6_MENUS=own PES6_MENUS_LOG=1000 PES6_GS_NORASTER=1 PES6_GS_RASTER_LOG=1
+     export PES6_MENUS_TEXT=game PES6_MENUS_FILTER=game PES6_MENUS_MIXED=off; unset PES6_MENUS_TEX PES6_MENUS_TEX_DUMP
      mkdir -p "$D/mn" "$D/ot"; export PES6_MENUS_DUMP="$D/mn" PES6_MENUS_DUMP_FROM=200 PES6_MENUS_DUMP_EVERY=350
      export PES6_OT_DUMP="$D/ot" PES6_OT_DUMP_FROM=400 PES6_OT_DUMP_EVERY=150
      run_game || exit 1
@@ -225,7 +235,7 @@ for p in $PROFILES; do
     echo "[$p] $(date +%H:%M:%S) $MODE"
     start=$(date +%s)
     case "$p" in
-    base) profile_base ;; user) profile_user ;; wide) profile_wide ;; hud) profile_hud ;; menus) profile_menus ;; noraster) profile_noraster ;; audio) profile_audio ;; native) profile_native ;; replay) profile_replay ;; patch) profile_patch ;;
+    base) profile_base ;; user) profile_user ;; wide) profile_wide ;; hud) profile_hud ;; menus) profile_menus ;; menushd) profile_menus hd ;; noraster) profile_noraster ;; audio) profile_audio ;; native) profile_native ;; replay) profile_replay ;; patch) profile_patch ;;
     *) echo "  unknown profile $p"; verdict=2; continue ;;
     esac
     rc=$?

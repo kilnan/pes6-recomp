@@ -84,9 +84,15 @@ PES6_MENUS_CHECK	diagnostica	spento	`=<n>`: ogni n immagini 2D, nostro target co
 PES6_MENUS_CHECK_DUMP	diagnostica	spento	`=<dir>`: con PES6_MENUS_CHECK, le prime 3 immagini con più dell'1% di pixel diversi (nostra, GS, differenza ×4; mezza risoluzione).
 PES6_MENUS_CHECK_DUMP_FROM	diagnostica	0	Con PES6_MENUS_CHECK_DUMP: prima immagine 2D da considerare.
 PES6_MENUS_DUMP	diagnostica	spento	`=<dir>`: immagini 2D del nostro target menu_<n>_vb<vb>.png a mezza risoluzione (max 10; profilo `menus` di port_check).
+PES6_MENUS_DUMP_CROP	diagnostica	spento	`=x,y,w,h`: con PES6_MENUS_DUMP, quel rettangolo dell'immagine a piena risoluzione invece dell'immagine intera a metà (per guardare i bordi dei testi).
 PES6_MENUS_DUMP_EVERY	diagnostica	500	Con PES6_MENUS_DUMP: una ogni n immagini 2D.
 PES6_MENUS_DUMP_FROM	diagnostica	0	Con PES6_MENUS_DUMP: prima immagine 2D da salvare.
+PES6_MENUS_FILTER	utente	smooth (con PES6_MENUS=own)	`=smooth`: le texture degli sprite dei menu filtrate (bicubico su colori premoltiplicati) dentro i texel del proprio quad, niente bordi presi dai vicini dell'atlante; `=game`: il campionatore del gioco (docs/GAME_MENUS.md §10).
 PES6_MENUS_LOG	diagnostica	spento	`=<vb>`: ogni <vb> vblank gli oggetti 2D di un'immagine con riquadro e ancora ([pes6:menus]); nel renderer anche i draw 2D rifiutati ([own:menus]).
+PES6_MENUS_MIXED	utente	wide (con PES6_MENUS=own)	`=wide`: nelle immagini con il 3D (Edit col giocatore) il 2D dei menu disegnato nel nostro target segue le ancore come nelle immagini 2D (sfondo su tutto il 16:9); `=off`: come prima, 4:3 al centro (docs/GAME_MENUS.md §10).
+PES6_MENUS_TEX	prova	spento	`=<dir>`: `<dir>/<nome>.png` sostituisce la texture dei menu con quel nome nella banca di layout ("mo_main00"), qualsiasi dimensione, alfa come il gioco (128 = opaco); solo il meccanismo, nessun asset (docs/GAME_MENUS.md §10).
+PES6_MENUS_TEXT	utente	crisp (con PES6_MENUS=own)	`=crisp`: i glifi dei testi (pagine dei font a 16 colori) ingranditi nitidi alla risoluzione d'uscita dalla bitmap del gioco (corpo e contorno tagliati a metà della loro altezza locale), stesse posizioni; `=game`: l'atlante del gioco ingrandito (docs/GAME_MENUS.md §10).
+PES6_MENUS_TEX_DUMP	diagnostica	spento	`=<dir>`: ogni texture dei menu con un nome, una volta, come `<dir>/<nome>.png` (texel dopo CLUT/TEXA); per preparare un pacchetto per PES6_MENUS_TEX.
 PES6_MENU_PROBE	diagnostica	spento	`=<vblank>`: verifica dal vivo dei dati dei menu (sprite di layout, testi, font, banche caricate; pes6_menu_types.h, docs/GAME_MENUS.md §6), un resoconto ogni n vblank.
 PES6_MOVIES	prova	spento	`=mac` (prototipo, fase 2d): il filmato introduttivo decodificato dal Mac (AVFoundation) e mostrato dal presentatore in 16:9, con il suo audio sullo stesso orologio; il gioco aspetta, un tasto lo salta, poi il ritmo riparte senza rincorsa (docs/GAME_MOVIES.md).
 PES6_MOVIE_CACHE	prova	~/Library/Caches/PES6 Recomp	Con PES6_MOVIES=mac: cartella dove si copia una volta il filmato dall'immagine del disco.

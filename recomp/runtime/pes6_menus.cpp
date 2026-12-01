@@ -23,6 +23,12 @@
 //      the screen's edge still does).
 // Anchors (tag bits 0..2; bit 3 = "decided by the menus' rule"): 1 left, 2 right, 3 centre, 5 stretched, 6 centre for a
 // text (no vertex taken to the wide edge).
+//
+// With the options of docs/GAME_MENUS.md §10 (gsHwMenuOptions: PES6_MENUS_TEXT, _FILTER, _MIXED, _TEX, _TEX_DUMP) the
+// qwords carry more, with 'MN6' in bits 104..127 instead of 'HUD6': the tag in 72..79 as above, flags in 80..87 (bit 0 a
+// menus object, bit 1 a text's glyphs) and, on the TEX0 of a layout sprite's part, the id of the texture's name in the
+// layout bank (88..103; names registered with gsHwMenuTexName, only with PES6_MENUS_TEX or _TEX_DUMP). Without the options
+// the packets are as before.
 #include "pes6_game_types.h"
 #include "pes6_menu_types.h"
 #include "pes6_overrides.h"
@@ -38,6 +44,8 @@
 #include <vector>
 
 bool gsHwLastFrame2D(); // gs_fast_metal.mm (runtime, private header gs_hw_present.h)
+uint32_t gsHwMenuOptions();                        // gs_fast_metal.mm: PES6_MENUS_TEXT/_FILTER/_MIXED/_TEX/_TEX_DUMP
+void gsHwMenuTexName(uint16_t id, const char *name); // gs_fast_metal.mm: the texture names' registry
 
 namespace pes6
 {
@@ -46,6 +54,7 @@ namespace pes6
         using namespace pes6::game;
 
         constexpr uint64_t kTagMagic = 0x48554436ull; // 'HUD6' (gs_frontend.cpp)
+        constexpr uint64_t kTagMagicMenus = 0x4D4E36ull; // 'MN6', with the options (gs_frontend.cpp)
         enum : uint8_t
         {
             kLeft = 1,
@@ -106,7 +115,7 @@ namespace pes6
         };
         std::vector<Box> g_sides; // this frame's boxes so far (not the stretched ones): containers of what follows
         uint64_t g_frameVb = ~0ull;
-        uint64_t g_stats[kKinds][6] = {}, g_skipped = 0;
+        uint64_t g_stats[kKinds][6] = {}, g_skipped = 0, g_named = 0;
 
         uint32_t g_lastBank = 0;
         int g_lastLayout = -1;
@@ -214,6 +223,57 @@ namespace pes6
             return true;
         }
 
+        // the texture names (phase 2c options): name -> id (1..), registered with the renderer
+        std::vector<std::pair<std::string, uint16_t>> g_names;
+        uint16_t nameId(const std::string &n)
+        {
+            for (const auto &kv : g_names)
+                if (kv.first == n)
+                    return kv.second;
+            if (g_names.size() >= 0xFFFEu)
+                return 0u;
+            const uint16_t id = uint16_t(g_names.size() + 1u);
+            g_names.emplace_back(n, id);
+            gsHwMenuTexName(id, n.c_str());
+            return id;
+        }
+        // the name of the texture a layout sprite's part draws with: the bank resource whose texture node holds this TEX0
+        // (node +0x10, written into the packet by the draw), its name from the bank file's resource directory
+        uint16_t texNameFor(uint8_t *rdram, uint32_t sprite, uint64_t tex0)
+        {
+            const menu::LayoutSprite S = guestRead<menu::LayoutSprite>(rdram, sprite);
+            if (!ptrOk(S.bank))
+                return 0u;
+            const menu::LayoutBank B = guestRead<menu::LayoutBank>(rdram, S.bank);
+            if (!ptrOk(B.file) || !ptrOk(B.resources))
+                return 0u;
+            const menu::BankFileHeader F = guestRead<menu::BankFileHeader>(rdram, B.file);
+            if (!ptrOk(F.resources))
+                return 0u;
+            const menu::BankDirectory names = guestRead<menu::BankDirectory>(rdram, F.resources);
+            // (address, width, format, size and CLUT address; not the CLUT load control)
+            constexpr uint64_t kMask = ((1ull << 34) - 1ull) | (0x3FFFull << 37);
+            for (uint32_t i = 0; i < names.count && i < 256u && ptrOk(names.entries); ++i)
+            {
+                const menu::BankResource r = guestRead<menu::BankResource>(rdram, B.resources + 8u * i);
+                if (!ptrOk(r.node) || ((guestRead<uint64_t>(rdram, r.node + 0x10u) ^ tex0) & kMask) != 0u)
+                    continue;
+                const uint32_t np = guestRead<uint32_t>(rdram, names.entries + 4u * i);
+                if (!ptrOk(np))
+                    return 0u;
+                std::string n;
+                for (uint32_t k = 0; k < 64u; ++k)
+                {
+                    const char c = char(guestRead<uint8_t>(rdram, np + k));
+                    if (!c)
+                        break;
+                    n += c;
+                }
+                return n.empty() ? 0u : nameId(n);
+            }
+            return 0u;
+        }
+
         void finalize(uint8_t *rdram)
         {
             const Pending p = g_pending;
@@ -267,12 +327,28 @@ namespace pes6
                 a = kCentreText;
             ++g_stats[p.kind][a == kCentreText ? 3u : std::min<uint8_t>(a, 5u)];
             const uint64_t tag = uint64_t(a | 8u);
+            const uint32_t opts = gsHwMenuOptions();
+            const uint64_t flags = 1u | (p.kind == kText ? 2u : 0u);
             for (uint32_t q : ad)
             {
                 uint8_t *m = getMemPtr(rdram, q);
                 uint64_t hi;
                 std::memcpy(&hi, m + 8, 8);
-                hi = (hi & 0xFFu) | (tag << 8) | (kTagMagic << 32);
+                if (!opts)
+                    hi = (hi & 0xFFu) | (tag << 8) | (kTagMagic << 32);
+                else
+                {
+                    uint64_t name = 0;
+                    if ((opts & 24u) && p.kind == kSprite && ((hi & 0xFFu) == 0x06u || (hi & 0xFFu) == 0x07u))
+                    {
+                        uint64_t lo;
+                        std::memcpy(&lo, m, 8);
+                        name = texNameFor(rdram, p.obj, lo);
+                        if (name)
+                            ++g_named;
+                    }
+                    hi = (hi & 0xFFu) | (tag << 8) | (flags << 16) | (name << 24) | (kTagMagicMenus << 40);
+                }
                 std::memcpy(m + 8, &hi, 8);
             }
             if (vb == g_logVb)
@@ -313,8 +389,9 @@ namespace pes6
                                   (unsigned long long)g_stats[i][2], (unsigned long long)g_stats[i][3], (unsigned long long)g_stats[i][5]);
                     s += b;
                 }
-                std::fprintf(stderr, "[pes6:menus] vb%llu scene %u objects left/right/centre/stretched:%s, blocks not parsed %llu\n",
-                             (unsigned long long)vb, scene, s.c_str(), (unsigned long long)g_skipped);
+                std::fprintf(stderr, "[pes6:menus] vb%llu scene %u objects left/right/centre/stretched:%s, blocks not parsed %llu%s\n",
+                             (unsigned long long)vb, scene, s.c_str(), (unsigned long long)g_skipped,
+                             gsHwMenuOptions() ? (", named textures " + std::to_string(g_names.size()) + " (" + std::to_string(g_named) + " TEX0)").c_str() : "");
             }
             g_pending.obj = obj;
             g_pending.kind = k;
@@ -367,6 +444,6 @@ namespace pes6
             wrap(runtime, kDraw[i], &g_orig[i], t[i]);
         wrap(runtime, kDrawNode2Fn, &g_origNode2, node2Thunk);
         wrap(runtime, kPacketSend, &g_origSend, sendThunk);
-        std::fprintf(stderr, "[pes6] PES6_MENUS=own: the menus' 2D objects carry their anchor in the wide picture\n");
+        std::fprintf(stderr, "[pes6] PES6_MENUS=own: the menus' 2D objects carry their anchor in the wide picture (options 0x%x)\n", gsHwMenuOptions());
     }
 }
