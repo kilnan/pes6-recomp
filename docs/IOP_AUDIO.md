@@ -795,3 +795,90 @@ macchina carica: `cn1`/`cn2` a 45–48 vblank/s ne contano 78 invece di 70, scar
   all'interprete per lo stub) e che i thread IOP diventino coroutine host con gli stessi punti di cambio; il guadagno
   in CPU sarebbe piccolo (il grosso, scheduler IOP e SPU2 a 4,8%, resta), il rischio sui tempi alto. Il passo che conta
   di più resta la SPU2 (§6, 3d) se si vuole il mixer host al posto dei registri.
+
+## 12. Fase 3d: la SPU2 a blocchi, stessi numeri (1/12)
+
+Strada scelta: **ottimizzare l'emulatore che c'è, al campione uguale**, non un mixer «funzionale» nuovo. La SPU2 di ext
+è già C++ nativo (ADPCM, ADSR, Hermite, riverbero); il costo misurato non era l'aritmetica di per sé ma il farla un
+campione alla volta, ~2,3 campioni per chiamata, con il sink chiamato ogni volta. Un mixer diverso avrebbe cambiato i
+campioni e dato un confronto solo «inudibile»; questo dà un confronto esatto. `PS2X_SPU2=fast` (default), `=ref` il
+codice per campione di prima, tenuto come riferimento. File: `ext/.../spu2/spu2.{h,cpp}` (in `ps2recomp-audio.patch`),
+una riga in `iop_emulator.cpp` (in `ps2recomp-local.patch`).
+
+### 12.1 Misura di partenza (ref)
+
+- `sample` di 7 s in partita (vb4400–4900, CRI emulato + AOT come nell'app, WAV acceso): `Spu2::advanceTo` = 61 campioni
+  su 1.566 attivi del thread di gioco (**3,9%**): `mixSample` 36 (voci 31, riverbero 10), sink 16 (scrittura del WAV a
+  pezzi di 1–2 campioni), il resto chiamate.
+- Contatori (`PS2X_SPU2_PROF`, run intere fino a vb5400, 107 s di suono): 2,22 M chiamate di `advanceTo` (20.800/s),
+  5,18 M campioni, 9,69 M campioni-voce (in media 1,9 voci accese), 619.571 letture di registri (5.800/s, quasi tutte
+  ENVX: AUDIO.IRX interroga le voci ~120 volte per vblank), 3.861 scritture, 0 voci con rumore o modulazione di pitch,
+  interruzione SPU2 mai abilitata (ATTR & 0x40 mai scritto).
+- Tempo host della SPU2 (run `R3`/`R4`, ref): 572–608 ms di calcolo + 197–389 ms di sink per 107 s di suono.
+
+### 12.2 Come funziona `fast`
+
+- `advanceTo` conta soltanto i campioni dovuti. Si fanno quando qualcuno può vedere la differenza:
+  - scrittura di un registro o DMA: prima tutti i campioni in sospeso, poi l'accesso (come lo vede il riferimento);
+  - lettura di ENVX/VOLXL/VOLXR/NAX di una voce: **solo quella voce** si mette in pari (le voci non dipendono l'una
+    dall'altra senza rumore né modulazione di pitch); gli altri registri letti sono semplice memoria;
+  - lettura di ENDX, MVOLX, IRQINFO; interruzione SPU2 abilitata (allora a ogni `advanceTo`, come prima); reset;
+    256 campioni in sospeso;
+  - fine di ogni giro dell'IOP solo se c'è una sorgente host dell'ingresso AutoDMA (il renderer CRI nostro legge la
+    memoria EE mentre i campioni si fanno).
+- Un blocco: voce per voce (stato nei registri della CPU, volumi fissi una volta sola), poi i mixer dei core campione
+  per campione; gli offset del riverbero ridotti una volta per blocco invece di ~40 modulo per passo. Rumore o
+  modulazione di pitch: il mixer per campione del riferimento per quel blocco (mai successo).
+- Differenze dal riferimento, volute: il sink riceve pezzi più grandi (fino a 5 ms dopo); i campioni in sospeso quando
+  il processo esce non si fanno (126 nelle run sotto); una voce che suonasse dall'area di lavoro del riverbero la
+  leggerebbe prima delle scritture del riverbero di quel blocco (mai visto: contato e scritto nel log).
+- `pes6_audio.cpp`: durante la run l'header del WAV dice i secondi interi (il conteggio esatto a `shutdownAudio`),
+  così il file non dipende dalla grandezza dei pezzi.
+- Bug trovato e corretto durante la verifica: `reset()` (riavvio dell'IOP all'avvio) buttava i campioni in sospeso; da
+  lì in poi tutta l'uscita era spostata di 48 campioni. Ora li fa prima.
+
+### 12.3 Verifica
+
+`work/spu2/` (`pc.sh` = profilo `audio` di port_check da solo con `PS2X_SPU2_TRACE`, `_TRACE_REGS`, `_PROF` e AOT;
+`cmp.sh`; `full.sh`): run deterministiche intere (avvio → menu → partita, vb5400), `ref` contro `fast` sullo stesso
+binario:
+
+| confronto | stato EE/SPR/IOP (107 punti) | scene | clip | flusso CRI | WAV | traccia registri | KON/DMA | letture dell'IOP (valore e campione) | uscita (hash per secondo) |
+|---|---|---|---|---|---|---|---|---|---|
+| CRI emulato + AOT (come l'app) | identico | identiche | 78 identiche | identico | identico al campione su 5.184.651 campioni | 15.055 identiche | identici | 619.571 identiche | 107 s identici |
+| CRI nostro + moduli minimi | identico | identiche | 59 identiche | identico | identico al campione, stessa lunghezza | 5.668 identiche | identici | 605.806 identiche | 107 s identici |
+
+- Il codice `ref` dopo il riordino (`emitSample`, Hermite in una funzione) contro il binario di prima: stato, scene,
+  contatori, WAV e traccia identici.
+- Le letture comprendono ENVX (escluse dalla traccia testuale): hash di (campione, registro, valore) per ogni lettura.
+- `tools/port_check.sh` (build dal worktree pulito al commit, `fast` di default): base, user, wide, hud, menus, menushd,
+  native, replay e **audio** IDENTICO (il riferimento di `audio` era stato registrato con la SPU2 per campione); `patch`
+  fermo solo su uno switch non catalogato del lavoro di fase 4 in corso (`PES6_REWRITE_VERIFY_POKE`, non committato), il
+  controllo della patch locale è ok. I profili tranne `audio` girano con `PS2X_AUDIO=0`: lì la SPU2 non c'è.
+- Partita di controllo in tempo reale headless con `settings.txt` dell'utente (letto, non toccato), copia della carta,
+  la dylib AOT dell'app, filmato del Mac, 240 s: arrivata in partita, suono al 99% del tempo reale, 0 underrun, 0 voci
+  nell'area del riverbero, 0 blocchi per campione. `PES 6.app` aggiornata con lo stesso binario (il precedente in
+  `work/app-backups/`).
+
+### 12.4 CPU
+
+- Tempo host della SPU2, run intere (107 s di suono, WAV acceso): calcolo **572–608 → 293–316 ms (−48%)** (run `R3`–`R5` e `F3`–`F5`); sink 197–389 →
+  123–174 ms. Blocchi: 27.000 (≈190 campioni l'uno), messe in pari di una voce 606.000.
+- `sample` in partita senza WAV (`pf1`): SPU2 **1,7%** del thread di gioco attivo (era 3,9% con il WAV): voci 14 campioni,
+  mixer dei core 10 (riverbero 7), messe in pari 4.
+- Bench in partita a coppie (`ref` e `fast` affiancati, stessa macchina, CRI emulato + AOT, senza WAV, `bench.sh`):
+  thread di gioco **−1,4% / −2,0%** di istruzioni (78,0 → 76,5; 74,5 → 73,4 Minstr/vb) e di cicli (20,33 → 19,94; 19,83 →
+  19,55 Mcicli/vb).
+- Con il renderer CRI nostro (`PES6_AUDIO_CRI=native`) nessun guadagno: la sorgente host obbliga a fare i campioni alla
+  fine di ogni giro dell'IOP (1,9 M blocchi). Per guadagnare anche lì il renderer dovrebbe dire alla SPU2 quando l'EE
+  tocca gli anelli SJ (il decoder ADX li scrive direttamente): non fatto.
+- Resta ~1% del thread di gioco: voci (envelope e Hermite per campione) e riverbero a 24 kHz del core 0, che gira anche
+  in silenzio. Toglierlo del tutto vuol dire cambiare l'aritmetica (un mixer non esatto).
+
+### 12.5 Cosa non è verificato
+
+- Una partita giocata (più effetti, più voci); `PES6_LOAD_TURBO`; la finestra.
+- Save state: un salvataggio con campioni in sospeso, dopo il caricamento, li rifà (≤5 ms ripetuti); non provato.
+- I filmati del Mac (`PES6_MOVIES=mac`, `ps2x_spu2_emit` da un altro thread): i ≤5 ms in sospeso all'inizio del filmato
+  escono dopo il suo audio invece che prima.
+- Le vie mai esercitate da PES6: rumore, modulazione di pitch, interruzione SPU2, voce nell'area del riverbero.
