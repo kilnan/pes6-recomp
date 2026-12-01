@@ -287,7 +287,10 @@ gioco ricompilata (1,5 min). Copia di prima in `work/libm-backup/` (mappa e `gen
 **Il tempo emulato cambia** (atteso: niente più rimbalzi nello scheduler a ogni logf, che il gioco chiama a ogni
 immagine da `0x142B80`): `port_check` base sul vecchio riferimento dà DIVERSO da vb150, con la stessa sequenza di
 scene agli stessi vblank (partita a vb4.179). Riferimenti di `port_check` rifatti (base, user, wide, hud, menus,
-native, replay, patch, noraster, audio) e quelli privati di `rewrite_check`.
+native, replay, patch, noraster, audio) e quelli privati di `rewrite_check`. Con l'albero pulito: build di gioco
+ricompilata, `port_check` completo IDENTICO sui riferimenti nuovi; `PES 6.app` aggiornata (il binario di prima in
+`work/app-backups/pes6-game.20261201-0328`), partita di controllo col binario dell'app (`BIN=`, base/user/hud):
+IDENTICO.
 
 `0x142B80` ora gira intera in C++ (prima si fermava sempre nel logf): base, 3.248 chiamate confrontate su 4.831,
 **0 differenze**, massimo 1.160 cicli. L'impronta della coda (a0 = TEX1, a1 = campo K, v1, f0 = K troncato, f1, f2)
