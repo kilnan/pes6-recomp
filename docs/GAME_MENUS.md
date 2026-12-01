@@ -462,8 +462,12 @@ sono solo dopo un'immagine 2D e con la proiezione larga (`pes6WideSource`) il fa
   dal dump, in `work/`): il logo cambia, 1.656 draw sostituiti, nessun altro cambiamento.
 - **Edit** (script `edit` = menu principale, 5 × DOWN, CROSS ogni 200 vb fino al giocatore): con `MIXED` lo sfondo
   riempie il 16:9, il giocatore è identico; senza, bande nere.
-- `tools/port_check.sh` con le opzioni spente (profili base, user, wide, hud, menus, native, replay): IDENTICO;
-  nuovo profilo `menushd` (opzioni di default).
+- `tools/port_check.sh` (build dal worktree pulito al commit, opzioni spente): base, user, wide, hud, menus, native,
+  replay, patch IDENTICO; riferimento nuovo del profilo `menushd` (opzioni di default).
+- Tempo reale headless con `settings.txt` dell'utente (letto, non toccato) e una copia della carta, script
+  `toward_goal_usercard` fino a vb9000 (menu, ingresso, partita): 2.750 immagini 2D dal nostro target, 0 ricadute,
+  0 draw rifiutati; 5.000 immagini della partita dal nostro target, 0 ricadute; `PES 6.app` aggiornata con lo stesso
+  binario (il precedente in `work/app-backups/`).
 - **Non verificato**: testi sopra il 3D (pre-partita, risultati, Edit dopo il giocatore: passano dal presentatore,
   restano l'atlante ingrandito); l'HUD della partita non usa font (cifre da un atlante proprio, `GAME_HUD.md` §3):
   invariato; i font a 256 colori (se ce ne sono oltre alle icone) restano col filtro degli sprite.
