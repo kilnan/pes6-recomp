@@ -191,3 +191,37 @@ e i formati dei dati del disco. Gli emulatori restano come riferimento esatto.
 - Una partita giocata (più effetti e più telecronaca); il profilo è su un allenamento libero senza tasti.
 - `iokit_user_client_trap` sulla coda Metal: quanto è CPU e quanto è attesa nel kernel [?].
 - Il costo di `fesetround` e `vector::insert` nei buffer dei pacchetti: piccoli, non indagati.
+
+## 6. Lavori 1 e 2 fatti (1/12, sera) [F]
+
+Dettagli in `GS_OFF.md` §8–§10. In breve:
+- **Lavoro 2, GS spento**: `PES6_GS_NORASTER` è il default con `PES6_OWN_TARGET` + `PES6_WIDE` (`=0` la via vecchia).
+  Passo 5 fatto (mappa delle pagine non disegnate, letture contate in `[gs:stale]`, ricaduta sul GS dopo una lettura
+  di pagine lasciate dall'interruttore); passo 4 non serve in uso normale; passo 6 solo contato (33 sprite nel gol,
+  restano al GS).
+- **Lavoro 1, texture native**: `PES6_TEX_NATIVE` (default) riconosce le texture dal contenuto dei loro blocchi: la
+  copia RGBA, la texture Metal e i mipmap restano sul GPU anche quando il gioco ricarica la stessa texture altrove.
+  Gli upload nella VRAM emulata si scrivono a righe (`PS2X_GS_UPLOAD_ROWS`, stessi byte). La VRAM resta esatta e
+  scritta a ogni upload: saltare gli upload ripetuti (`PES6_TEX_DEDUP`) funziona sulla VRAM ma ha cambiato
+  un'immagine del gol, quindi resta opt-in. Non c'è un catalogo delle texture dai dati del gioco: la chiave è il
+  contenuto già caricato.
+- **Misure** (tempo reale headless, impostazioni dell'utente, copia della carta, stesso script del §1; prima = binario
+  dell'app di stamattina, dopo = build del commit):
+
+  | | prima | dopo |
+  |---|---|---|
+  | menu, Mcicli/img | 20,4 | 18,2 |
+  | partita, Mcicli/img | 56,3 | 44,2 (−21%) |
+  | upload nella VRAM emulata (% attivo, `sample` 20 s) | 18,9 | 8,2 |
+  | driver Metal (%) | 21,1 | 6,8 |
+  | memcpy/malloc (%) | 12,8 | 13,7 |
+
+  Partita di controllo della stessa run: 11.000 immagini dal nostro target e 3.500 frame 2D, 0 ricadute, 0 letture
+  `[gs:stale]`, suono al 100% del tempo reale, 0 underrun. `port_check` sulla build pulita del commit: tutti i profili
+  IDENTICO a interruttori spenti, `gsoff` con le immagini del riferimento `noraster`.
+  Le categorie sono quelle dello script `cat.py` (scratchpad), un po' diverse da quelle del §2.1 (lì 14,4 / 21,1 /
+  11,0): il confronto vale tra le due colonne. Con anche `PES6_TEX_DEDUP=1` (prova del pomeriggio, prima della scrittura
+  a righe) la partita era a 42,2 Mcicli/img.
+- **Prossimo**: la copia dell'immagine GS ×2 pubblicata a ogni presentazione (`publishGpuHi`, ~5% dell'attivo) non
+  serve quando si mostra il nostro target; la copia per lo sfondo sfocato letta dalla copia GS della scena saltata
+  (480 letture nel gol); la causa della differenza con `PES6_TEX_DEDUP`.

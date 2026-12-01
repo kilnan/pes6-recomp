@@ -166,3 +166,93 @@ dopo uno che è entrato mostra la nostra immagine precedente (non quella GS, che
   (la destra è nera in entrambi i casi): un artefatto, non il fondo giusto. Con l'interruttore le due bande sono nere
   e simmetriche. Il fondo di Edit allargato al 16:9 è un lavoro dei menu (2c), non del GS: fatto il 1/12
   (`PES6_MENUS_MIXED`, GAME_MENUS.md §10.6), lo sfondo riempie le bande con o senza l'interruttore.
+
+## 8. Passi 4–6 e il GS spento per default (1/12, lavoro 2 di PORT_STATUS.md §4) [F]
+
+- **Passo 5, pagine non disegnate** (`gs_fast_metal.mm`, `staleMark`/`staleCheck`): una mappa delle pagine della VRAM
+  dove il GS non ha disegnato quello che avrebbe dovuto. Si segnano al momento della codifica: i draw lasciati fuori da
+  `PES6_GS_NORASTER` (menu, solo alfa; la copia al display no, riceve la nostra immagine) e la copia GS della scena
+  saltata (`ownMsaaRun`, già senza l'interruttore). Si puliscono con una scrittura delle pagine (upload, copia,
+  clear) o con un frame che il GS disegna tutto. Si controllano: le decodifiche di texture (tranne quella della copia al
+  display, che le legge per costruzione), le copie local→local, le letture del gioco (local→host), i caricamenti di
+  CLUT. Una lettura conta in `[gs:stale]` (una riga ogni 500 immagini, e le prime 12 letture con l'indirizzo); con
+  l'interruttore le immagini dopo tornano al GS (`m_otLastBad`: la rete di sicurezza che già c'era). Solo con
+  `PES6_GS_NORASTER` o `PES6_GS_RASTER_LOG`.
+- **Passo 4, seme sostituito**: non serve in uso normale. Misurato di nuovo (contatore `seed` di `[gs:raster]`): i draw
+  del seme si rasterizzano solo nei frame dopo uno che non è entrato nel nostro target (`lastBad=1`), dove il GS
+  disegna tutto apposta: 0 in menu, partita, ingresso ed Edit; nella sequenza del gol 2.041 draw (111.282 vertici),
+  uguali con e senza l'interruttore (i frame della rete di sicurezza). Non toccato.
+- **Passo 6, sprite che leggono il proprio pixel**: contati (`sprites reading their own pixel` nella riga
+  `[gs:stale]`). 0 in menu, partita, ingresso, Edit; 33 nella sequenza del gol (cpu_vs_cpu, vb 20.700–23.200), senza
+  ricadute e con le nostre immagini uguali a interruttori spenti (§10): restano al GS come prima. Portarli nel nostro
+  passaggio (framebuffer fetch) non è fatto.
+- **Default**: `PES6_GS_NORASTER` è acceso quando sono accesi `PES6_OWN_TARGET` e `PES6_WIDE` (le impostazioni
+  dell'utente); `PES6_GS_NORASTER=0` lo spegne (la via vecchia). La riga `PES6_GS_NORASTER=1` di settings.txt non
+  serve più.
+- `port_check`: tutti i profili di gioco girano con `PES6_GS_NORASTER=0 PES6_TEX_NATIVE=0` (le vie dei loro
+  riferimenti); il profilo nuovo `gsoff` (nella lista di default) gira con i default nuovi.
+
+## 9. Texture native: riconosciute dal contenuto, tenute sul GPU (1/12, lavoro 1 di PORT_STATUS.md §4) [F]
+
+Prima una misura (`PS2X_GS_FAST_UPLSTATS`, tempo reale con la config dell'utente): in partita solo il ~20% dei byte
+caricati ripete l'upload precedente **nello stesso posto**. Il gioco ricarica le stesse texture ogni immagine ma in
+posti diversi della VRAM (4 MiB), quindi una cache per indirizzo (`gen` nuovo a ogni upload) rifaceva ogni volta copia
+ombra, decodifica, espansione RGBA, una texture Metal nuova e i suoi mipmap. Tre pezzi, tutti in `gs_fast_metal.mm`,
+`gs_cpu_backend.cpp` e `ps2_gs_memory.cpp`:
+
+1. **Texture per contenuto** (`PES6_TEX_NATIVE`, default; `=0` come prima). Quando una texture nuova si legge da pagine
+   che nessun lavoro GPU sta ancora scrivendo (`shadowable`), la sua chiave è l'hash dei suoi blocchi da 256 byte letti
+   in ordine di texel (`texContentHash`): la stessa texture in un altro posto (altro TBP0/TBW) dà la stessa chiave. La
+   copia RGBA (`m_leanTex`: chiave = contenuto, formato, TEXA, CLUT per contenuto, senza TBP0/TBW) e i mipmap
+   (`m_ownTex`, per copia RGBA) restano sul GPU e si ritrovano. La decodifica nel pool si fa solo se qualcosa legge il
+   pool (`ensureDecoded`, a ogni draw che la usa: anche un draw lean può finire rasterizzato dal GS). I blocchi
+   condivisi con altri dati (texture più piccole di un blocco, formati a 24 bit e "H") mettono quei dati nella chiave:
+   al più una ricerca mancata, mai una texture sbagliata. Restano per posto, come prima: le texture disegnate (lette da
+   un target, `DecodeRT`), quelle con dettaglio ×N (`hi`), le Z.
+2. **Upload ripetuti non riscritti** (`PES6_TEX_DEDUP=1`, **opt-in**, vedi §10): un upload con la stessa
+   destinazione (BITBLTBUF/TRXPOS/TRXREG) e gli stessi byte, pezzo per pezzo, dell'ultimo upload completo lì, senza
+   niente scritto sulle sue pagine nel frattempo (un timbro per pagina: upload, copie, clear, store di un target
+   disegnato) e senza target disegnati sopra, scriverebbe i valori che ci sono già: si fa avanzare solo la posizione
+   del trasferimento (`GSCpuBackend::SkipUpload`, la stessa aritmetica del ciclo veloce). La VRAM resta esatta (CLUT,
+   copie, letture del gioco, texture disegnate vedono gli stessi byte) e le texture decodificate da quelle pagine
+   restano valide. Il timbro si ricontrolla prima di ogni pezzo saltato. `=verify`: scrive sempre e conta.
+3. **Upload a righe** (`PS2X_GS_UPLOAD_ROWS`, default; `=0` pixel per pixel): `GSMem::WriteRow` scrive un tratto di
+   riga con l'aritmetica della pagina una volta per pagina attraversata, stessi valori agli stessi indirizzi.
+
+Palette animate, CLUT caricate a metà frame, texture disegnate dal gioco, copie di frame e letture della VRAM: la VRAM
+è sempre quella di prima (nessun upload con byte nuovi viene saltato), le CLUT si leggono dalla VRAM come prima e la
+loro chiave è il loro contenuto (`clutHash`), le texture lette da target disegnati restano per posto.
+
+## 10. Verifiche e misure (1/12) [F]
+
+**Run deterministiche** (script `scen.sh` nello scratchpad: opzioni dell'utente come il profilo `gsoff`, HUD e menu
+nostri, immagini del nostro target a metà risoluzione, hash e poi cancellate), confronto a interruttori spenti
+(`PES6_GS_NORASTER=0 PES6_TEX_NATIVE=0`) contro i default nuovi:
+
+| scena | script, carta | immagini del nostro target | ricadute | letture `[gs:stale]` |
+|---|---|---|---|---|
+| menu, partita (profilo `gsoff`) | mc_to_match_noentrance, carta di prova | 10 + 4 identiche al riferimento `noraster` | 0 | 0 |
+| prepartita, ingresso (fermo immagine) | toward_goal_usercard, copia della carta dell'utente, fino a vb6000 | 3 su 3 identiche | 0 | 0 |
+| Edit con il giocatore | `work/crisp/edit.txt` | 5 su 5 identiche (in una run su tre una immagine diversa, vedi sotto) | 0 | 0 |
+| gol, primo piano, replay | cpu_vs_cpu (ingresso saltato), vb 20.700–23.200 | 4 su 5 identiche; la quinta (vb≈21.700) cambia anche tra due run a interruttori spenti | 0 | NORASTER 5, copia della scena saltata 480 |
+
+- **Immagini che cambiano da sole**: l'immagine 21.500 del gol ha dato tre hash diversi in tre run a interruttori
+  spenti o accesi; una di Edit una volta su tre. Le run girano in parallelo con un altro emulatore: c'è qualcosa di non
+  deterministico in quei frame (tempi del GPU o dell'interpolazione) [?], indipendente da questi interruttori.
+- **Letture di pagine non disegnate nel gol**: il gioco usa come texture il target del frame (bp 0, 128 pagine: la
+  copia per lo sfondo sfocato del primo piano). Quasi tutte (480) cadono sulle pagine della copia GS della scena
+  saltata, che è così dal 30/11 anche senza l'interruttore: contate, nessuna reazione. Le 5 sulle pagine lasciate da
+  `PES6_GS_NORASTER` fanno disegnare al GS i frame dopo; le immagini restano quelle a interruttori spenti. Rifare
+  quella copia dal nostro target è un passo dopo.
+- **`PES6_TEX_DEDUP` resta opt-in**: con lui la VRAM resta identica (`=verify` sul profilo `noraster`: 50.135 upload
+  ripetuti, 0 che avrebbero cambiato la memoria), ma nel gol l'immagine 20.700 mostrava una barra gialla in alto (un
+  elemento che senza di lui compare solo nell'immagine 21.900). Una prima causa trovata e tolta (le copie RGBA tenute
+  oltre il frame non avevano CLAMP e TEXWH nella chiave) non bastava; causa vera non trovata [?].
+- **port_check** a interruttori spenti, build pulita al commit: vedi la riga del commit e PORT_STATUS.md §6.
+- **Build pulita al commit `fb2e603`** (worktree `work/app-wt`): `port_check` base, user, wide, hud, menus, menushd,
+  native, replay, patch, noraster IDENTICO; `gsoff` registrato, immagini uguali a quelle di `noraster`. Partita di
+  controllo in tempo reale con `settings.txt` dell'utente (letto, non toccato) e una copia della carta: 0 ricadute,
+  0 letture `[gs:stale]`, suono 100%, partita a 44,2 Mcicli/img (prima 56,3; PORT_STATUS.md §6). `PES 6.app`
+  aggiornata con lo stesso binario (il precedente in `work/app-backups/`).
+- **Non verificato**: la pioggia in una run deterministica a parte (la carta dell'utente arriva alla partita dopo
+  vb9600, oltre le run fatte); la finestra (solo headless); `PES6_TEX_DEDUP`.

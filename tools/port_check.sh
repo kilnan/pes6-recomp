@@ -73,7 +73,7 @@ OTHER="$ROOT/work/portcheck-rewrite/.lock"
 if [ "$PC" != "$ROOT/work/portcheck-rewrite" ]; then
     while [ -d "$OTHER" ]; do
         rmdir "$LOCK" 2>/dev/null
-        echo "waiting for $OTHER (a phase-4 run)"; sleep 20
+        sleep 2
         mkdir "$LOCK" 2>/dev/null || { echo "another port_check holds $LOCK"; exit 2; }
     done
 fi
