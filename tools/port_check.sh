@@ -67,6 +67,16 @@ mkdir -p "$PC"
 LOCK="$PC/.lock"
 mkdir "$LOCK" 2>/dev/null || { echo "another port_check holds $LOCK"; exit 2; }
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+# one emulator at a time with the phase-4 runs (tools/rewrite_run.sh holds work/portcheck-rewrite/.lock and waits for
+# this one): while that lock is held, give ours back and wait (not in rewrite_check.sh's copy, whose own lock it is)
+OTHER="$ROOT/work/portcheck-rewrite/.lock"
+if [ "$PC" != "$ROOT/work/portcheck-rewrite" ]; then
+    while [ -d "$OTHER" ]; do
+        rmdir "$LOCK" 2>/dev/null
+        echo "waiting for $OTHER (a phase-4 run)"; sleep 20
+        mkdir "$LOCK" 2>/dev/null || { echo "another port_check holds $LOCK"; exit 2; }
+    done
+fi
 
 # runs <cmd...> in its own process group; kills the whole group after $T seconds
 guard() {

@@ -12799,10 +12799,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..61c3912
+index 0000000..462fd59
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,5259 @@
+@@ -0,0 +1,5274 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -14852,7 +14852,7 @@ index 0000000..61c3912
 +        static const int m = [] {
 +            const char *e = std::getenv("PES6_TEX_DEDUP");
 +            if (!e || !*e)
-+                return texNativeOn() ? 1 : 0; // (on with PES6_TEX_NATIVE unless PES6_TEX_DEDUP=0)
++                return 0; // (opt-in: with it the goal sequence and the entrance showed a different picture, GS_OFF.md §10)
 +            if (std::strcmp(e, "0") == 0)
 +                return 0;
 +            return std::strcmp(e, "verify") == 0 ? 2 : 1;
@@ -15830,6 +15830,7 @@ index 0000000..61c3912
 +    void dropAll()
 +    {
 +        m_stale.reset(); // (local memory restored or reset: nothing left out of it any more)
++        m_staleScene.reset();
 +        m_staleAny = false;
 +        m_uplRecs.clear();
 +        m_uplCur = nullptr;
@@ -16144,40 +16145,47 @@ index 0000000..61c3912
 +    // ---- phase 2e step 5 (docs/GS_OFF.md §2): pages of local memory the emulated GS did not draw (with PES6_GS_NORASTER
 +    // or the GS copy of the scene skipped, its frame target misses those draws). Marked where the draws are left out (at
 +    // encoding), cleared by a write of the pages (upload, copy, clear) or a frame the GS drew whole. A texture decode, a
-+    // copy, a read by the game or a CLUT load from them is counted ([gs:stale]); with PES6_GS_NORASTER the next frames
-+    // are drawn by the GS again (m_otLastBad: the frame falls back, its draws reach local memory). The decode for the copy
-+    // to the display reads them by design (it is replaced by our picture) and is not counted. Only with
-+    // PES6_GS_NORASTER or PES6_GS_RASTER_LOG.
++    // copy, a read by the game or a CLUT load from them is counted ([gs:stale]). Two kinds: pages left out by
++    // PES6_GS_NORASTER (menus, alpha-only draws): a read makes the next frames drawn by the GS again (m_otLastBad, the
++    // safety net); pages of the GS copy of the scene, skipped since 30/11 also without the switch: only counted (the same
++    // reads, with the same content, happen with the switch off: in the goal sequence the game samples the frame target,
++    // docs/GS_OFF.md §10). The decode for the copy to the display reads them by design (it is replaced by our picture)
++    // and is not counted. Only with PES6_GS_NORASTER or PES6_GS_RASTER_LOG.
 +    enum StaleKind { StTexture, StCopy, StRead, StClut, StCount };
-+    PageSet m_stale;
++    PageSet m_stale, m_staleScene; // left out by PES6_GS_NORASTER / by the skipped GS copy of the scene
 +    bool m_staleAny = false, m_otRunSkippedGs = false;
-+    uint64_t m_statStale[StCount] = {}, m_statStaleMarks = 0, m_statFbTexAll = 0;
-+    void staleMark(const PageSet &p)
++    uint64_t m_statStale[StCount] = {}, m_statStaleScene[StCount] = {}, m_statStaleMarks = 0, m_statFbTexAll = 0;
++    void staleMark(const PageSet &p, bool scene = false)
 +    {
 +        if (!(noRasterOn() || rasterLogOn()))
 +            return;
-+        m_stale |= p;
-+        m_staleAny = m_stale.any();
++        (scene ? m_staleScene : m_stale) |= p;
++        m_staleAny = true;
 +        ++m_statStaleMarks;
 +    }
 +    void staleClear(const PageSet &p)
 +    {
 +        for (int i = 0; i < 8; ++i)
++        {
 +            m_stale.w[i] &= ~p.w[i];
-+        m_staleAny = m_stale.any();
++            m_staleScene.w[i] &= ~p.w[i];
++        }
++        m_staleAny = m_stale.any() || m_staleScene.any();
 +    }
 +    void staleCheck(const PageSet &p, StaleKind k, uint32_t bp, uint32_t psm)
 +    {
-+        if (!(m_stale & p).any())
++        const bool nr = (m_stale & p).any(), sc = !nr && (m_staleScene & p).any();
++        if (!nr && !sc)
 +            return;
-+        ++m_statStale[k];
++        ++(nr ? m_statStale : m_statStaleScene)[k];
 +        static int told = 0;
 +        static const char *names[StCount] = {"texture", "copy", "read by the game", "CLUT"};
 +        if (told++ < 12)
-+            std::fprintf(stderr, "[gs:stale] %s from pages the GS did not draw: bp 0x%x psm 0x%x (%zu pages; frame target bp %u)%s\n", names[k],
-+                         unsigned(bp), unsigned(psm), (m_stale & p).count(), m_otGsFrame ? m_otGsFrame->bp : 0u,
-+                         noRasterOn() ? ", the next frame is drawn by the GS" : "");
-+        if (noRasterOn())
++            std::fprintf(stderr, "[gs:stale] %s from pages the GS did not draw (%s): bp 0x%x psm 0x%x (%zu pages; frame target bp %u)%s\n", names[k],
++                         nr ? "left out by PES6_GS_NORASTER" : "the skipped GS copy of the scene", unsigned(bp), unsigned(psm),
++                         ((nr ? m_stale : m_staleScene) & p).count(), m_otGsFrame ? m_otGsFrame->bp : 0u,
++                         nr && noRasterOn() ? ", the next frame is drawn by the GS" : "");
++        if (nr && noRasterOn())
 +            m_otLastBad.store(true);
 +    }
 +    static bool texNativeOn()
@@ -16301,8 +16309,9 @@ index 0000000..61c3912
 +        if (textured && !fbTex)
 +        {
 +            const TexEntry *te = texture(ctx.tex0, hiTex);
-+            if (!m_inLean)
-+                ensureDecoded(te); // (a GS draw samples the pool)
++            // (the pool decode for every draw: a lean draw can still be rasterized by the GS pipeline, which samples the pool
++            // — the "GS lean" draws after the runs; what a content key saves is the RGBA copy, the Metal texture, the mips)
++            ensureDecoded(te);
 +            pr.te = te;
 +            w[kSwTexOff] = te->off;
 +            w[kSwTexWH] = te->w | (te->h << 16);
@@ -16435,8 +16444,7 @@ index 0000000..61c3912
 +            if (!live)
 +            {
 +                pr.te = texture(ctx.tex0, hiTex);
-+                if (!m_inLean)
-+                    ensureDecoded(pr.te);
++                ensureDecoded(pr.te);
 +                ++m_statNativeRelookup;
 +            }
 +        }
@@ -16503,7 +16511,11 @@ index 0000000..61c3912
 +            const bool pal = isPalettedPsm(ctx.tex0.psm);
 +            // (a texture known by its content: where it is, TBP0/TBW, is not part of what it looks like)
 +            const bool byContent = (pr.te->gen >> 63) != 0u;
-+            const LeanKey key{pr.te->gen, byContent ? (w[GSW_TEX0A] & ~0xFFFFFu) : w[GSW_TEX0A], w[GSW_TEX0B], w[GSW_TEXA], pal ? clutHash(w[GSW_CLUT]) : 0u};
++            // (CLAMP and TEXWH too when a key outlives the frame: by content, or a decode kept by repeated uploads; with
++            // a decode per upload the old key, unchanged: 1/12, the yellow bar of the goal sequence, GS_OFF.md §10)
++            const bool lasting = byContent || texDedupMode() != 0;
++            const LeanKey key{pr.te->gen, byContent ? (w[GSW_TEX0A] & ~0xFFFFFu) : w[GSW_TEX0A], w[GSW_TEX0B], w[GSW_TEXA], pal ? clutHash(w[GSW_CLUT]) : 0u,
++                              lasting ? w[GSW_CLAMP0] : 0u, lasting ? w[GSW_CLAMP1] : 0u, lasting ? w[GSW_TEXWH] : 0u};
 +            auto it = m_leanTex.find(key);
 +            if (it != m_leanTex.end())
 +            {
@@ -17392,7 +17404,7 @@ index 0000000..61c3912
 +                        m_otRunSkippedGs = false;
 +                        ownMsaaRun(cmd, m_ops, run, skOut, skCst, sb, m_states.data(), op.t->tex, op.zTex, m_ownMsMain, lvb);
 +                        if (m_otRunSkippedGs && op.t)
-+                            staleMark(op.t->pages); // (step 5: the GS copy of the scene was not drawn there)
++                            staleMark(op.t->pages, true); // (step 5: the GS copy of the scene was not drawn there)
 +                        for (size_t k : run)
 +                            done[k] = 1;
 +                        continue;
@@ -17798,9 +17810,12 @@ index 0000000..61c3912
 +        uint64_t gen;
 +        uint32_t tex0a, tex0b, texa;
 +        uint64_t clut;
++        // (PES6_TEX_NATIVE: the expansion also reads CLAMP and TEXWH, gs_texel's region modes: part of a content key; 0 for
++        // a key by decode, as before)
++        uint32_t clamp0 = 0, clamp1 = 0, wh = 0;
 +        bool operator<(const LeanKey &o) const
 +        {
-+            return std::tie(gen, tex0a, tex0b, texa, clut) < std::tie(o.gen, o.tex0a, o.tex0b, o.texa, o.clut);
++            return std::tie(gen, tex0a, tex0b, texa, clut, clamp0, clamp1, wh) < std::tie(o.gen, o.tex0a, o.tex0b, o.texa, o.clut, o.clamp0, o.clamp1, o.wh);
 +        }
 +    };
 +    struct LeanTex
@@ -18758,10 +18773,10 @@ index 0000000..7755b98
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..85908d6
+index 0000000..ae87e9c
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,1565 @@
+@@ -0,0 +1,1568 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -19938,11 +19953,14 @@ index 0000000..85908d6
 +    }
 +    ++m_statOtFrames;
 +    if ((m_statOtFrames + m_statOtFallback) % 500u == 0u && (noRasterOn() || rasterLogOn()))
-+        std::fprintf(stderr, "[gs:stale] frames %llu: reads of pages the GS did not draw: textures %llu, copies %llu, reads by the game %llu, CLUT %llu "
-+                             "; sprites reading their own pixel %llu (pages marked %llu times, %zu marked now)\n",
++        std::fprintf(stderr, "[gs:stale] frames %llu: reads of pages left out by PES6_GS_NORASTER: textures %llu, copies %llu, reads by the game %llu, "
++                             "CLUT %llu; of the skipped GS copy of the scene: textures %llu, copies %llu, reads %llu, CLUT %llu; sprites reading their "
++                             "own pixel %llu (pages marked %llu times, %zu marked now)\n",
 +                     (unsigned long long)(m_statOtFrames + m_statOtFallback), (unsigned long long)m_statStale[StTexture],
 +                     (unsigned long long)m_statStale[StCopy], (unsigned long long)m_statStale[StRead], (unsigned long long)m_statStale[StClut],
-+                     (unsigned long long)m_statFbTexAll, (unsigned long long)m_statStaleMarks, m_stale.count());
++                     (unsigned long long)m_statStaleScene[StTexture], (unsigned long long)m_statStaleScene[StCopy],
++                     (unsigned long long)m_statStaleScene[StRead], (unsigned long long)m_statStaleScene[StClut], (unsigned long long)m_statFbTexAll,
++                     (unsigned long long)m_statStaleMarks, (m_stale | m_staleScene).count());
 +    if ((m_statOtFrames + m_statOtFallback) % 500u == 0u)
 +        std::fprintf(stderr, "[own:target] frames shown from our target %llu, fallen back to the GS picture %llu, draws after the runs taken in %llu, side triangles kept (16:9) %llu, full-screen flat draws widened %llu (textured %llu), lines as quads %llu\n",
 +                     (unsigned long long)m_statOtFrames, (unsigned long long)m_statOtFallback, (unsigned long long)m_statOtTrail,

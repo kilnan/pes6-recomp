@@ -157,9 +157,9 @@ PES6_STATE_LOG	diagnostica	spento	`=<da>,<a>`: una riga di log per inizio frame 
 PES6_STATE_MATCHREL	diagnostica	spento	Le finestre di PES6_STATE_* contano i frame dall'inizio della partita invece dei vblank.
 PES6_STATE_POKE	diagnostica	spento	`=<da>:<a>:<addr>:<1/2/4/f>:<valore>[;...]`: scrive un valore a ogni inizio frame (esperimenti).
 PES6_STATE_RAMDUMP	diagnostica	spento	`=<dir>,<da>,<a>,<ogni>[,<burst>]`: immagini gzip della RAM agli inizi frame.
-PES6_TEX_DEDUP	prova	acceso con PES6_TEX_NATIVE	Un upload con gli stessi byte dell'ultimo nello stesso posto, senza scritture sulle sue pagine nel frattempo, non si riscrive (la VRAM ha già quei valori). `=0` spento; `=verify`: scrive come sempre e conta se saltarlo avrebbe lasciato la VRAM uguale (righe [gs:dedup]).
+PES6_TEX_DEDUP	prova	spento	Un upload con gli stessi byte dell'ultimo nello stesso posto, senza scritture sulle sue pagine nel frattempo, non si riscrive (la VRAM resta identica). Opt-in: con lui il gol e l'ingresso mostrano un'immagine diversa, causa non trovata (docs/GS_OFF.md §10). `=1` acceso; `=verify`: scrive come sempre e conta se saltarlo avrebbe lasciato la VRAM uguale (righe [gs:dedup]).
 PES6_TEX_DUMP	diagnostica	spento	`=<dir>`: salva una volta ogni texture usata dal nostro renderer come <hash>.png (texture pack).
-PES6_TEX_NATIVE	prova	acceso	Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove; la decodifica nel pool solo per i draw del GS; con lei anche gli upload ripetuti (PES6_TEX_DEDUP). `=0`: come prima (docs/GS_OFF.md §9).
+PES6_TEX_NATIVE	prova	acceso	Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove. `=0`: come prima (docs/GS_OFF.md §9).
 PES6_TEX_REPLACE	utente	spento	`=<dir>`: texture pack, <hash>.png in quella cartella sostituisce la texture del gioco.
 PES6_TRACE_SDK	diagnostica	spento	Logga le chiamate degli handler SDK collegati.
 PES6_WATCH_MEM	diagnostica	spento	`=<addr hex>`: riporta tra quali dispatch cambia quella parola (serve PES6_RANGE_TRACE).
