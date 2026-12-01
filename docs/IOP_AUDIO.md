@@ -676,3 +676,122 @@ Toglie l'interprete senza capire il driver; la SPU2 resta quella emulata. Come s
 Raccomandazione: (1) ricompilazione statica di AUDIO.IRX + LIBSD con l'aggancio IOP in ext (lavoro meccanico, verifica
 esatta), oppure (2) driver nativo sopra l'aggancio libsd di 10.4a, partendo dal parser HD e da `konami_sound.py` per
 le sequenze. In tutti e due i casi il lavoro in ext è di chi lavora su ext.
+
+## 11. Fase 3, passo 4: i moduli audio dell'IOP ricompilati staticamente (1/12)
+
+Fatto il §10.5, esteso a tutti i moduli audio: AUDIO.IRX, LIBSD.IRX, SDRDRV.IRX e CRI_ADXI.IRX (quest'ultimo gira solo con
+il renderer CRI emulato) sono tradotti da MIPS R3000 a C++ e girano nativi dentro l'IOP emulato, con gli stessi
+risultati dell'interprete istruzione per istruzione. Interruttore `PES6_IOP_AUDIO_AOT=1` (o il percorso della dylib),
+spento di default.
+
+| pezzo | dove |
+|---|---|
+| generatore (IRX → C++) | `tools/iop_aot.py` |
+| build della dylib (genera e compila, ~4,5 min) | `tools/iop_aot.sh` → `work/iopaot/iop_aot.{cpp,dylib}` (derivati dal disco: restano in work/) |
+| ABI tra emulatore IOP e dylib | `ext/.../ps2xIOP/include/ps2x/iop/iop_aot.h` |
+| aggancio nell'interprete | `ext/.../ps2xIOP/src/emulator/iop_emulator.cpp` (`stepAot`, `aotAttach`), in `ps2recomp-local.patch` |
+| caricamento della dylib, contatori a fine run | `recomp/runtime/pes6_iopmods.cpp` |
+| app | `build_app.py` (passo `iopaot`, dylib in `Contents/Frameworks`), `launcher.sh` la accende se c'è (`PES6_IOP_AUDIO_AOT=0` in settings.txt la spegne) |
+
+### 11.1 Come funziona
+
+- **Traduzione** [F]. Il generatore legge l'ELF IRX, trova le tabelle degli stub d'import (magia 0x41E00000) e
+  d'export, e segue il codice dalle radici: entry del modulo, puntatori `R_MIPS_32` (tabelle di salto, funzioni nei
+  dati) e indirizzi costruiti con coppie HI16/LO16 che cadono nel testo (thread, server RPC, handler). Raggiunto: AUDIO
+  98% del testo, LIBSD 97%, SDRDRV 85%, CRI_ADXI 87%; il resto (codice mai raggiunto dall'analisi) resta interpretato
+  se mai ci si arriva.
+- **Una funzione C++ per modulo**, con un'etichetta per ogni punto d'ingresso (bersagli di salto, indirizzi di
+  ritorno dopo jal/jalr, radici) e uno `switch` su `pc − base` per i salti dinamici (`jr`, `jalr`, tabelle). I 31
+  registri sono variabili locali, copiate da e verso lo stato della CPU IOP a ogni chiamata.
+- **Semantica copiata dall'interprete** (`iop_cpu_exec.inl`), stranezze comprese: `jalr` con rd = 0 scrive ra; ra
+  scritto prima di leggere il registro bersaglio; divisione per zero come l'interprete; condizione del salto valutata
+  prima dello slot di ritardo.
+- **Rilocazione** [F]. Il codice tiene gli offset dalla base. I salti `j`/`jal` con `R_MIPS_26` sono etichette; ra =
+  base + offset. Gli immediati HI16/LO16 rilocati si leggono dalla RAM IOP al caricamento, dopo il loader: il codice
+  usa esattamente quello che eseguirebbe l'interprete. Al caricamento `attach()` confronta ogni altra parola del testo
+  con l'IRX (e le `R_MIPS_26`/`R_MIPS_32` con il valore atteso alla base data): una sola differenza e il modulo resta
+  interpretato. Provato a due basi diverse: 0x47A00/0xC7400 (tutti i moduli) e 0x10000/0x17A00 (moduli minimi).
+- **Riconoscimento del modulo**: dimensione e FNV-1a del file IRX, al caricamento (`loadImage`), prima dello start.
+- **Tempi identici all'interprete** [F]. L'interprete può fermarsi fra due istruzioni qualsiasi: fine del budget del
+  `runCpu` (slice da 256), completamento DMA dovuto, callback guest dovuta. Il codice ricompilato riceve il massimo di
+  istruzioni eseguibili prima del primo di questi punti; ogni etichetta controlla che le istruzioni fino al prossimo
+  punto di controllo (la prossima etichetta o il salto con il suo slot) ci stiano, se no torna all'interprete lì. Nei
+  tratti diritti lunghi c'è un punto di controllo ogni 8 istruzioni (senza, un tratto più lungo del resto della slice
+  non partiva mai: 57 M di istruzioni CRI restavano interpretate). Ogni istruzione conta un ciclo come
+  nell'interprete.
+- **Cosa resta all'interprete**: gli stub d'import (sysmem, thbase, libsd, … restano HLE come prima), `syscall`,
+  `break` (i controlli di divisione per zero), `add`/`addi`/`sub` (eccezione di overflow: nessuno nei quattro moduli),
+  cop0, lwl/lwr, una parola sconosciuta; l'ingresso in uno slot di ritardo o con un load ancora in sospeso.
+- **Store fuori dalla RAM** (registri SPU2, DMA, INTC: LIBSD li scrive direttamente): passano per la write
+  dell'emulatore con il contatore dei cicli a quell'istruzione (`schedulePendingDma` vede lo stesso ciclo), e il codice
+  torna all'interprete subito dopo: una DMA avviata o un'interruzione cambiata sono viste al punto giusto.
+- **Ritardo dei load** [F]. L'interprete applica il valore caricato dopo l'istruzione successiva; il codice
+  ricompilato subito. Differiscono solo se l'istruzione dopo il load legge il registro caricato: il generatore cerca
+  queste coppie (anche dopo un load nello slot di ritardo, sui bersagli) e si rifiuta se ne trova. Nei quattro moduli:
+  zero.
+- **Codice automodificante**: nessuno visto. `PS2X_IOP_AOT_CHECK=1` ricontrolla il testo in RAM ogni 4096 chiamate e,
+  se cambia, stacca il modulo.
+- **Salti calcolati non risolti**: non ce ne sono di bloccanti. Un `jr` verso un indirizzo che non è un'etichetta
+  torna all'interprete, che prosegue fino alla prossima etichetta.
+
+### 11.2 Verifica
+
+Run deterministiche del profilo `audio` (fino a vb5400, avvio → menu → partita), con in più `PS2X_SPU2_TRACE=1` e
+`PS2X_SPU2_TRACE_REGS=1`; build `work/harness-build-app` dal worktree pulito (cartelle `work/iopaot/runs/`):
+
+| confronto | moduli ricompilati | stato EE/SPR/IOP (107 punti) | scene | clip + sha flusso CRI + RMS WAV | traccia SPU2 (15.056 accessi ai registri, key-on) |
+|---|---|---|---|---|---|
+| `e0` interpretato vs `a0` | AUDIO, LIBSD | identico | identiche | identici | identica |
+| `e0` vs `a2` | i quattro | identico | identiche | identici | identica |
+| `n0` (CRI nativo + moduli minimi) vs `na2` | AUDIO, LIBSD, SDRDRV | identico | identiche | identici | identica |
+
+Lo stato IOP hashato è tutta la RAM IOP: thread, code, banche, buffer di CRI e di AUDIO sono uguali byte per byte ogni
+50 vblank. Quote di istruzioni IOP eseguite dal codice ricompilato, run intere: `a2` 97,4% (338 M su 347 M), `na2` 97,3%
+(126 M su 129 M); il resto sono stub d'import, kernel e codice non raggiunto o fuori dai punti di controllo.
+`tools/port_check.sh` (interruttori spenti, stesso binario): base, user, wide, hud, menus, native, replay identici; il profilo
+`patch` si è fermato su uno switch non ancora catalogato del lavoro di fase 4 in corso (`PES6_REWRITE_VERIFY_WINDOW`,
+non committato), non su questo lavoro.
+
+### 11.3 CPU
+
+`PS2X_BENCH=4400:4900` (partita), audio acceso, `work/iopaot/bench.sh`/`bench2.sh`, run `b*`/`c*`. Per tutto il tempo l'altro
+lavoro teneva acceso un emulatore: i cicli sono rumorosi (±6%), le istruzioni meno (ma ±2% tra run uguali con la
+macchina carica: `cn1`/`cn2` a 45–48 vblank/s ne contano 78 invece di 70, scartate).
+
+| run | IOP ricompilato | thread di gioco Minstr/vb | thread di gioco Mcicli/vb | processo Minstr/vb |
+|---|---|---|---|---|
+| CRI emulato, interpretato (`be1`, `be2`, `ce1`, `ce2`) | — | 83,9 / 82,9 / 87,1 / 85,7 | 21,7 / 23,1 / 22,8 / 22,0 | 265,1 / 263,2 / 265,7 / 264,5 |
+| CRI emulato, solo AUDIO+LIBSD (`bea1`, `bea2`) | 28,6% | 83,3 / 83,6 | 22,9 / 21,8 | 265,0 / 264,7 |
+| CRI emulato, i quattro moduli (`cea1`, `cea2`) | 97,6% | **75,4 / 77,2** | 22,0 / 21,6 | 255,4 / 256,0 |
+| CRI nativo + moduli minimi, interpretato (`bn1`, `bn2`) | — | 70,4 / 70,3 | 20,7 / 20,1 | 223,5 / 223,4 |
+| CRI nativo + minimi, AUDIO+LIBSD (`bna1`, `bna2`) | 95,3% | 68,1 / 68,0 | 20,7 / 19,6 | 221,2 / 221,1 |
+| CRI nativo + minimi, i quattro (`cna1`, `cna2`) | 97,4% | **68,2 / 67,7** | 20,6 / 20,5 | 221,4 / 220,9 |
+
+- [F] Istruzioni IOP interpretate nella finestra: CRI emulato 52,5 M → 1,3 M (−97,6%); CRI nativo + minimi 15,5 M → 0,4 M.
+- [F] Istruzioni del thread di gioco: CRI emulato −9% circa (84,9 → 76,3 di media), CRI nativo + minimi −3,5% (70,4 →
+  67,9). Processo: −3,4% e −1%.
+- [I] Cicli del thread di gioco: entro il rumore di questa sessione (CRI nativo + minimi: 20,4 → 20,3 di media; CRI
+  emulato 22,4 → 21,8). Va rimisurato a macchina ferma.
+- Con il CRI emulato l'AOT toglie gran parte di quello che toglieva il renderer nostro (§9.5: 82 → 70), senza
+  toccare il comportamento; con il renderer nostro resta il guadagno più piccolo di AUDIO (≈ 2,4 Minstr/vb).
+- Costo: dylib 1,6 MB (4,5 min di compilazione); 6.100 etichette in quattro funzioni.
+
+### 11.4 Limiti, e l'interprete IOP spento del tutto
+
+- **Ancora interpretato** (2,4–2,6% delle istruzioni IOP): gli stub d'import (ogni import passa dall'interprete: una
+  istruzione e il dispatch HLE), gli ingressi che non sono etichette (ritorni da import su un punto non etichettato non
+  ce ne sono; restano i ritorni dopo un'uscita a metà tratto) e i tratti che non entrano nel resto della slice.
+  `misses` (chiamate senza istruzioni eseguite) ~2.000 per vblank in partita: costano una chiamata ciascuna.
+- **Non verificato**: una partita giocata (più effetti e telecronaca: le run sono 24 s senza tasti, ma il codice è lo
+  stesso e il confronto è istruzione per istruzione); `PES6_LOAD_TURBO` e la finestra con i confronti di stato (la
+  partita di controllo con la config dell'utente, turbo compreso, è arrivata in partita con audio al 99% del tempo reale
+  e 0 underrun, ma senza confronto con la via interpretata: in tempo reale le run non sono ripetibili); i salvataggi di
+  stato (`PS2X_SAVESTATE`): lo stato dell'AOT è la base del modulo, uguale dopo un ripristino, ma non provato.
+- **Profilo IOP** (`PS2X_IOP_PROF`): l'istogramma per pc conta solo le istruzioni interpretate.
+- **Spegnere l'interprete IOP del tutto** (valutazione, non fatto): con CRI nativo + moduli minimi + AOT, sotto restano
+  da emulare solo gli stub d'import e il kernel (scheduler dei thread, semafori, timer, interruzioni DMA/SPU2), che sono
+  già C++ (HLE). L'interprete esegue ~0,4 M istruzioni ogni 500 vblank in partita: costa ormai meno dello scheduler che
+  lo chiama. Toglierlo davvero vuol dire che il codice ricompilato chiami gli import direttamente (senza tornare
+  all'interprete per lo stub) e che i thread IOP diventino coroutine host con gli stessi punti di cambio; il guadagno
+  in CPU sarebbe piccolo (il grosso, scheduler IOP e SPU2 a 4,8%, resta), il rischio sui tempi alto. Il passo che conta
+  di più resta la SPU2 (§6, 3d) se si vuole il mixer host al posto dei registri.
