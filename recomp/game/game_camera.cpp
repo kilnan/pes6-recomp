@@ -314,9 +314,8 @@ namespace pes6::rewrite
             g.write(game::kDrawProjection + offsetof(DrawProjection, parts), dp.parts);
 
             // TEX1's mipmap K = -16 * log2(distance) (4.4 fixed point, 12 bits), L from the global at gp-32568.
-            // In this build logf never returns here: the recompiler split it at 0x1199C0, so it returns through the
-            // scheduler and the original finishes 0x142B80 from 0x142D34 (counted as "resumed"; same state, same time).
-            // The lines after the call are the rest of the function for when it does (verified then by the check).
+            // (Until 1/12 logf never returned here: the function map split it at 0x1199C0, so it returned through the
+            // scheduler and the original finished 0x142B80. tools/funcmaps.py now keeps it whole: REWRITE.md §10.)
             c->f[12] = mul(1.0f, cam.focal);
             // the registers as the original has them at the call (logf keeps most; the rest of the function runs in the
             // original from here): its address bases and float temporaries
@@ -337,8 +336,16 @@ namespace pes6::rewrite
             const float log2d = mul(1.0f, mul(std::bit_cast<float>(0x3FB8AA3Bu), c->f[0])); // ln -> log2 (1/ln 2)
             const int32_t k = truncToInt(mul(16.0f, neg(log2d)));
             const int64_t l = int64_t(int32_t(g.read<uint32_t>(g.reg(28) - 32568u)));
-            const uint64_t tex1 = (uint64_t(uint32_t(k & 0xFFF)) << 32) | (uint64_t(l) << 6);
+            const uint64_t kField = uint64_t(uint32_t(k & 0xFFF)) << 32;
+            const uint64_t tex1 = kField | (uint64_t(l) << 6);
             g.write(game::kDrawProjection + offsetof(DrawProjection, tex1), tex1);
+            // footprint of the tail (0x142D34..): the constants' registers, f0 = the truncated K, f1 = -log2, f2 = 1/ln 2
+            SET_GPR_U64(c, 4, tex1);
+            SET_GPR_U64(c, 5, kField);
+            SET_GPR_S32(c, 3, 0x00500000);
+            std::memcpy(&c->f[0], &k, 4);
+            c->f[1] = neg(log2d);
+            c->f[2] = std::bit_cast<float>(0x3FB8AA3Bu);
 
             SET_GPR_U64(c, 31, g.read<uint64_t>(sp));
             SET_GPR_U32(c, 29, sp + 16u);
@@ -1105,7 +1112,7 @@ namespace pes6::rewrite
              &cameraGet<game::fn::kGetWorldScreen, 0x003FB2B0u>, false, kGetterCycles, kGetterCheckpoints, 528, 1u << 2, camera});
         add({"Pes6Camera_GetViewMatrix", "camera", game::fn::kGetView, &cameraGet<game::fn::kGetView, 0x003FB270u>, false,
              kGetterCycles, kGetterCheckpoints, 528, 1u << 2, camera});
-        add({"Pes6Draw_BuildProjection", "camera", game::fn::kDrawProjectionBuild, &drawProjectionBuild, false, 8 + kGetterCycles + 4000,
+        add({"Pes6Draw_BuildProjection", "camera", game::fn::kDrawProjectionBuild, &drawProjectionBuild, false, 8 + kGetterCycles + 64,
              kGetterCheckpoints + 200, 1024, 0, {{kCam, sizeof(CameraModule)}, {game::kDrawProjection, sizeof(DrawProjection)}}});
         add({"Pes6Node_CullTest", "camera", game::fn::kNodeCull, &nodeCullTest, true, 3 * 104 + 2 * (8 + kGetterCycles) + 7 * 32,
              3 * 4 + 2 * (1 + kGetterCheckpoints) + 7, 640, 1u << 2, camera, &nodeCullCycles});

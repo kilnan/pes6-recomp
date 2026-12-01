@@ -272,6 +272,27 @@ Cosa servirebbe (fuori dalla fase 4, cambia il codice generato e quindi i riferi
 - poi logf/tanf si riscrivono come funzioni normali, `0x142B80` finisce in C++ e la camera copre anche i modi FOV.
 Nessuna modifica in `ext` è necessaria per questo.
 
+**Fatto il 1/12.** `tools/funcmaps.py` fonde le "continuazioni": un inizio la cui sola prova è "segue un `jr ra`"
+(tenuto perché qualcosa ne contiene l'indirizzo, o perché l'immagine non ha inventario) non è una funzione se un ramo
+condizionale del codice prima, dall'inizio precedente, arriva lì o dopo (fino all'inizio seguente); ripetuto finché
+cambia qualcosa (`merged_continuations` in `validation.json`). Sul gioco: due fusioni nel main, logf
+(`0x119770..0x119A4C`, il "puntatore" a `0x1199C0` era una costante per caso) e `0x102000` + `0x102080` (il
+"puntatore" era l'istruzione `sll a0,s0,2` = `0x00102080`); 28 in `https` (rete, non compilata); nessuna negli altri
+overlay. Applicate a `work/funcmaps/main.csv` così com'era: rigenerare tutta la mappa da `funcmaps.py` cambierebbe anche
+due funzioni per l'inventario di pes6decomp aggiornato nel frattempo (`0x1AAF50`/`0x1AAF70` nel main, `0xB900A8` in
+`https`), lasciate com'erano. Rigenerato solo `work/gen/main` (`ps2_recomp` con la mappa nuova: cambiano esattamente
+`func_00102000`, `func_00119770`, le due funzioni sparite, l'header e la tabella), `postprocess.py main`, build di
+gioco ricompilata (1,5 min). Copia di prima in `work/libm-backup/` (mappa e `gen/main`).
+
+**Il tempo emulato cambia** (atteso: niente più rimbalzi nello scheduler a ogni logf, che il gioco chiama a ogni
+immagine da `0x142B80`): `port_check` base sul vecchio riferimento dà DIVERSO da vb150, con la stessa sequenza di
+scene agli stessi vblank (partita a vb4.179). Riferimenti di `port_check` rifatti (base, user, wide, hud, menus,
+native, replay, patch, noraster, audio) e quelli privati di `rewrite_check`.
+
+`0x142B80` ora gira intera in C++ (prima si fermava sempre nel logf): base, 3.248 chiamate confrontate su 4.831,
+**0 differenze**, massimo 1.160 cicli. L'impronta della coda (a0 = TEX1, a1 = campo K, v1, f0 = K troncato, f1, f2)
+è riprodotta.
+
 ## 11. Strumenti e lezioni della seconda sessione (30/11)
 
 - `tools/rewrite_run.sh <nome> [VAR=valore ...]`: una run headless della build privata con l'ambiente del profilo `base`
@@ -500,12 +521,32 @@ profili, dopo aver rifatto i riferimenti con la build corrente (il riferimento d
 `user`: le modifiche del runtime fatte nel frattempo dagli altri agenti lo spostavano a vb4.100 anche senza
 riscritture).
 
-## 19. Prossimi gruppi, in ordine
+## 19. Nono gruppo: la libm (1/12)
+
+Gruppo `libm` (`game_libm.cpp`), dopo la correzione della mappa (§10).
+
+| Indirizzo | Nome | Modo | Note |
+|---|---|---|---|
+| `0x119770` | `Pes6Libm_logf` | foglia, senza checkpoint | newlib `ef_log.c` (niente denormali, esponente massimo normale): x = 2^k(1+f); f piccolo: k·ln2 − (f − f²(1/2 − f/3)); altrimenti s = f/(2+f) e il polinomio Lg1..Lg7, con la correzione f²/2 quando la mantissa supera 1,5. Zero e denormali: la parola a `0x3C49B4`; negativo: (x−x)/0 con il flag di divisione per zero. Impronta: v0, v1, a0-a2, at con l'ultima costante, f0-f12 (f12 diventa f), f9 = k, f10 = s, la condizione di FCR31 solo nel ramo `c.eq.s` |
+| `0x11C2B8` | `Pes6Libm_kernel_tanf` | riprendibile, **scritta ma non registrata** | `kf_tan.c`: piegatura a π/4 − \|x\| sopra 0,6744, polinomio T[0..12] dalla tabella `0x3C4FC0`, ramo −1/tan con la parte bassa |
+| `0x11D550` | `Pes6Libm_tanf` | riprendibile, `wholeRam`, **scritta ma non registrata** | \|x\| ≤ π/4: kernel(x, 0, 1); altrimenti `rem_pio2f` `0x11A318` (234 istruzioni, lasciata all'originale) e kernel(y0, y1, 1 − 2(n&1)) |
+
+**Verifica**: logf, base, 5.195 chiamate confrontate su 5.197, **0 differenze** (anche il ramo oltre il vecchio
+taglio a `0x1199C0`); `PES6_REWRITE=libm`: tutte riscritte, `[statehash]` identico al riferimento nuovo. Costo 721 →
+558 ns. **tanf: 0 chiamate** nelle run che abbiamo: la chiamano solo i modi FOV della camera (`0x12A1E8`/`0x12A234`
+in `0x12A110`) e `0x1A4304`; per questo è commentata in `addLibmRewrites` e i modi FOV di `0x12A110` restano
+all'originale (Declined): da attivare e confrontare quando una run li usa (una scena di replay o di menu con la camera a
+campo visivo).
+
+**`rewrite_check base user wide`** con tutte le 37 riscritture sulla build con la mappa nuova (riferimenti privati
+rifatti): **IDENTICO**.
+
+## 20. Prossimi gruppi, in ordine
 
 1. **Copertura dell'HUD**: il fischio finale e i supplementari (§12: lo script si ferma al secondo gol).
 2. **Fermare le due gambe a un'etichetta** prima dell'I/O (la testa di `0x142ED0`/`0x1428B0`, i dispatcher del §18):
    come la finestra del §16, ma su un pc invece che su un ciclo.
-3. **libm** dopo la correzione della mappa delle funzioni (§10); poi `0x1A3C90`/`0x1A3AC0` (comportamento della
-   camera) e i modi FOV di `0x12A110`.
+3. **tanf e i modi FOV** (§19): una run che li usi; poi `rem_pio2f` e `0x1A3C90`/`0x1A3AC0` (comportamento della
+   camera).
 4. **Liste 2D, il resto** (§17): `0x1EC650` (ricorsiva), `0x1ECAA0` e `0x1EC140` (semafori del kernel, registri).
 5. Piccoli: la nebbia `0x129ED0`/`0x129FD0`.

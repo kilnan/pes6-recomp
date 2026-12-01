@@ -162,4 +162,5 @@ namespace pes6::rewrite
     void addCullRewrites();  // game_cull.cpp
     void add2dRewrites();    // game_2d.cpp
     void addSceneRewrites(); // game_scene.cpp
+    void addLibmRewrites();  // game_libm.cpp
 }

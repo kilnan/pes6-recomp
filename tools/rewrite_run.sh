@@ -21,6 +21,8 @@ D="$PC/runs/$NAME"
 mkdir -p "$PC/runs"
 LOCK="$PC/.lock"
 until mkdir "$LOCK" 2>/dev/null; do sleep 10; done
+# (and not while tools/port_check.sh itself runs: one emulator at a time)
+while [ -d "$ROOT/work/portcheck/.lock" ]; do sleep 10; done
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 trap 'exit 1' INT TERM
 free_kb=$(df -k "$ROOT" | awk 'NR==2{print $4}')

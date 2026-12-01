@@ -793,6 +793,7 @@ namespace pes6::rewrite
         addCullRewrites();
         add2dRewrites();
         addSceneRewrites();
+        addLibmRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);
