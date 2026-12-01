@@ -776,5 +776,7 @@ sua; mappa in **`docs/GAME_PLAYERS.md` §9**.
 a vb20.000 930 su 1.032, **0 differenze**. Al primo giro una differenza di tempo (296 contro 264 cicli): mancava il
 salto all'indietro `0x998DF8 → 0x998D40` (motivo 5 senza cursore). `PES6_REWRITE=switch` sulla run base: `[statehash]`
 identico al riferimento. **`rewrite_check base user wide`** con `PES6_REWRITE=all` (55 riscritture registrate, il cambio
-giocatore compreso; riferimenti rifatti con la stessa build): **IDENTICO**. Il wrapper `PES6_LOCK` (`pes6_input.cpp`) resta sopra la riscrittura. Limite di cicli 400.000
+giocatore compreso; riferimenti rifatti con la stessa build): **IDENTICO**. **Partita CPU contro CPU intera** (fino a vb63.000) con `PES6_REWRITE=all`, tutte le 55 registrate (il cambio giocatore
+2.577 chiamate riscritte): `[statehash]` identico al riferimento della stessa build su tutti i 1.256 campioni. Il
+wrapper `PES6_LOCK` (`pes6_input.cpp`) resta sopra la riscrittura. Limite di cicli 400.000
 (verifica a finestre). Costo ~3,7 µs per chiamata contro 3,8.
