@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 339: utente 52, prova 69, diagnostica 197, interno 10, da rimuovere 11.
+Totale 340: utente 52, prova 69, diagnostica 198, interno 10, da rimuovere 11.
 
 ## utente (52)
 
@@ -87,7 +87,7 @@ Totale 339: utente 52, prova 69, diagnostica 197, interno 10, da rimuovere 11.
 | `PES6_INTERP_HZ` | frequenza dello schermo | Forza la frequenza delle immagini intermedie (e quella simulata da PES6_INTERP_DUMP, 144). | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_INTERP_LAG` | acceso | `=0` (confronto): sempre il tick più nuovo così com'è, senza un tick di ritardo per interpolare. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_INTERP_MATCH` | per ancora | `=order` (confronto): abbina le parti tra tick per ordine di disegno, come la prima versione. | `recomp/runtime/pes6_native_objects.cpp` |
-| `PES6_IOP_AUDIO_AOT` | spento | Fase 3, passo 4: `=1` (o il percorso della dylib) esegue AUDIO.IRX e LIBSD.IRX ricompilati staticamente (tools/iop_aot.sh, work/iopaot/iop_aot.dylib) invece di interpretarli; stessi tempi e stessi risultati dell'interprete (docs/IOP_AUDIO.md §11). | `recomp/runtime/pes6_iopmods.cpp` |
+| `PES6_IOP_AUDIO_AOT` | spento | Fase 3, passo 4: `=1` (o il percorso della dylib) esegue AUDIO.IRX e LIBSD.IRX ricompilati staticamente (tools/iop_aot.sh, work/iopaot/iop_aot.dylib) invece di interpretarli; stessi tempi e stessi risultati dell'interprete (docs/IOP_AUDIO.md §11). | `recomp/runtime/pes6_iopmods.cpp` (+1) |
 | `PES6_IOP_MODULES` | tutti | Fase 3a: `=min` non carica i moduli IOP che nessuno usa (SIO2MAN, MTAPMAN, PADMAN, MCMAN, MCSERV, USBD, USBKEYBD, CDVDSTM, DEV9, AVE*) e risponde «nessuna tastiera USB» lato EE (docs/IOP_AUDIO.md §9). | `recomp/runtime/pes6_iopmods.cpp` |
 | `PES6_LEAN_EARLYZ` | acceso | `=0` spegne il test Z anticipato nello shader lean. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_LINES` | acceso | `=0`: linee e punti non texturizzati (pioggia) non diventano triangoli lean nel nostro target. | `rt/gs/hw/gs_fast_metal.mm` |
@@ -145,7 +145,7 @@ Totale 339: utente 52, prova 69, diagnostica 197, interno 10, da rimuovere 11.
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (197)
+## diagnostica (198)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|

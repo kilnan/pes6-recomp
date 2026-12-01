@@ -345,12 +345,14 @@ partita da vb≈6.400 a fine gara; `PES6_REWRITE_VERIFY=hud,camframe,1423d0,1839
 gruppi, 30 funzioni) contro la stessa build senza interruttori: **`[statehash]` identico su tutti i 1.118 campioni**
 (radar 15.522 riscritte e 1 fermata a metà, `0x1AFDD0` 55.104 e 526 fermate, run da 1.288 s come il riferimento).
 Stato a fine run: 0-1 (gol della CPU), 42:50 del primo tempo: con questo script la partita è lentissima (CROSS ogni
-250 vblank, molte interruzioni). Allungando lo script (CROSS ogni 250 vblank fino a 120.000) e la run a
-vb72.000 (`PES6_REWRITE_VERIFY=c70810,99ff80,c82db0,c82300`, 0 differenze, `0xC70810` 41.299 confrontate) lo stato
-resta 0-1, 42:50, ticks rimasti 719 già da vb≈56.000: la partita è ferma (le chiamate dei cursori e del segnalino
-non crescono più), CROSS non la fa ripartire. **Coperti**: punteggio diverso da 0-0 (0-1). **Non coperti**: secondo
-tempo, supplementari, tempo scaduto di `0xC70810`/`0x99FF80`: serve uno script che arrivi al secondo tempo (la sessione
-dell'HUD ci era arrivata a vb≈27.500 con START/CROSS, `GAME_HUD.md` §9.4) e capire cosa ferma `cpu_vs_cpu.txt` a 42:50.
+250 vblank, molte interruzioni). `cpu_vs_cpu.txt` si ferma dopo il gol (vb≈21.950): il
+gioco apre il visore del replay e aspetta START. **`recomp/harness/pad/cpu_vs_cpu_second_half.txt`** (1/12) è lo
+stesso script con, da vb21.000, START e CROSS ogni 250 vblank: la partita prosegue (a vb32.000: 1-0 visto dal lato
+scambiato, 54:34, periodo 1). Con questo script, `PES6_REWRITE_VERIFY=c70810,99ff80` fino a vb64.000: `0xC70810`
+36.480 confrontate, `0x99FF80` 20.788, **0 differenze**; coperti il secondo gol, la fine del primo tempo (tempo
+scaduto: tick rimasti a 0 nel periodo 0), l'intervallo e il secondo tempo (periodo 1, +45, lati scambiati). A
+vb≈49.000 la partita si ferma di nuovo sul 2-0, 75:33 (dopo il secondo gol: il replay non si chiude con lo stesso
+ritmo): il fischio finale e i supplementari restano da coprire.
 
 ## 13. Quinto gruppo: la camera per frame (30/11)
 
@@ -412,15 +414,98 @@ misurato: 11.992 e 448 cicli (gate dal costo esatto). Costo: `0x1423D0` 3.119 �
 **Partita lunga** (la stessa del §12): **0 differenze**; `0x1423D0` 1.128.772 confrontate su 1.306.182,
 `0x1839A0` 949.825 su 977.642.
 
-## 15. Prossimi gruppi, in ordine
+## 16. Il confronto a finestre (`PES6_REWRITE_VERIFY_WINDOW=1`, 1/12)
 
-1. **Copertura dell'HUD**: uno script di partita che arrivi al secondo tempo e al fischio finale per `0xC70810`/
-   `0x99FF80` (§12).
-2. **Confronto a finestre** (§11) in `rewrite.cpp`: per confrontare davvero il radar `0xC916B0` e `0x1AFDD0` in partita;
-   con lo stesso meccanismo (fermare le due gambe a un'etichetta) la testa di `0x142ED0`/`0x1428B0` prima dell'I/O.
+Per le riscritture riprendibili che costano più della finestra del percorso veloce (il radar, `0x1AFDD0` in partita,
+§11). Quando il controllo del percorso veloce non regge per tutto il limite di cicli, invece di saltare la chiamata:
+1. la fine della finestra W = min(`fastLimit`, fine del quanto, prossima scadenza) − 512 cicli (0 = niente finestra:
+   qualcosa è già dovuto, la chiamata si salta come prima);
+2. per ognuna delle due gambe la prossima scadenza dello scheduler (`m_nextDeadlineCycle`, attraverso
+   `g_ps2xCheckpointFast.nextDeadline`) viene spostata a W: il primo checkpoint oltre W prende il percorso completo, che
+   aggiunge solo i cicli (è ancora sotto `fastLimit`: niente IOP, niente timer) e si ferma sulla scadenza (alza
+   `m_checkpointPending`). Le due gambe si fermano allo stesso checkpoint e si confrontano lì ("where both stopped");
+3. dopo ogni gamba la scadenza torna quella di prima (se la gamba non ne ha programmata un'altra) e `pending` torna
+   falso; il gioco prosegue dalla fermata dell'originale, che finisce la chiamata dopo il giro nello scheduler;
+4. nella gamba riscritta le riscritture **atomiche** annidate girano all'originale (non possono fermarsi a metà dove
+   l'originale può).
+
+Il prezzo: la run di verifica non è più identica al riferimento (la fermata costa i rimbalzi nello scheduler: nella
+run base l'hash si separa da vb750); ogni confronto resta valido. Riga `[rewrite]`: `windowed N (stopped at the
+window's end M)`.
+
+Run base, `PES6_REWRITE_VERIFY=c916b0,1afdd0,1a4150,c82db0` con la finestra: radar **928 confrontate su 984** (prima
+287 con un limite sbagliato, 0 con quello giusto), 789 fermate a fine finestra; `0x1AFDD0` 4.451 su 4.831 (1.412 a fine
+finestra), `0x1A4150` 4.474, cursori 913: **0 differenze**. Le chiamate fermate a fine finestra confrontano la parte
+fino alla fermata; la lunghezza della finestra dipende da dove cade la chiamata rispetto al turno dell'IOP, quindi la
+parte confrontata va da poche istruzioni alla chiamata intera (le 139 del radar non fermate sono intere).
+
+Partita con secondo tempo (`recomp/harness/pad/cpu_vs_cpu_second_half.txt`, §12), `PES6_REWRITE_VERIFY=hud,camframe`
+con la finestra, fermata a vb25.000 perché lenta (~4 vblank/s: radar e `0x1AFDD0` confrontati su tutta la RAM a ogni
+immagine): radar **14.873 confrontate su 15.911** (13.860 a fine finestra), `0x1AFDD0` 21.752 su 23.630, `0xC70810`
+16.433: **0 differenze**.
+
+## 17. Settimo gruppo: le liste 2D, gli elementi (1/12)
+
+Gruppo `list2d` (`game_2d.cpp`). Il nome `2d` non va: `parse()` lo legge come l'indirizzo esadecimale 0x2D.
+
+| Indirizzo | Nome | Modo | Note |
+|---|---|---|---|
+| `0x1EF900` | `PrimElement_SetVisible` | foglia | +0x11C = a1 se l'elemento non è nullo |
+| `0x1EEDA0` | `PrimElement_SetAlpha` | foglia | se l'alfa (+0xA3) cambia: l'alfa dei 4 vertici (+0xA3/A7/AB/AF) e il bit 2 di +0x11E |
+| `0x1EE5D0` | `PrimElement_GetOffset` | riprendibile | out = e+0x10 (`lq`/`sq`); il ramo col puntatore nullo torna indietro con un checkpoint |
+| `0x1EF860` | `PrimElement_SetOffset` | riprendibile | scrive e+0x10 e il bit 1 di +0x11E solo se uno dei 4 float cambia (`c.eq.s`); i salti all'indietro sono checkpoint |
+| `0x1EF370` | `PrimElement_SetRect` | riprendibile | i 4 angoli (x,y), (x+w,y), (x,y+h), (x+w,y+h) con z = w = 0 in un frame di 16 byte; ogni angolo si scrive (bit 1 di +0x11E) solo se cambia |
+| `0xC897C0` / `0xC89450` | `Pes6Hud_ElementVisible` / `ElementAlpha` | riprendibile, `wholeRam`, `game` | id < 127 → elemento `*(0xCCCE4C + 4i)`, poi `0x1EF900` / `0x1EEDA0` dalla tabella |
+| `0xC89590` | `Pes6Hud_ElementRect` | riprendibile, `wholeRam`, `game` | il rettangolo copiato nel frame, poi `0x1EF370` |
+| `0xC896E0` | `Pes6Hud_ElementPosition` | riprendibile, `wholeRam`, `game` | `0x1EE5D0` legge l'offset, x e y diventano f12/f13, poi `0x1EF860` |
+
+**Verifica**: base fino a vb4.500 con `PES6_REWRITE_VERIFY_FULL=1` (tutta la RAM a ogni chiamata, vedi sotto): da
+1.178 (`0x1EE5D0`) a 34.899 (`0x1EF860`) chiamate confrontate per funzione, al gate al più l'1,8%, **0 differenze**;
+`PES6_REWRITE=list2d` su 5.200 vblank: `[statehash]` identico (`0x1EF860` 74.811 chiamate riscritte). Costo: sono
+funzioni di 4-140 istruzioni, pesa l'involucro (`0x1EF900` 24 → 324 ns, `0x1EF370` 431 → 1.717). Limiti: `0x1EF370`
+160, `0x1EF860` 64, involucri 256, foglie 8.
+
+Lezioni:
+- gli elementi si scrivono oltre +0xFF (+0x11C/+0x11E) ma `argOutBytes` arriva a 255: col confronto per regioni la
+  gamba riscritta vede le scritture dell'originale (differenze finte); per questi setter `PES6_REWRITE_VERIFY_FULL=1`
+  (o `argOutBytes` a 16 bit, da fare);
+- **una chiamata ricorsiva** di una funzione a sé stessa nel codice generato è un `goto` interno, senza dispatch e
+  senza cicli, e il ritorno passa dallo scheduler: una riscrittura con `g.call` cambia il tempo emulato (la partita
+  divergeva da vb750). Per questo `0x1EC650` (merge sort ricorsivo) resta all'originale.
+
+Restano all'originale anche `0x1ECAA0` (la catena delle texture fa le syscall 0x42/0x44, semafori) e `0x1EC140` (chiama
+`0x1F50A0` → `0x144CA0`, registri dell'hardware): §3 punto 7.
+
+## 18. Ottavo gruppo: il dispatcher delle scene e i task del frame (1/12)
+
+Gruppo `scene` (`game_scene.cpp`).
+
+| Indirizzo | Nome | Modo | Note |
+|---|---|---|---|
+| `0x17A3C0` | `Pes6Scene_Dispatch` | riprendibile, `wholeRam` | l'id di scena `0x510FD0` → il gestore dalla tabella, negli stessi confronti dell'originale. Scena 0 (boot, `0x1B4850`) e 1 (`0x2CBE20`): a "fatto" passano a 1/2, azzerano `0x510FD4` e i 16 byte a `0x510FD8` (memset `0x1C48E8`). Gli altri: 2 `0x17AA60`, 3 `0x17A780`, 4 `0x2404C0`, 5 `0x2F79A0`, 6 `0x2D4D00`, 7 `0x210E70`, 8 `0x1F8860` (partita), 9 `0x237E90`, 10 `0x20B4D0`, 11 `0x2684E0`, 12 `0x3618F0`, 13 `0x23A910`, 14 `0x262BD0`, 15 `0x308410`, 100 `0x17AC60`, 101 `0x17AFE0`. Alla fine +1 ai contatori `0x510FD4`, `0x510FDC`, `0x510FE4` |
+| `0x120E80` | `Pes6Task_RunFrame` | riprendibile, `wholeRam` | `0x1A4150` (camera per frame); se il frame disegna (gp−23532) ogni task della lista `0x3FAE50` (+4 seguente, +8 funzione) senza il bit 0 di +0xD, con le chiamate indirette come JALR del runtime (`dispatchGuestBranch` con `IndirectCall`); se non disegna `0x144B50`, tutti i task, `0x144A90`. Poi `0x153CD0`, `0x121500`, `0x101190(0,0)`, `0x147020` se non disegna, `0x260CB0` se gp−22372, `0x1523A0`; azzera il flag di disegno |
+
+**Non confrontabili chiamata per chiamata**: i gestori di scena caricano file e mandano DMA, `0x101190` aspetta il
+canale VIF1, i task mandano i pacchetti (§3 punto 7: il confronto farebbe l'I/O due volte, e la finestra non aiuta
+perché l'I/O cade dentro). La garanzia è lo `[statehash]`: `PES6_REWRITE=scene`, base, identico su tutti i campioni
+(`0x17A3C0` 2.835 chiamate finite nella riscrittura e 1.992 fermate in un gestore; `0x120E80` tutte e 4.831 fermate a
+metà, quindi la sua parte dopo la prima fermata la fa sempre l'originale) e `rewrite_check` (sotto).
+
+Lezioni: le chiamate e i salti con un `nop` nello slot di ritardo non toccano `branch_pc` nel codice generato (due
+macro, `PES6_SCALL` e `PES6_SCALL_D`); le chiamate JALR passano da `dispatchGuestBranch` con `IndirectCall` dopo
+`g.flush()` (`Guest::call` fa sempre `DirectCall`).
+
+**`rewrite_check base user wide`** con tutti i gruppi (36 riscritture, `PES6_REWRITE=all`): **IDENTICO** sui tre
+profili, dopo aver rifatto i riferimenti con la build corrente (il riferimento del 30/11 era diventato vecchio per
+`user`: le modifiche del runtime fatte nel frattempo dagli altri agenti lo spostavano a vb4.100 anche senza
+riscritture).
+
+## 19. Prossimi gruppi, in ordine
+
+1. **Copertura dell'HUD**: il fischio finale e i supplementari (§12: lo script si ferma al secondo gol).
+2. **Fermare le due gambe a un'etichetta** prima dell'I/O (la testa di `0x142ED0`/`0x1428B0`, i dispatcher del §18):
+   come la finestra del §16, ma su un pc invece che su un ciclo.
 3. **libm** dopo la correzione della mappa delle funzioni (§10); poi `0x1A3C90`/`0x1A3AC0` (comportamento della
    camera) e i modi FOV di `0x12A110`.
-4. **Liste 2D** (`GAME_2D.md`): `0x1EC140` (render di un layer), `0x1EC650` (ordinamento), `0x1ECAA0` (PrimList), e
-   i setter degli elementi che l'HUD chiama di continuo (`0xC896E0`, `0xC89590`, `0xC897C0`, `0xC89450`).
-5. **Dispatcher delle scene** `0x17A3C0` e i task del frame `0x120E80`.
-6. Piccoli: la nebbia `0x129ED0`/`0x129FD0`.
+4. **Liste 2D, il resto** (§17): `0x1EC650` (ricorsiva), `0x1ECAA0` e `0x1EC140` (semafori del kernel, registri).
+5. Piccoli: la nebbia `0x129ED0`/`0x129FD0`.
