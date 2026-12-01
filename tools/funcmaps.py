@@ -181,6 +181,52 @@ def main():
                 elif is_head(w, (t - tim["load"]) // 4, (tim["text"][0] - tim["load"]) // 4):
                     starts[tim["name"]][t].add("xjal")
 
+    # ---- starts that are the continuation of the previous function ----
+    # A start whose only evidence is "follows a jr ra" (kept because something holds its address, or because the
+    # image has no inventory) is not a function when a conditional branch of the code before it, back to the previous
+    # start, lands at or after it: GCC/newlib code with a `jr ra` in the middle (logf 0x119770 returns early at 0x1199B8
+    # and branches on to 0x1199C0). Split there, the recompiled function ends with `pc = 0x1199C0; return` and every
+    # call returns through the scheduler (docs/REWRITE.md §10). Applied until nothing changes.
+    def branch_target(x, site):
+        op = x >> 26
+        rt = (x >> 16) & 31
+        rs = (x >> 21) & 31
+        cond = op in (4, 5, 6, 7, 20, 21, 22, 23) or (op == 1 and rt in (0, 1, 2, 3, 16, 17, 18, 19)) or \
+            (op in (17, 18) and rs == 8)
+        if not cond:
+            return None
+        off = x & 0xffff
+        off = off - 0x10000 if off & 0x8000 else off
+        return site + 4 + 4 * off
+    merged = {}
+    for im in code_imgs:
+        st = starts[im["name"]]
+        w, base = W[im["name"]], im["load"]
+        lo, hi = im["text"]
+        keep = ("inv", "jal", "xjal", "textstart", "entry")
+        n = 0
+        changed = True
+        while changed:
+            changed = False
+            s_sorted = sorted(st)
+            for k in range(1, len(s_sorted)):
+                cur = s_sorted[k]
+                if st[cur] & set(keep):
+                    continue
+                prev, nxt = s_sorted[k - 1], (s_sorted[k + 1] if k + 1 < len(s_sorted) else hi)
+                hit = False
+                for site in range(prev, cur, 4):
+                    t = branch_target(w[(site - base) // 4], site)
+                    if t is not None and cur <= t < nxt:
+                        hit = True
+                        break
+                if hit:
+                    del st[cur]
+                    n += 1
+                    changed = True
+                    break
+        merged[im["name"]] = n
+
     # ---- validation of every jal / j ----
     val = {}
     for im in code_imgs:
@@ -278,7 +324,7 @@ def main():
                 bss=im["bss"], code=im["code"], mw_id=im["mw_id"], afs=im.get("afs"), static_init=im.get("static_init"),
                 network=im["name"] in NETWORK, file_bytes=len(im["bytes"])) for im in imgs]
     json.dump(dict(slots=list(slots), images=cat), open(os.path.join(a.out, "images.json"), "w"), indent=1)
-    json.dump(dict(coverage=cov, calls=val, pointers=ptr), open(os.path.join(a.out, "validation.json"), "w"), indent=1)
+    json.dump(dict(coverage=cov, calls=val, pointers=ptr, merged_continuations=merged), open(os.path.join(a.out, "validation.json"), "w"), indent=1)
     with open(os.path.join(a.out, "validation.md"), "w") as o:
         o.write("| image | slot | text bytes | functions | from inventory | heuristic only | covered | jal own | jal->main | jal->overlay | bad targets | ambiguous | data ptrs own/other/main |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
         for im in code_imgs:
