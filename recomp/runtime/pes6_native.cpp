@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <string>
 
@@ -411,6 +412,86 @@ namespace pes6::native
             g_draw.raOuterPending = prev;
         }
 
+        bool noPacketOn()
+        {
+            static const bool on = [] {
+                const char *v = std::getenv("PES6_NATIVE_NOPACKET");
+                return v && v[0] == '1';
+            }();
+            return on;
+        }
+        uint64_t g_noPacketParts = 0, g_noPacketQwc = 0;
+        void noPacketReport()
+        {
+            std::fprintf(stderr, "[native] PES6_NATIVE_NOPACKET: %llu completed parts, %llu geometry payload QWC removed\n",
+                         (unsigned long long)g_noPacketParts, (unsigned long long)g_noPacketQwc);
+        }
+
+        class NoPacketGeometry
+        {
+        public:
+            explicit NoPacketGeometry(uint8_t *record) : record_(record)
+            {
+                for (unsigned i = 0; i < 4; ++i)
+                {
+                    std::memcpy(&saved_[i], record_ + offsets_[i], 4);
+                    std::memset(record_ + offsets_[i], 0, 4);
+                }
+            }
+
+            ~NoPacketGeometry()
+            {
+                for (unsigned i = 0; i < 4; ++i)
+                    std::memcpy(record_ + offsets_[i], &saved_[i], 4);
+            }
+
+            NoPacketGeometry(const NoPacketGeometry &) = delete;
+            NoPacketGeometry &operator=(const NoPacketGeometry &) = delete;
+
+        private:
+            static constexpr uint32_t offsets_[] = {12u, 20u, 28u, 36u}; // vertex QWC, morph count, bone counts
+            uint8_t *record_;
+            uint32_t saved_[4];
+        };
+
+        // The three callers of 0x1435B0. The return PC and guest stack pointer identify a suspended part.
+        constexpr uint32_t kPartReturns[] = {0x14351Cu, 0x14473Cu, 0x14476Cu};
+        struct PendingPart
+        {
+            uint32_t seq, begin, removedQwc;
+        };
+        std::map<std::pair<uint32_t, uint32_t>, PendingPart> g_pendingParts;
+        PS2Runtime::RecompiledFunction s_partReturns[3];
+
+        void finishPart(uint8_t *rdram, R5900Context *ctx, uint32_t seq, uint32_t begin, bool native)
+        {
+            const uint32_t end = GPR_U32(ctx, 2);
+            if (native)
+                objectFinish(seq, rdram, begin, end);
+            putTag(rdram, end, kTagEnd, seq);
+            SET_GPR_U32(ctx, 2, end + 16u);
+        }
+
+        void countNoPacket(uint32_t qwc)
+        {
+            g_noPacketParts += qwc != 0;
+            g_noPacketQwc += qwc;
+        }
+
+        template <unsigned Caller>
+        void resumePartCaller(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+        {
+            auto pending = g_pendingParts.find({kPartReturns[Caller], GPR_U32(ctx, 29)});
+            if (pending != g_pendingParts.end())
+            {
+                const PendingPart part = pending->second;
+                g_pendingParts.erase(pending);
+                finishPart(rdram, ctx, part.seq, part.begin, true);
+                countNoPacket(part.removedQwc);
+            }
+            s_partReturns[Caller](rdram, ctx, rt);
+        }
+
         // 0x1435B0(model, part, cursor, a3) -> new cursor: one model part into the scratchpad packet
         void hookPart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         {
@@ -493,18 +574,61 @@ namespace pes6::native
             if (g_sceneOn)
                 scenePart(rdram, model, part, ra, native);
             SET_GPR_U32(ctx, 6, cursor + 16u);
-            s_part(rdram, ctx, rt);
-            if (ctx->pc != ra || GPR_U32(ctx, 29) != sp)
+            const uint32_t begin = cursor + 16u;
+            const bool knownCaller = ra == kPartReturns[0] || ra == kPartReturns[1] || ra == kPartReturns[2];
+            uint8_t *record = native && noPacketOn() && !g_nativeVerify && knownCaller ? getMemPtr(rdram, part) : nullptr;
+            uint32_t removedQwc = 0;
+            if (record)
             {
-                if (native)
-                    objectAbort(seq);
-                return; // unwound (should not happen): no end tag
+                removedQwc = pw[3] + 4u * (pw[7] + pw[9]);
+                for (uint32_t i = 0; i < pw[5]; ++i)
+                {
+                    uint16_t morphQwc;
+                    std::memcpy(&morphQwc, record + pw[6] + 6u * i + 4u, sizeof(morphQwc));
+                    removedQwc += morphQwc;
+                }
+                auto suspend = [&] {
+                    if (ctx->pc == 0x1440E0u && GPR_U32(ctx, 31) == 0x143638u)
+                    {
+                        // The first checkpoint can leave the vertex QWC in a1 before the REF helper runs.
+                        // The record is restored, so restore that argument as well and use the full geometry.
+                        SET_GPR_S32(ctx, 5, static_cast<int32_t>(pw[3]));
+                        removedQwc = 0;
+                    }
+                    // Later checkpoints leave a shortened packet. Keep its native entry until the guest
+                    // returns to the caller, where we can finish the material and write the end tag.
+                    g_pendingParts.insert_or_assign({ra, sp}, PendingPart{seq, begin, removedQwc});
+                };
+                try
+                {
+                    // 0x1435B0 emits a zero-QWC vertex REF and skips the morph and bone REFs.
+                    // Restore the record before the dispatcher resumes the guest, including on unwind.
+                    NoPacketGeometry masked(record);
+                    s_part(rdram, ctx, rt);
+                }
+                catch (const EeDispatcherTransfer &)
+                {
+                    suspend();
+                    throw;
+                }
+                if (ctx->pc != ra || GPR_U32(ctx, 29) != sp)
+                {
+                    suspend();
+                    return;
+                }
             }
-            const uint32_t end = GPR_U32(ctx, 2);
-            if (native)
-                objectFinish(seq, rdram, cursor + 16u, end);
-            putTag(rdram, end, kTagEnd, seq);
-            SET_GPR_U32(ctx, 2, end + 16u);
+            else
+            {
+                s_part(rdram, ctx, rt);
+                if (ctx->pc != ra || GPR_U32(ctx, 29) != sp)
+                {
+                    if (native)
+                        objectAbort(seq);
+                    return; // unwound (should not happen): no end tag
+                }
+            }
+            finishPart(rdram, ctx, seq, begin, native);
+            countNoPacket(removedQwc);
         }
     }
 
@@ -589,6 +713,18 @@ namespace pes6::native
         runtime.replaceFunction(0x001428B0u, hookOuter<&s_draw28B0>);
         runtime.replaceFunction(0x00143410u, hookOuter<&s_draw3410>);
         runtime.replaceFunction(0x001435B0u, hookPart);
+        if (noPacketOn())
+        {
+            std::atexit(noPacketReport);
+            if (!g_nativeVerify)
+            {
+                for (unsigned i = 0; i < 3; ++i)
+                    s_partReturns[i] = runtime.lookupFunction(kPartReturns[i]);
+                runtime.replaceFunction(kPartReturns[0], resumePartCaller<0>);
+                runtime.replaceFunction(kPartReturns[1], resumePartCaller<1>);
+                runtime.replaceFunction(kPartReturns[2], resumePartCaller<2>);
+            }
+        }
         std::cerr << "[native] hooks on 0x142ED0/0x142E10/0x142EC0/0x1428B0/0x143410/0x1435B0" << std::endl;
     }
 

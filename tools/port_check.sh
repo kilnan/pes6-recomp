@@ -30,11 +30,11 @@
 #           not need to (PES6_GS_NORASTER=1, phase 2e, docs/GS_OFF.md): the same 10 pictures of the 2D frames and 4 of our
 #           target as without it (hashed then deleted) + the counters ([own:target]/[own:menus] fallbacks, [gs:raster]:
 #           what the GS still rasterizes and what it did not). The game state is not compared (as menus)
-#   gsoff   the noraster profile with the defaults of 1/12 (docs/GS_OFF.md §8): the GS not rasterizing (PES6_GS_NORASTER,
-#           default with our wide target) and the textures known by their content (PES6_TEX_NATIVE, default): the same 10 + 4
+#   gsoff   the noraster profile with runtime defaults for PES6_GS_NORASTER, PES6_TEX_NATIVE and PES6_TEX_DEDUP
+#           (docs/GS_OFF.md §8–10). PES6_NATIVE_NOPACKET is off by default. It checks the same 10 + 4
 #           pictures (hashed then deleted; also compared with the noraster reference's: they must be the same) + the counters
-#           (fallbacks, [gs:raster], [gs:stale]: reads of pages the GS did not draw). Every other game profile runs with both
-#           switches off (=0), the paths their references were made with
+#           (fallbacks, [gs:raster], [gs:stale]: reads of pages the GS did not draw). The other game profiles
+#           set the switches to 0 as a baseline, then apply their own settings.
 #   native  native layer on the host (PES6_NATIVE=all, no GPU transform) and PES6_LOCK=0:0:9: statehash + scenes +
 #           PES6_NATIVE_OUTHASH (one hash per part the native layer emitted)
 #   replay  gs_replay of the recorded GS trace work/native/runs/heavy.trace.gz (fast renderer, x1): hash of every picture
@@ -96,9 +96,8 @@ game_env() { # common environment of the game runs
     export PS2X_STATE_HASH_EVERY=$HASH_EVERY PS2X_EXIT_AT_VB=$EXIT_VB PES6_SCENE_LOG=1 PES6_SKIP_INTRO=1 PES6_SKIP_ENTRANCE=1
     export PS2X_PAD_SCRIPT="$ROOT/recomp/harness/pad/mc_to_match_noentrance.txt"
     export PS2X_VU1_AOT="$ROOT/work/vu1aot/vu1_aot.dylib" PES6_GS_RENDERER=fast PS2X_GS_RENDERER=fast
-    # (the defaults of 1/12, GS not rasterizing with our wide target and textures known by content, are off here: the
-    # paths the references were made with; the gsoff profile runs them)
-    export PES6_GS_NORASTER=0 PES6_TEX_NATIVE=0
+    # Start with the settings used for the baseline references. Profiles can override these below.
+    export PES6_GS_NORASTER=0 PES6_TEX_NATIVE=0 PES6_TEX_DEDUP=0 PES6_NATIVE_NOPACKET=0
     unset PS2X_REALTIME
 }
 run_game() {
@@ -205,7 +204,7 @@ profile_gsoff() {
      export PES6_OWN_TARGET=1 PES6_WIDE=1 PES6_FINAL=1 PES6_PRESENT_FRAME=1 PES6_INTERP=1 PES6_INTERP_NOBACK=1
      export PS2X_GS_SCALE=2 PS2X_VU1_THREAD=1 PS2X_VU1_MODE=fast PS2X_MULTITAP=both PS2X_AA=off PS2X_DEINTERLACE=off
      export PES6_HUD=own PES6_MENUS=own PES6_MENUS_LOG=1000 PES6_GS_RASTER_LOG=1
-     unset PES6_GS_NORASTER PES6_TEX_NATIVE PES6_TEX_DEDUP # (their defaults)
+     unset PES6_GS_NORASTER PES6_TEX_NATIVE PES6_TEX_DEDUP PES6_NATIVE_NOPACKET # (their defaults)
      export PES6_MENUS_TEXT=game PES6_MENUS_FILTER=game PES6_MENUS_MIXED=off; unset PES6_MENUS_TEX PES6_MENUS_TEX_DUMP
      mkdir -p "$D/mn" "$D/ot"; export PES6_MENUS_DUMP="$D/mn" PES6_MENUS_DUMP_FROM=200 PES6_MENUS_DUMP_EVERY=350
      export PES6_OT_DUMP="$D/ot" PES6_OT_DUMP_FROM=400 PES6_OT_DUMP_EVERY=150

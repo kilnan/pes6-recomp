@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 352: utente 55, prova 74, diagnostica 202, interno 10, da rimuovere 11.
+Totale 355: utente 55, prova 76, diagnostica 203, interno 10, da rimuovere 11.
 
 ## utente (55)
 
@@ -74,7 +74,7 @@ Totale 352: utente 55, prova 74, diagnostica 202, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (74)
+## prova (76)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -101,6 +101,7 @@ Totale 352: utente 55, prova 74, diagnostica 202, interno 10, da rimuovere 11.
 | `PES6_MENUS_TEX` | spento | `=<dir>`: `<dir>/<nome>.png` sostituisce la texture dei menu con quel nome nella banca di layout ("mo_main00"), qualsiasi dimensione, alfa come il gioco (128 = opaco); solo il meccanismo, nessun asset (docs/GAME_MENUS.md §10). | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
 | `PES6_MOVIES` | spento | `=mac` (prototipo, fase 2d): il filmato introduttivo decodificato dal Mac (AVFoundation) e mostrato dal presentatore in 16:9, con il suo audio sullo stesso orologio; il gioco aspetta, un tasto lo salta, poi il ritmo riparte senza rincorsa (docs/GAME_MOVIES.md). | `recomp/runtime/pes6_movies.cpp` |
 | `PES6_MOVIE_CACHE` | ~/Library/Caches/PES6 Recomp | Con PES6_MOVIES=mac: cartella dove si copia una volta il filmato dall'immagine del disco. | `recomp/runtime/pes6_movies.cpp` |
+| `PES6_NATIVE_NOPACKET` | spento | Phase 3 (PORT_STATUS.md §4, job 3). `=1` skips the vertex, morph and bone payloads for native parts. The vertex REF carries zero QWC. Material, texture and VU control packets still come from the game. | `recomp/runtime/pes6_native.cpp` |
 | `PES6_NATIVE_STRIP` | acceso | `=0`: col renderer fast manda tutto il pacchetto GIF invece della strip diretta al GS. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_NATIVE_UNPACK_CACHE` | acceso | `=0` spegne la cache degli unpack dei blocchi di vertici del layer nativo. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_OT_HIDETAIL` | spento | Studio: col nostro target, texture a palette in pagine disegnate (riflessi) decodificate dalla memoria locale. | `rt/gs/hw/gs_fast_metal.mm` |
@@ -113,7 +114,7 @@ Totale 352: utente 55, prova 74, diagnostica 202, interno 10, da rimuovere 11.
 | `PES6_RT_BUILD` | work/ps2runtime-build | play.sh: cartella di build del runtime da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_SCENE_LEAN` | acceso | `=0`: i draw lean non entrano nel passaggio scena del nostro renderer. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_SCENE_NOAFAIL` | spento | Niente pipeline per i frammenti che falliscono il test alfa nella scena nostra. | `rt/gs/hw/gs_fast_own_class.inl` |
-| `PES6_TEX_DEDUP` | spento | Un upload con gli stessi byte dell'ultimo nello stesso posto, senza scritture sulle sue pagine nel frattempo, non si riscrive (la VRAM resta identica). Opt-in: con lui il gol e l'ingresso mostrano un'immagine diversa, causa non trovata (docs/GS_OFF.md §10). `=1` acceso; `=verify`: scrive come sempre e conta se saltarlo avrebbe lasciato la VRAM uguale (righe [gs:dedup]). | `rt/gs/hw/gs_fast_metal.mm` |
+| `PES6_TEX_DEDUP` | acceso con PES6_TEX_NATIVE | Un upload con gli stessi byte dell'ultimo nello stesso posto, senza scritture sulle sue pagine nel frattempo, non si riscrive (la VRAM resta identica). `=0` spento; `=verify`: scrive come sempre e conta se saltarlo avrebbe lasciato la VRAM uguale (righe [gs:dedup]). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_TEX_NATIVE` | acceso | Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove. `=0`: come prima (docs/GS_OFF.md §9). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_WIDE_CULL` | acceso | `=0`: nessun allargamento del culling oltre l'immagine (via vecchia: culling 4:3; alla fonte: senza margine). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_CULL_MARGIN` | 0.15 | Margine di culling oltre i lati dell'immagine larga (frazione di mezza larghezza). | `recomp/runtime/pes6_camera.cpp` |
@@ -136,6 +137,7 @@ Totale 352: utente 55, prova 74, diagnostica 202, interno 10, da rimuovere 11.
 | `PS2X_GS_FAST_UPLOAD_MIRROR` | acceso | `=0` spegne la copia sulla GPU degli upload nei piani ad alta risoluzione. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PS2X_GS_FILL_RULE` | spento | `=top-left`: regola di riempimento top-left, niente pixel doppi sui bordi condivisi. | `ps2xRuntime/include/runtime/gs/gs_fill_rule.h` |
 | `PS2X_GS_HIRES_PRESENT` | gpu | `=cpu` vecchia presentazione ad alta risoluzione; `=check` entrambe, confrontate nel log. | `rt/gs/hw/gs_hw_renderer.cpp` |
+| `PS2X_GS_HI_LAZY` | acceso | L'immagine ×N di ogni presentazione asincrona si pubblica come vista del buffer del renderer e si copia solo quando qualcuno la legge (finestra senza il nostro presentatore, dump, gs_replay). `=0`: copia a ogni presentazione come prima. | `rt/gs/hw/gs_hw_renderer.cpp` |
 | `PS2X_GS_METAL_FULLRT` | spento | Ogni passata copre tutta l'area 2048x2048 come nella sessione 35. | `rt/gs/hw/gs_metal_device.mm` |
 | `PS2X_GS_METAL_INFLIGHT` | 3 | Command buffer Metal in volo (1..64). | `rt/gs/hw/gs_metal_device.mm` |
 | `PS2X_GS_METAL_INPASS_BARRIER` | spento | Esperimento: barriere dentro la passata invece di dividerla (sbagliato su GPU Apple). | `rt/gs/hw/gs_metal_device.mm` |
@@ -153,7 +155,7 @@ Totale 352: utente 55, prova 74, diagnostica 202, interno 10, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (202)
+## diagnostica (203)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -221,6 +223,7 @@ Totale 352: utente 55, prova 74, diagnostica 202, interno 10, da rimuovere 11.
 | `PES6_OT_DUMP_FROM` | 400 | Con PES6_OT_DUMP: prima immagine da salvare. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_OT_DUMP_HD` | spento | Con PES6_OT_DUMP: solo i frame con riflessi di luce da pagine disegnate. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_OT_DUMP_MAX` | 4 | Con PES6_OT_DUMP: numero massimo di coppie di immagini. | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_OT_DUMP_VB` | spento | Con PES6_OT_DUMP: FROM ed EVERY contano i vblank (fine dell'ultimo frame, PES6_INTERP), file ot_<vb>.png, solo il nostro target. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_OWN_OPLOG` | spento | `=<n>`: sequenza dei draw di ogni n-esimo submit, una lettera per draw. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_PROBE` | spento | `=<addr>[,...]`: sonde che loggano argomenti e registri alle chiamate di funzioni del gioco. | `recomp/runtime/pes6_probes.cpp` |
 | `PES6_PROBE_ABI` | spento | Con PES6_PROBE: controlla che la funzione preservi i registri callee-saved. | `recomp/runtime/pes6_probes.cpp` |
