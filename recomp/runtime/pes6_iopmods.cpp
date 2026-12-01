@@ -15,7 +15,10 @@
 #include "pes6_overrides.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
+#include "ps2x/iop/iop_aot.h"
 
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -108,8 +111,82 @@ namespace pes6
         }
     }
 
+    // Phase 3, step 4 (docs/IOP_AUDIO.md §11): AUDIO.IRX and LIBSD.IRX recompiled ahead of time. PES6_IOP_AUDIO_AOT=1
+    // (or the path of the dylib) loads the module provider made by tools/iop_aot.sh from the game's IRX (derived from
+    // the disc: it stays in work/iopaot/, or in the app's Frameworks) and registers its modules with the IOP emulator,
+    // which runs their code natively where it would have interpreted it (same instructions, same timing).
+    // "1" looks for iop_aot.dylib next to the program, in ../Frameworks (the app) and in ../iopaot (work/harness-build).
+    static bool g_aotOn = false;
+    void dumpIopAot();
+    static void installIopAot()
+    {
+        const char *e = std::getenv("PES6_IOP_AUDIO_AOT");
+        if (!e || !*e || std::strcmp(e, "0") == 0)
+            return;
+        std::string path = e;
+        if (path == "1")
+        {
+            char exe[4096];
+            uint32_t size = sizeof(exe);
+            std::string dir = ".";
+            if (_NSGetExecutablePath(exe, &size) == 0)
+            {
+                dir = exe;
+                dir = dir.substr(0, dir.find_last_of('/'));
+            }
+            path.clear();
+            for (const char *rel : {"/iop_aot.dylib", "/../Frameworks/iop_aot.dylib", "/../iopaot/iop_aot.dylib"})
+            {
+                const std::string p = dir + rel;
+                if (FILE *f = std::fopen(p.c_str(), "rb"))
+                {
+                    std::fclose(f);
+                    path = p;
+                    break;
+                }
+            }
+            if (path.empty())
+            {
+                std::fprintf(stderr, "[iop-aot] PES6_IOP_AUDIO_AOT=1 but no iop_aot.dylib found (tools/iop_aot.sh): IOP interpreted\n");
+                return;
+            }
+        }
+        void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        using ListFn = const ps2x_iop_aot_module *const *(*)(uint32_t *);
+        ListFn list = h ? reinterpret_cast<ListFn>(dlsym(h, "ps2x_iop_aot_modules")) : nullptr;
+        if (!list)
+        {
+            std::fprintf(stderr, "[iop-aot] %s: %s: IOP interpreted\n", path.c_str(), h ? "no module list" : dlerror());
+            return;
+        }
+        uint32_t count = 0;
+        const ps2x_iop_aot_module *const *mods = list(&count);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            ps2x_iop_aot_register(mods[i]);
+            std::fprintf(stderr, "[iop-aot] %s: module %s (%u bytes) registered\n", path.c_str(), mods[i]->name,
+                         mods[i]->image_size);
+        }
+        g_aotOn = true;
+        std::atexit(dumpIopAot); // PS2X_EXIT_AT_VB leaves with exit()
+    }
+
+    void dumpIopAot() // from dumpProbes (the harness leaves with _Exit) and at exit()
+    {
+        if (!g_aotOn)
+            return;
+        g_aotOn = false; // once
+        ps2x_iop_aot_stats st{};
+        ps2x_iop_aot_get_stats(&st);
+        std::fprintf(stderr, "[iop-aot] recompiled %llu IOP instructions in %llu calls (%llu misses), the rest of the IOP "
+                             "%llu, stores outside RAM %llu, modules attached %u\n",
+                     (unsigned long long)st.instructions, (unsigned long long)st.calls, (unsigned long long)st.misses,
+                     (unsigned long long)st.interpreted, (unsigned long long)st.slow_stores, st.attached);
+    }
+
     void installIopModules(PS2Runtime &runtime)
     {
+        installIopAot();
         const char *e = std::getenv("PES6_IOP_MODULES");
         g_min = e != nullptr && std::strcmp(e, "min") == 0;
         if (!g_min && !audioCriNative())

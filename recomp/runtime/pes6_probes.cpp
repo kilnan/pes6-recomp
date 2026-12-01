@@ -101,6 +101,7 @@ namespace pes6
 
     void installIopProbe(PS2Runtime &runtime); // pes6_iopprobe.cpp: PES6_IOP_PROBE (EE->IOP requests per scene, docs/IOP_AUDIO.md)
     void dumpIopProbe();                       // ... its table per scene
+    void dumpIopAot();                         // pes6_iopmods.cpp: PES6_IOP_AUDIO_AOT counters
     void installIopModules(PS2Runtime &runtime); // pes6_iopmods.cpp: PES6_IOP_MODULES=min (phase 3a)
     void installAudioCri(PS2Runtime &runtime);   // pes6_audio_cri.cpp: PES6_AUDIO_CRI=native, PES6_AUDIO_CLIPS (phase 3b)
     void dumpAudioCri();
@@ -138,6 +139,7 @@ namespace pes6
     void dumpProbes(std::ostream &os)
     {
         dumpIopProbe();
+        dumpIopAot();
         dumpAudioCri();
         for (size_t i = 0; i < g_probeCount; ++i)
             os << "[pes6:probe] 0x" << std::hex << g_probes[i].addr << std::dec << " calls=" << g_probes[i].calls << std::endl;

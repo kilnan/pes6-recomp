@@ -71,6 +71,8 @@ export PS2X_GS_BACKEND="${PS2X_GS_BACKEND-metal}"
 export PS2X_GS_THREAD="${PS2X_GS_THREAD-1}"
 export PS2X_GS_BANDS="${PS2X_GS_BANDS:-3}"
 [ -z "${PS2X_VU1_AOT+set}" ] && [ -f "$APP/Contents/Frameworks/vu1_aot.dylib" ] && export PS2X_VU1_AOT="$APP/Contents/Frameworks/vu1_aot.dylib"
+# the IOP's sound modules compiled ahead of time (docs/IOP_AUDIO.md §11); PES6_IOP_AUDIO_AOT=0 in settings.txt = interpreted
+[ -z "${PES6_IOP_AUDIO_AOT+set}" ] && [ -f "$APP/Contents/Frameworks/iop_aot.dylib" ] && export PES6_IOP_AUDIO_AOT="$APP/Contents/Frameworks/iop_aot.dylib"
 # defaults since session 47, as recomp/play.sh: VU1 thread, VU1 fast mode, fast renderer (settings turn each one off)
 export PS2X_VU1_THREAD="${PS2X_VU1_THREAD-1}" PS2X_VU1_MODE="${PS2X_VU1_MODE-fast}" PES6_GS_RENDERER="${PES6_GS_RENDERER-fast}"
 # native rendering (docs/NATIVE_PORT.md), as recomp/play.sh: on by default, PES6_NATIVE=off turns it off

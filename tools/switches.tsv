@@ -58,6 +58,7 @@ PES6_INTERP_NOBACK	utente	spento	Immagini intermedie: mai mostrare un'immagine p
 PES6_INTERP_OFFSCREEN	diagnostica	spento	`=<hz>`: per misure senza schermo, disegna le immagini intermedie in una texture fuori schermo.
 PES6_INTERP_OFFSCREEN_SIZE	diagnostica	2560x1440	`=<w>x<h>`: dimensione della texture di PES6_INTERP_OFFSCREEN.
 PES6_INTERP_SCREEN	diagnostica	spento	`=fastest` (test): sposta la finestra sullo schermo con la frequenza più alta.
+PES6_IOP_AUDIO_AOT	prova	spento	Fase 3, passo 4: `=1` (o il percorso della dylib) esegue AUDIO.IRX e LIBSD.IRX ricompilati staticamente (tools/iop_aot.sh, work/iopaot/iop_aot.dylib) invece di interpretarli; stessi tempi e stessi risultati dell'interprete (docs/IOP_AUDIO.md §11).
 PES6_IOP_MODULES	prova	tutti	Fase 3a: `=min` non carica i moduli IOP che nessuno usa (SIO2MAN, MTAPMAN, PADMAN, MCMAN, MCSERV, USBD, USBKEYBD, CDVDSTM, DEV9, AVE*) e risponde «nessuna tastiera USB» lato EE (docs/IOP_AUDIO.md §9).
 PES6_IOP_PROBE	diagnostica	spento	Fase 3: conta per scena cosa l'EE chiede all'IOP (bind/call RPC per sid e funzione, SIF DMA, caricamento moduli, sceSdRemote, comandi del driver audio, ADXT e decoder ADX con tempo host); tabella a fine run (docs/IOP_AUDIO.md).
 PES6_IOP_PROBE_DUMP	diagnostica	spento	Con PES6_IOP_PROBE: `=<dir>` salva ogni trasferimento di dati sonori verso AUDIO.IRX (SIF DMA di SoundUpload), un file per trasferimento; li legge tools/konami_sound.py (docs/IOP_AUDIO.md §10).
@@ -129,6 +130,7 @@ PES6_REWRITE_EVERY	diagnostica	1000	Con PES6_REWRITE/_VERIFY: una riga [rewrite]
 PES6_REWRITE_EXITDUMP	diagnostica	spento	`=<file>`: con PES6_REWRITE/_VERIFY, la RAM dell'EE a fine run (con PS2X_EXIT_AT_VB, il vblank di [statehash]) per trovare i byte di un hash diverso.
 PES6_REWRITE_VERIFY	diagnostica	spento	Fase 4: confronto differenziale, a ogni chiamata originale e riscrittura girano sullo stesso stato e si confrontano RAM, pila, registri, cicli e chiamate; il gioco prosegue con il risultato dell'originale (stessa lista di PES6_REWRITE).
 PES6_REWRITE_VERIFY_FULL	diagnostica	32	Con PES6_REWRITE_VERIFY: una chiamata ogni n confrontata su tutta la RAM (le altre sulle regioni dichiarate e la pila).
+PES6_REWRITE_VERIFY_WINDOW	diagnostica	spento	Con PES6_REWRITE_VERIFY: confronto "a finestre" per le riscritture riprendibili più lunghe della finestra del percorso veloce (~16k cicli): le due gambe si fermano allo stesso checkpoint alla fine della finestra e si confrontano lì; la run non è più identica al riferimento.
 PES6_RT_BUILD	prova	work/ps2runtime-build	play.sh: cartella di build del runtime da usare (es. una build di prova).
 PES6_SCENE	diagnostica	spento	`=<file>`: inventario per immagine di cosa il gioco disegna in 3D (tools/scene_report.py).
 PES6_SCENE_FETCHALL	diagnostica	spento	Debug: ogni blend della scena nostra passa dalla lettura dell'attachment.
@@ -255,6 +257,7 @@ PS2X_HEADLESS_PRESENT	diagnostica	spento	In headless fa la presentazione come la
 PS2X_HEADLESS_RAMDUMP	diagnostica	spento	`=<file>`: a fine run headless scrive la RAM EE.
 PS2X_HEADLESS_SECONDS	interno	20	Durata della run headless; la imposta main.cpp dal terzo argomento.
 PS2X_HEADLESS_VRAM	diagnostica	spento	In headless logga se c'è qualcosa nella memoria GS e dove legge il display.
+PS2X_IOP_AOT_CHECK	diagnostica	spento	Con PES6_IOP_AUDIO_AOT: ricontrolla ogni 4096 chiamate che il testo del modulo nella RAM IOP sia ancora quello ricompilato; se cambia, il modulo torna interpretato (docs/IOP_AUDIO.md §11).
 PS2X_IOP_BREAK	diagnostica	spento	`=<pc>[,...]`: breakpoint IOP che loggano quando vengono raggiunti.
 PS2X_IOP_BREAK_MAX	diagnostica	20	Con PS2X_IOP_BREAK: colpi massimi loggati per indirizzo.
 PS2X_IOP_CHECK	diagnostica	spento	Verifica a ogni istruzione il ciclo minimo in cache dell'IOP contro la mappa.

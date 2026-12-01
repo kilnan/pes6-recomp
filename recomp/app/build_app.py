@@ -34,6 +34,7 @@ WORK = REPO / 'work'
 STATE = WORK / 'app-build' / 'state'
 LOGS = WORK / 'app-build' / 'logs'
 VU1AOT = WORK / 'app-build' / 'vu1aot'
+IOPAOT = WORK / 'app-build' / 'iopaot'   # the sound modules of the IOP compiled ahead of time (tools/iop_aot.sh)
 APP_NAME = 'PES 6'
 BUNDLE_ID = 'io.github.kilnan.pes6recomp'
 SUPPORT = Path.home() / 'Library/Application Support/PES6 Recomp'
@@ -49,7 +50,7 @@ TOOL_PATHS = ['/opt/homebrew/bin', '/usr/local/bin']         # Homebrew (Apple s
 # what the build makes, deleted by --clean-after (only in a checkout where the tool made them: STATE/fresh)
 BUILD_OUTPUTS = ('ext', 'elf/' + 'SLES_542.03', 'work/disc', 'work/overlays', 'work/boot', 'work/funcmaps', 'work/dis',
                  'work/main_seg.bin', 'work/gen', 'work/ps2recomp-build', 'work/ps2runtime-build', 'work/harness-build',
-                 'work/app-build/vu1aot', 'work/runs', 'work/app-build/icon')
+                 'work/app-build/vu1aot', 'work/app-build/iopaot', 'work/runs', 'work/app-build/icon')
 
 LOG_FILE = None
 
@@ -465,6 +466,17 @@ def step_vu1aot(env, iso):
         pass
 
 
+def step_iopaot(env):
+    # the IOP's sound modules (AUDIO, LIBSD, SDRDRV, CRI_ADXI from work/disc/IOP) translated to C++ and compiled: the
+    # game runs them natively instead of interpreting them, with the same results (docs/IOP_AUDIO.md §11)
+    env = dict(env)
+    env['OUT'] = str(IOPAOT)
+    (IOPAOT / 'iop_aot.dylib').unlink(missing_ok=True)
+    run(['nice', '-n', '10', 'sh', 'tools/iop_aot.sh'], LOGS / 'iopaot.log', env)
+    if not (IOPAOT / 'iop_aot.dylib').is_file():
+        raise BuildError(f'The IOP modules did not compile; log: {LOGS / "iopaot.log"}')
+
+
 def build_icon(dest_icns):
     tmp = WORK / 'app-build' / 'icon'
     make_writable_and_remove(tmp)
@@ -509,6 +521,9 @@ def step_app(iso, output, iso_link, has_aot):
         (macos / 'pes6-config').unlink(missing_ok=True)
     if has_aot:
         clone_copy(VU1AOT / 'vu1_aot.dylib', fw / 'vu1_aot.dylib')
+    has_iop_aot = (IOPAOT / 'iop_aot.dylib').is_file()
+    if has_iop_aot:
+        clone_copy(IOPAOT / 'iop_aot.dylib', fw / 'iop_aot.dylib')
     clone_copy(WORK / 'boot' / ELF_NAME, game / ELF_NAME)
     clone_copy(WORK / 'disc', game / 'disc')
     subprocess.run(['chmod', '-R', 'u+w', str(game / 'disc')])
@@ -551,6 +566,7 @@ def step_app(iso, output, iso_link, has_aot):
         f'Built {time.strftime("%Y-%m-%d %H:%M")} from pes6-recomp {commit}\n'
         f'Disc image: {iso} ({iso_mode})\nMain program SHA-1: {ELF_SHA1}\n'
         f'VU1 ahead-of-time module: {"yes" if has_aot else "no"}\n'
+        f'IOP sound modules ahead of time: {"yes" if has_iop_aot else "no"}\n'
         f'Saves: {SUPPORT}/mc0\nLog: {APP_LOGS}/play.log\n'
         'This app contains code recompiled from your disc and your disc image: it is for your own use, do not share it.\n')
     if app.exists():
@@ -610,6 +626,7 @@ def main():
         ('recompile', 'Recompile the 27 code images to C++', '3-6 min', lambda: step_recompile(env)),
         ('harness', 'Compile the game (22 offline code images)', '15-25 min', lambda: step_harness(env)),
         ('selftest', 'Self-test', 'a few seconds', lambda: step_selftest(env)),
+        ('iopaot', 'Compile the IOP sound modules ahead of time', '2-4 min', lambda: step_iopaot(env)),
     ]
     if aot:
         steps.append(('vu1aot', 'Record and compile the VU1 microcode', '11-15 min', lambda: step_vu1aot(env, iso)))

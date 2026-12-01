@@ -1,3 +1,86 @@
+diff --git a/ps2xIOP/include/ps2x/iop/iop_aot.h b/ps2xIOP/include/ps2x/iop/iop_aot.h
+new file mode 100644
+index 0000000..4dabbce
+--- /dev/null
++++ b/ps2xIOP/include/ps2x/iop/iop_aot.h
+@@ -0,0 +1,77 @@
++#pragma once
++// pes6-recomp phase 3 (docs/IOP_AUDIO.md §11): IOP modules recompiled ahead of time.
++//
++// A module provider (a dylib made by tools/iop_aot.py from an IRX, kept out of the repository like the rest of the code
++// derived from the disc) describes each module it can run. The IOP emulator checks every module it loads against the
++// registered ones (size and FNV-1a of the IRX file); on a match it asks the provider to attach at the load base (the
++// provider checks the relocated words in IOP RAM and keeps what the relocation put in them). From then on, when the IOP
++// pc is inside that module's text, the emulator calls run() instead of interpreting, under limits that keep the
++// interpreter's timing: run() executes whole straight-line segments only while their instruction count fits in
++// max_instructions (the slice budget and the next DMA completion / guest callback), returns to the interpreter for
++// imports, syscalls and anything it does not know, and stops right after a store that reached hardware. Threads,
++// timers and imports stay those of the emulated IOP kernel.
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define PS2X_IOP_AOT_ABI 1
++
++typedef struct ps2x_iop_aot_ctx
++{
++    uint32_t gpr[32];
++    uint32_t hi;
++    uint32_t lo;
++    uint32_t pc;               // in: where to start (absolute IOP address); out: where the interpreter continues
++    uint32_t reserved;
++    uint64_t max_instructions; // in: run() never executes more than this
++    uint64_t executed;         // out: instructions run (each one IOP cycle, as in the interpreter); also set before a
++                               // slow access to the instructions completed before it
++    uint8_t *ram;              // IOP RAM (2 MB) and its per-byte ownership marks (IopMemory's fast paths)
++    uint8_t *owned;
++    void *impl;
++    // anything outside RAM (or not aligned): the emulator's own read/write, as in the interpreter
++    uint32_t (*read8)(void *impl, uint32_t address);
++    uint32_t (*read16)(void *impl, uint32_t address);
++    uint32_t (*read32)(void *impl, uint32_t address);
++    void (*write8)(void *impl, uint32_t address, uint32_t value, uint64_t executed_before);
++    void (*write16)(void *impl, uint32_t address, uint32_t value, uint64_t executed_before);
++    void (*write32)(void *impl, uint32_t address, uint32_t value, uint64_t executed_before);
++} ps2x_iop_aot_ctx;
++
++typedef struct ps2x_iop_aot_module
++{
++    uint32_t abi;               // PS2X_IOP_AOT_ABI
++    const char *name;
++    uint32_t image_size;        // the IRX file
++    uint64_t image_fnv1a;
++    uint32_t text_offset;       // text range relative to the load base
++    uint32_t text_size;
++    // checks the module text at base in ram (2 MB) against the IRX and its relocations; 1 = ok (run() may be used)
++    int (*attach)(uint32_t base, const uint8_t *ram);
++    void (*detach)(void);
++    // 1 when the text in ram is still what attach() saw (for PS2X_IOP_AOT_CHECK)
++    int (*verify)(const uint8_t *ram);
++    uint64_t (*run)(ps2x_iop_aot_ctx *ctx);
++} ps2x_iop_aot_module;
++
++// Registers a provider's module (kept by pointer). Modules loaded before the call are not matched.
++void ps2x_iop_aot_register(const ps2x_iop_aot_module *module);
++
++typedef struct ps2x_iop_aot_stats
++{
++    uint64_t calls;        // run() calls that executed something
++    uint64_t misses;       // run() calls that returned 0 (not an entry, or the first segment did not fit)
++    uint64_t instructions; // IOP instructions executed by run()
++    uint64_t interpreted;  // IOP instructions interpreted while a module was attached (all modules)
++    uint64_t slow_stores;  // stores that left RAM (run() stopped after each)
++    uint32_t attached;     // modules attached now
++} ps2x_iop_aot_stats;
++
++void ps2x_iop_aot_get_stats(ps2x_iop_aot_stats *out);
++
++#ifdef __cplusplus
++}
++#endif
 diff --git a/ps2xIOP/include/ps2x/iop/iop_subsystem.h b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
 index 68fec81..1bb5273 100644
 --- a/ps2xIOP/include/ps2x/iop/iop_subsystem.h
@@ -1252,7 +1335,7 @@ index 25e9b36..af6a3e1 100644
  
      std::optional<IopMemory::DmaStart> IopMemory::takeDmaStart() noexcept
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
-index a932a5d..de13f0c 100644
+index a932a5d..b1afc87 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.h
 +++ b/ps2xIOP/src/emulator/core/iop_memory.h
 @@ -7,6 +7,7 @@
@@ -1272,7 +1355,7 @@ index a932a5d..de13f0c 100644
  
          void reset();
  
-@@ -68,6 +71,73 @@ namespace ps2x::iop::detail
+@@ -68,7 +71,78 @@ namespace ps2x::iop::detail
          void setInterruptControl(uint32_t value) noexcept { m_interruptControl = value & 1u; }
  
          [[nodiscard]] std::optional<DmaStart> takeDmaStart() noexcept;
@@ -1344,8 +1427,13 @@ index a932a5d..de13f0c 100644
 +            write32(address, value);
 +        }
          [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
++        // pes6-recomp (IOP AOT, docs/IOP_AUDIO.md §11): the RAM and its ownership marks for recompiled modules, which
++        // use the same fast paths as above
++        [[nodiscard]] uint8_t *ramData() noexcept { return m_ram.data(); }
++        [[nodiscard]] uint8_t *ownedData() noexcept { return m_owned.data(); }
  
          [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
+ 
 diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
 index ad58fb4..5c8cab5 100644
 --- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
@@ -1526,19 +1614,29 @@ index 3d80897..e3f77cd 100644
                  continue;
              if (result == 0u)
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index e5f63a9..e6ab701 100644
+index e5f63a9..ea74279 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -1,3 +1,8 @@
+@@ -1,3 +1,10 @@
 +#include <cstdio>
 +#include <cstdlib>
++#include <cstring>
++#include <vector>
 +#include <algorithm>
 +#include <map>
 +#include <string>
  #include "iop_emulator.h"
  #include "imports/iop_cdvd.h"
  #include "core/iop_cpu.h"
-@@ -25,6 +30,47 @@
+@@ -16,6 +23,7 @@
+ #include "imports/iop_timrman.h"
+ #include "imports/iop_vblank.h"
+ #include "iop_emulator_const.h"
++#include "ps2x/iop/iop_aot.h" // pes6-recomp (IOP AOT)
+ 
+ #include <algorithm>
+ #include <cctype>
+@@ -25,6 +33,83 @@
  #include <sstream>
  #include <utility>
  
@@ -1563,6 +1661,22 @@ index e5f63a9..e6ab701 100644
 +    const bool g_iopCheck = std::getenv("PS2X_IOP_CHECK") != nullptr; // pes6-recomp (IOP efficiency): self-check
 +    void *g_iopProfImpl = nullptr;
 +    void iopProfDump();
++    uint64_t iopTotalInstructions();
++
++    // pes6-recomp (IOP AOT, docs/IOP_AUDIO.md §11): modules recompiled ahead of time (ps2x/iop/iop_aot.h)
++    std::vector<const ps2x_iop_aot_module *> g_aotRegistry;
++    ps2x_iop_aot_stats g_aotStats{};
++    const bool g_aotCheck = std::getenv("PS2X_IOP_AOT_CHECK") != nullptr;
++    uint64_t aotFnv1a(std::span<const uint8_t> data)
++    {
++        uint64_t h = 0xcbf29ce484222325ull;
++        for (const uint8_t b : data)
++        {
++            h ^= b;
++            h *= 0x100000001b3ull;
++        }
++        return h;
++    }
 +}
 +
 +#if defined(__APPLE__)
@@ -1571,6 +1685,26 @@ index e5f63a9..e6ab701 100644
 +extern "C" void ps2xIopProfMark(int phase)
 +{
 +    auto &p = ps2x::iop::detail::g_iopProf;
++    if (!ps2x::iop::detail::g_aotRegistry.empty()) // pes6-recomp (IOP AOT): the bench window's share of recompiled code
++    {
++        static ps2x_iop_aot_stats start{};
++        static uint64_t startTotal = 0u;
++        ps2x_iop_aot_stats now{};
++        ps2x_iop_aot_get_stats(&now);
++        const uint64_t total = ps2x::iop::detail::iopTotalInstructions();
++        if (phase == 0)
++        {
++            start = now;
++            startTotal = total;
++        }
++        else
++            std::fprintf(stderr, "[iop-aot] window: IOP instructions %llu, recompiled %llu (%.1f%%), calls %llu, misses %llu, "
++                                 "stores outside RAM %llu\n",
++                         (unsigned long long)(total - startTotal), (unsigned long long)(now.instructions - start.instructions),
++                         total > startTotal ? 100.0 * double(now.instructions - start.instructions) / double(total - startTotal) : 0.0,
++                         (unsigned long long)(now.calls - start.calls), (unsigned long long)(now.misses - start.misses),
++                         (unsigned long long)(now.slow_stores - start.slow_stores));
++    }
 +    if (!std::getenv("PS2X_IOP_PROF"))
 +        return;
 +    if (phase == 0)
@@ -1586,7 +1720,7 @@ index e5f63a9..e6ab701 100644
  namespace ps2x::iop::detail
  {
      namespace
-@@ -40,7 +86,7 @@ namespace ps2x::iop::detail
+@@ -40,7 +125,7 @@ namespace ps2x::iop::detail
  
          uint32_t physicalAddress(uint32_t address)
          {
@@ -1595,7 +1729,7 @@ index e5f63a9..e6ab701 100644
          }
  
          int32_t sign16(uint32_t value)
-@@ -110,6 +156,7 @@ namespace ps2x::iop::detail
+@@ -110,6 +195,7 @@ namespace ps2x::iop::detail
                imports(memory),
                loadcore(memory, imports)
          {
@@ -1603,7 +1737,7 @@ index e5f63a9..e6ab701 100644
              reset();
          }
  
-@@ -125,6 +172,7 @@ namespace ps2x::iop::detail
+@@ -125,6 +211,7 @@ namespace ps2x::iop::detail
              timrman.reset();
              ioman.reset();
              pendingDmaInterrupts.clear();
@@ -1611,7 +1745,19 @@ index e5f63a9..e6ab701 100644
              pendingGuestCallbacks.clear();
              nextModuleId = 1;
              moduleCursor = kModuleLoadBase;
-@@ -176,8 +224,24 @@ namespace ps2x::iop::detail
+@@ -139,6 +226,11 @@ namespace ps2x::iop::detail
+             secrMcCommandHandler = {};
+             secrMcDevIdHandler = {};
+             checkKelfPathCallback = {};
++            for (const AotModule &m : aotModules) // pes6-recomp (IOP AOT)
++                m.module->detach();
++            aotModules.clear();
++            updateAotRange();
++            runInstructionEnd = ~0ull;
+         }
+ 
+         uint8_t read8(uint32_t address) const
+@@ -176,8 +268,24 @@ namespace ps2x::iop::detail
  
          void schedulePendingDma()
          {
@@ -1636,7 +1782,7 @@ index e5f63a9..e6ab701 100644
          }
  
          bool readRam(uint32_t address, void *destination, size_t size) const
-@@ -358,7 +422,70 @@ namespace ps2x::iop::detail
+@@ -358,7 +466,218 @@ namespace ps2x::iop::detail
              return ImportDisposition::Missing;
          }
  
@@ -1704,11 +1850,159 @@ index e5f63a9..e6ab701 100644
 +            return -1;
 +        }
 +
++        // pes6-recomp (IOP AOT, docs/IOP_AUDIO.md §11). The recompiled code runs whole straight-line segments while
++        // they fit before the next point where the interpreter would do something else between two instructions:
++        // the end of the runCpu() budget, a due DMA completion, a due guest callback. Interrupt state cannot change
++        // inside a segment (no cop0 code is recompiled; a store outside RAM ends the run right after it), so
++        // checkInterrupt(), already false for this instruction, stays false. Not used in a delay slot or with a load
++        // still pending (the interpreter takes that instruction).
++        void updateAotRange()
++        {
++            uint32_t lo = ~0u, hi = 0u;
++            for (const AotModule &m : aotModules)
++            {
++                lo = std::min(lo, m.text);
++                hi = std::max(hi, m.text + m.size);
++            }
++            aotLo = aotModules.empty() ? 0u : lo;
++            aotSpan = aotModules.empty() ? 0u : hi - lo;
++            g_aotStats.attached = static_cast<uint32_t>(aotModules.size());
++        }
++
++        void aotAttach(int moduleId, uint32_t base, std::span<const uint8_t> image, const std::string &name)
++        {
++            if (g_aotRegistry.empty())
++                return;
++            const uint64_t hash = aotFnv1a(image);
++            for (const ps2x_iop_aot_module *m : g_aotRegistry)
++            {
++                if (m->image_size != image.size() || m->image_fnv1a != hash)
++                    continue;
++                const bool ok = m->attach(base, memory.ramData()) != 0;
++                std::fprintf(stderr, "[iop-aot] %s (%s) at 0x%x: %s\n", m->name, name.c_str(), base,
++                             ok ? "recompiled code attached" : "REFUSED (text differs from the IRX)");
++                if (ok)
++                {
++                    aotModules.push_back({m, moduleId, base + m->text_offset, m->text_size});
++                    updateAotRange();
++                }
++                return;
++            }
++        }
++
++        void aotDetach(int moduleId)
++        {
++            for (auto it = aotModules.begin(); it != aotModules.end();)
++            {
++                if (it->moduleId == moduleId)
++                {
++                    it->module->detach();
++                    it = aotModules.erase(it);
++                }
++                else
++                    ++it;
++            }
++            updateAotRange();
++        }
++
++        static uint32_t aotRead8(void *impl, uint32_t a) { return static_cast<Impl *>(impl)->memory.read8(a); }
++        static uint32_t aotRead16(void *impl, uint32_t a) { return static_cast<Impl *>(impl)->memory.read16(a); }
++        static uint32_t aotRead32(void *impl, uint32_t a) { return static_cast<Impl *>(impl)->memory.read32(a); }
++        // a store outside RAM: the interpreter's write, then schedulePendingDma() at the cycle of that instruction
++        void aotAt(uint64_t before)
++        {
++            totalCycles = aotStartCycles + before;
++            totalInstructions = aotStartInstructions + before;
++            ++g_aotStats.slow_stores;
++        }
++        static void aotWrite8(void *impl, uint32_t a, uint32_t v, uint64_t before)
++        {
++            auto *s = static_cast<Impl *>(impl);
++            s->aotAt(before);
++            s->write8(a, static_cast<uint8_t>(v));
++        }
++        static void aotWrite16(void *impl, uint32_t a, uint32_t v, uint64_t before)
++        {
++            auto *s = static_cast<Impl *>(impl);
++            s->aotAt(before);
++            s->write16(a, static_cast<uint16_t>(v));
++        }
++        static void aotWrite32(void *impl, uint32_t a, uint32_t v, uint64_t before)
++        {
++            auto *s = static_cast<Impl *>(impl);
++            s->aotAt(before);
++            s->write32(a, v);
++        }
++
++        __attribute__((noinline)) bool stepAot(CpuState &cpu)
++        {
++            if (cpu.branchPending || cpu.pendingLoad)
++                return false;
++            const AotModule *mod = nullptr;
++            for (const AotModule &m : aotModules)
++                if (cpu.pc - m.text < m.size)
++                    mod = &m;
++            if (!mod)
++                return false;
++            uint64_t maxN = runInstructionEnd > totalInstructions ? runInstructionEnd - totalInstructions : 0u;
++            if (!servicingDmaInterrupts)
++                maxN = std::min(maxN, dmaDueMin > totalCycles ? dmaDueMin - totalCycles : 0u);
++            if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty())
++            {
++                const uint64_t due = pendingGuestCallbacks.begin()->first;
++                maxN = std::min(maxN, due > totalCycles ? due - totalCycles : 0u);
++            }
++            if (maxN == 0u)
++                return false;
++            if (g_aotCheck && (g_aotStats.calls & 0xFFFu) == 0u && !mod->module->verify(memory.ramData())) [[unlikely]]
++            {
++                std::fprintf(stderr, "[iop-aot] %s: the module text changed in IOP RAM; recompiled code detached\n",
++                             mod->module->name);
++                aotDetach(mod->moduleId);
++                return false;
++            }
++            ps2x_iop_aot_ctx ctx;
++            std::memcpy(ctx.gpr, cpu.gpr.data(), sizeof(ctx.gpr));
++            ctx.hi = cpu.hi;
++            ctx.lo = cpu.lo;
++            ctx.pc = cpu.pc;
++            ctx.reserved = 0u;
++            ctx.max_instructions = maxN;
++            ctx.executed = 0u;
++            ctx.ram = memory.ramData();
++            ctx.owned = memory.ownedData();
++            ctx.impl = this;
++            ctx.read8 = aotRead8;
++            ctx.read16 = aotRead16;
++            ctx.read32 = aotRead32;
++            ctx.write8 = aotWrite8;
++            ctx.write16 = aotWrite16;
++            ctx.write32 = aotWrite32;
++            aotStartCycles = totalCycles;
++            aotStartInstructions = totalInstructions;
++            const uint64_t n = mod->module->run(&ctx);
++            if (n == 0u)
++            {
++                ++g_aotStats.misses;
++                return false;
++            }
++            ++g_aotStats.calls;
++            g_aotStats.instructions += n;
++            std::memcpy(cpu.gpr.data(), ctx.gpr, sizeof(ctx.gpr));
++            cpu.gpr[0] = 0u;
++            cpu.hi = ctx.hi;
++            cpu.lo = ctx.lo;
++            cpu.pc = ctx.pc;
++            totalCycles = aotStartCycles + n;
++            totalInstructions = aotStartInstructions + n;
++            return true;
++        }
++
 +        __attribute__((always_inline)) bool step(CpuState &cpu) // pes6-recomp (IOP efficiency): inline into runCpu
          {
              if (cpu.stopped)
                  return false;
-@@ -367,30 +494,32 @@ namespace ps2x::iop::detail
+@@ -367,30 +686,37 @@ namespace ps2x::iop::detail
                  cpu.stopped = true;
                  return false;
              }
@@ -1730,13 +2024,7 @@ index e5f63a9..e6ab701 100644
 +            // these addresses (first PS2X_IOP_BREAK_MAX hits per address, default 20). Diagnostics only.
 +            if (g_iopAnyBreak) [[unlikely]]
 +                stepBreak(cpu);
-+
-+            if (g_iopProf.on) [[unlikely]]
-+                ++g_iopProf.pcHist[(physicalAddress(cpu.pc) & 0x1FFFFFu) >> 2];
-+            // pes6-recomp (IOP efficiency): decode() only matches an import stub, which starts with `jr ra`; test
-+            // that word inline before calling it
-+            const uint32_t word = memory.read32Fast(cpu.pc);
-+            if (word == 0x03E00008u) [[unlikely]]
++            else if (cpu.pc - aotLo < aotSpan) [[unlikely]] // pes6-recomp (IOP AOT): a recompiled module's text
              {
 -                const ImportDisposition disposition = dispatchImport(*import, cpu);
 -                ++totalInstructions;
@@ -1746,17 +2034,34 @@ index e5f63a9..e6ab701 100644
 -                cpu.pc = cpu.gpr[31];
 -                cpu.branchPending = false;
 -                return !cpu.stopped;
-+                const int imported = stepImport(cpu);
-+                if (imported >= 0)
-+                    return imported != 0;
++                if (stepAot(cpu))
++                    return !cpu.stopped;
              }
  
 -            const bool running = cpuCore.executeInstruction(cpu);
++            if (g_iopProf.on) [[unlikely]]
++                ++g_iopProf.pcHist[(physicalAddress(cpu.pc) & 0x1FFFFFu) >> 2];
++            // pes6-recomp (IOP efficiency): decode() only matches an import stub, which starts with `jr ra`; test
++            // that word inline before calling it
++            const uint32_t word = memory.read32Fast(cpu.pc);
++            if (word == 0x03E00008u) [[unlikely]]
++            {
++                const int imported = stepImport(cpu);
++                if (imported >= 0)
++                    return imported != 0;
++            }
++
 +            const bool running = cpuCore.executeFetched(cpu, word);
              schedulePendingDma();
              ++totalInstructions;
              ++totalCycles;
-@@ -406,9 +535,25 @@ namespace ps2x::iop::detail
+@@ -402,16 +728,35 @@ namespace ps2x::iop::detail
+             CpuState *previous = activeCpu;
+             activeCpu = &cpu;
+             const uint64_t start = totalInstructions;
++            const uint64_t previousEnd = runInstructionEnd; // pes6-recomp (IOP AOT): the limit stepAot() keeps
++            runInstructionEnd = start + instructionBudget;
+             while (!cpu.stopped && !cpu.yielded && totalInstructions - start < instructionBudget)
              {
                  if (!step(cpu))
                      break;
@@ -1784,7 +2089,11 @@ index e5f63a9..e6ab701 100644
                      servicePendingGuestCallbacks();
              }
              activeCpu = previous;
-@@ -483,6 +628,7 @@ namespace ps2x::iop::detail
++            runInstructionEnd = previousEnd;
+             return static_cast<uint32_t>(totalInstructions - start);
+         }
+ 
+@@ -483,6 +828,7 @@ namespace ps2x::iop::detail
          // Not that good to use exception handling for control flow but will do for now
          void servicePendingDmaInterrupts()
          {
@@ -1792,7 +2101,7 @@ index e5f63a9..e6ab701 100644
              if (servicingDmaInterrupts || pendingDmaInterrupts.empty())
                  return;
  
-@@ -499,10 +645,20 @@ namespace ps2x::iop::detail
+@@ -499,10 +845,20 @@ namespace ps2x::iop::detail
                  completed.push_back(it->first);
                  it = pendingDmaInterrupts.erase(it);
              }
@@ -1814,7 +2123,7 @@ index e5f63a9..e6ab701 100644
              }
              catch (...)
              {
-@@ -558,6 +714,15 @@ namespace ps2x::iop::detail
+@@ -558,6 +914,15 @@ namespace ps2x::iop::detail
              try
              {
                  const uint64_t target = totalCycles + cycles;
@@ -1830,7 +2139,7 @@ index e5f63a9..e6ab701 100644
                  while (totalCycles < target)
                  {
                      servicePendingDmaInterrupts();
-@@ -576,15 +741,40 @@ namespace ps2x::iop::detail
+@@ -576,15 +941,40 @@ namespace ps2x::iop::detail
                          continue;
                      }
                      const uint64_t before = totalCycles;
@@ -1873,7 +2182,7 @@ index e5f63a9..e6ab701 100644
              }
          }
  
-@@ -614,17 +804,52 @@ namespace ps2x::iop::detail
+@@ -614,20 +1004,58 @@ namespace ps2x::iop::detail
              module.entry = loaded.entry;
              module.gp = loaded.gp;
  
@@ -1928,14 +2237,48 @@ index e5f63a9..e6ab701 100644
 +                    joined += (i > 1u ? " " : "") + argStrings[i];
 +                std::fprintf(stderr, "[IOP] module %s argc=%u args: %s\n", module.name.c_str(), argc, joined.c_str());
 +            }
++            aotAttach(module.id, module.base, image, module.name); // pes6-recomp (IOP AOT)
 +            const uint32_t startResult = callFunction(module.entry, argc, args, 0u, 0u, module.gp);
              if (args)
                  freeAllocation(args);
              module.resident = startResult == 0u || startResult == 2u;
-@@ -712,6 +937,54 @@ namespace ps2x::iop::detail
++            if (!module.resident)
++                aotDetach(module.id); // pes6-recomp (IOP AOT)
+             result.moduleId = module.id;
+             result.startResult = static_cast<int32_t>(startResult);
+             modules[module.id] = std::move(module);
+@@ -671,6 +1099,7 @@ namespace ps2x::iop::detail
+             kernel.terminateThreadsInRange(it->second.base, it->second.size);
+             rpc.removeServersInRange(it->second.base, it->second.size);
+             imports.eraseRange(it->second.base, it->second.size);
++            aotDetach(it->first); // pes6-recomp (IOP AOT)
+             modules.erase(it);
+             kernel.cleanupDeadThreads();
+             if (result)
+@@ -710,8 +1139,74 @@ namespace ps2x::iop::detail
+         GuestCallback secrMcCommandHandler;
+         GuestCallback secrMcDevIdHandler;
          GuestCallback checkKelfPathCallback;
++        // pes6-recomp (IOP AOT): attached recompiled modules, the union of their text ranges (one compare per
++        // interpreted instruction), and the instruction limit of the innermost runCpu()
++        struct AotModule
++        {
++            const ps2x_iop_aot_module *module = nullptr;
++            int moduleId = 0;
++            uint32_t text = 0u, size = 0u;
++        };
++        std::vector<AotModule> aotModules;
++        uint32_t aotLo = 0u, aotSpan = 0u;
++        uint64_t runInstructionEnd = ~0ull;
++        uint64_t aotStartCycles = 0u, aotStartInstructions = 0u;
      };
  
++    uint64_t iopTotalInstructions() // pes6-recomp (IOP AOT)
++    {
++        auto *impl = static_cast<IopEmulator::Impl *>(g_iopProfImpl);
++        return impl ? impl->totalInstructions : 0u;
++    }
++
 +    void iopProfDump()
 +    {
 +        auto *impl = static_cast<IopEmulator::Impl *>(g_iopProfImpl);
@@ -1987,7 +2330,7 @@ index e5f63a9..e6ab701 100644
      IopEmulator::IopEmulator(IopHost &host)
          : m_impl(std::make_unique<Impl>(host))
      {
-@@ -739,13 +1012,46 @@ namespace ps2x::iop::detail
+@@ -739,13 +1234,46 @@ namespace ps2x::iop::detail
          return m_impl->stopModule(moduleId, result);
      }
  
@@ -2034,7 +2377,7 @@ index e5f63a9..e6ab701 100644
      }
  
      RpcResult IopEmulator::handleRpc(const RpcRequest &request)
-@@ -827,4 +1133,22 @@ namespace ps2x::iop::detail
+@@ -827,4 +1355,40 @@ namespace ps2x::iop::detail
          return static_cast<uint32_t>(m_impl->rpc.serverCount());
      }
  
@@ -2056,9 +2399,27 @@ index e5f63a9..e6ab701 100644
 +        new (dst) Impl(src);
 +        return true;
 +    }
++}
++
++// pes6-recomp (IOP AOT, docs/IOP_AUDIO.md §11)
++extern "C" void ps2x_iop_aot_register(const ps2x_iop_aot_module *module)
++{
++    if (module && module->abi == PS2X_IOP_AOT_ABI)
++        ps2x::iop::detail::g_aotRegistry.push_back(module);
++    else
++        std::fprintf(stderr, "[iop-aot] module %s refused: ABI %u, this runtime has %u\n", module ? module->name : "?",
++                     module ? module->abi : 0u, static_cast<unsigned>(PS2X_IOP_AOT_ABI));
++}
++
++extern "C" void ps2x_iop_aot_get_stats(ps2x_iop_aot_stats *out)
++{
++    if (out)
++        *out = ps2x::iop::detail::g_aotStats;
++    if (out && ps2x::iop::detail::g_iopProfImpl)
++        out->interpreted = ps2x::iop::detail::iopTotalInstructions() - out->instructions;
  }
 diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
-index 01b48df..4bd6b19 100644
+index 01b48df..0d3e928 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.h
 +++ b/ps2xIOP/src/emulator/iop_emulator.h
 @@ -25,6 +25,9 @@ namespace ps2x::iop::detail
@@ -2082,11 +2443,12 @@ index 01b48df..4bd6b19 100644
          [[nodiscard]] uint64_t cycles() const noexcept;
          [[nodiscard]] uint64_t instructions() const noexcept;
          [[nodiscard]] uint32_t loadedModuleCount() const noexcept;
-@@ -44,6 +51,7 @@ namespace ps2x::iop::detail
+@@ -44,6 +51,8 @@ namespace ps2x::iop::detail
  
      private:
          class Impl;
 +        friend void iopProfDump();
++        friend uint64_t iopTotalInstructions(); // pes6-recomp (IOP AOT)
          std::unique_ptr<Impl> m_impl;
      };
  }
