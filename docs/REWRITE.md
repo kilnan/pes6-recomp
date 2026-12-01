@@ -12,6 +12,8 @@ Codice:
 - `recomp/game/game_hud.cpp` (+ `game_hud_marker.inc`): lo stato della partita letto dall'HUD, radar, cursori e
   segnalino (in `game.ovl`);
 - `recomp/game/game_cull.cpp`: il culling dei modelli, delle parti e degli effetti, le matrici di disegno;
+- logica di gioco: `game_ball.cpp` (§22), `game_players.cpp` (§24), `game_actions.cpp` e `game_motion.cpp` (§25),
+  `game_ai.cpp` (§26), `game_switch.cpp` (§27);
 - `tools/rewrite_check.sh`: `port_check` su una build e un riferimento privati;
 - `tools/rewrite_run.sh`: una run headless con l'ambiente `base` (anche partite lunghe), con il lock comune (§11).
 
@@ -584,8 +586,9 @@ rifatti): **IDENTICO**.
    `0x1A4210` (il CameraWork con il campo visivo dell'ingresso).
 4. **Liste 2D, il resto** (§17): `0x1EC650` (ricorsiva), `0x1ECAA0` e `0x1EC140` (semafori del kernel, registri).
 5. Piccoli: la nebbia `0x129ED0`/`0x129FD0`.
-6. **Logica di gioco**: la palla (§22, `docs/GAME_BALL.md`), il controllo dei giocatori (§24, `docs/GAME_PLAYERS.md`);
-   poi la macchina a stati delle azioni `0xACFAB0` (17 tabelle di salto) e l'AI `0x96F290`.
+6. **Logica di gioco**: la palla (§22, `docs/GAME_BALL.md`), il controllo dei giocatori (§24, `docs/GAME_PLAYERS.md`),
+   la macchina a stati delle azioni e le primitive del movimento (§25), lo smistatore dell'AI (§26, `docs/GAME_AI.md`),
+   il cambio giocatore (§27); poi i gestori delle classi d'azione (`0x97DF20`...), i comportamenti dell'AI, `0x999150`.
 
 ## 21. Il confronto fermato a una chiamata (`Rewrite::stopAt`, 1/12)
 
@@ -703,3 +706,41 @@ utile (verifica a finestre). Costo: `0xAD0720` 1.028 → 1.273 ns per chiamata n
 di annullamento), `0xAD0A20` 29.752 → 17.587 fino alla fine della finestra.
 **`rewrite_check base user wide`** con `PES6_REWRITE=all` (giocatori compresi; riferimenti rifatti con la stessa build):
 **IDENTICO**.
+
+## 25. Dodicesimo gruppo: la macchina a stati delle azioni e le primitive del movimento (1/12)
+
+Gruppi `actions` (`recomp/game/game_actions.cpp`) e `motion` (`recomp/game/game_motion.cpp`); mappa e flusso in
+**`docs/GAME_PLAYERS.md` §7-§8**. Tutte in `game.ovl`.
+
+| Indirizzo | Nome | Modo | Note |
+|---|---|---|---|
+| `0xACFAB0` | `Pes6Player_ActionTick` | riprendibile, `wholeRam` | tre stadi come funzioni separate: chi guida (modo da `0xAD0720`, tabella `0xCAB3E0` letta dalla RAM con `Declined` all'ingresso se una voce non è nota: `ctlRestart`, `ctlPad`, AI, comandi tenuti, rete), il gestore della classe +0x16 (`kActions`: 72 confronti, 66 gestori, 14 via JALR dalla tabella `0x592310`; v1 = l'ultima costante confrontata), i 10 conti alla rovescia (ogni decremento è un salto all'indietro: checkpoint) |
+| `0x9B3070` / `0x9B30B0` | `Pes6Heading_Distance` / `DistanceCoarse` | foglia | distanza sul cerchio, intera o /256 |
+| `0x9B32D0` / `0x9B3220` | `Pes6Heading_TurnToward` / `TurnTowardRate` | foglia | gira verso il bersaglio di al più un passo (`TurnTowardRate`: passo·60/`0x591DF0`, `div` con HI/LO) |
+| `0xB00970` | `Pes6Player_SlowDown` | foglia | +0x1C −= n, minimo 0 |
+| `0xA13E50` | `Pes6_MinS32` | foglia | |
+| `0x9B3480` | `Pes6Player_AngleTo` | riprendibile, `wholeRam` | `sub.s`/`trunc.w.s` con `ps2_math.h`, atan2 `0x1CD6B0` dalla tabella |
+| `0xA70990` | `Pes6Player_StickTarget` | riprendibile, `wholeRam` | la direzione voluta +0x228 dalla levetta; 4 salti all'indietro come checkpoint |
+
+**Verifica, run base** (`PES6_REWRITE_VERIFY=actions,motion,ai`, `PES6_REWRITE_VERIFY_WINDOW=1`): `0xACFAB0` 18.549
+chiamate confrontate su 20.079 (tutte su tutta la RAM, 7.895 fermate a fine finestra), `0x9B3070` 116.581, `0x9B30B0`
+161.910, `0x9B3220` 5.257, `0x9B32D0` 8.847, `0xA13E50` 7.701, `0xB00970` 548, `0x9B3480` 71.867: **0 differenze** in
+tutte le classi. `0xACFAB0` era a 0 differenze già al primo tentativo. `0xA70990`: **0 chiamate** nella run base (la
+chiamano solo `0xA020E0`, dai gestori delle classi 15/22/67, tiri e passaggi di un umano): vedi sotto.
+
+**`rewrite_check base user wide`** con `PES6_REWRITE=all` (55 riscritture: tutte le precedenti più azioni, movimento e
+AI), riferimenti privati del 1/12 (stessa build con gli interruttori spenti): **IDENTICO** sui tre profili.
+
+Limiti di cicli: `0xACFAB0` senza gate utile (un tick con l'AI e il gestore costa più della finestra: verifica a
+finestre), foglie 8, `0x9B3480` 2.000, `0xA70990` 4.000.
+
+## 26. Tredicesimo gruppo: lo smistatore dell'AI (1/12)
+
+Gruppo `ai` (`recomp/game/game_ai.cpp`); mappa in **`docs/GAME_AI.md`**.
+
+| Indirizzo | Nome | Modo | Note |
+|---|---|---|---|
+| `0x96F290` | `Pes6Ai_PlayerTick` | riprendibile, `wholeRam` | palle ferme della coppia del lato, comandi azzerati, `0x96B070`, i tre canali `0x9143D0`, posizionamento a turno (`div`/`divu` con la semantica del codice generato), presa di controllo in classe 7, scelta e comportamento della decisione +0x1DD dalla tabella `0xCA9DF0` (56 voci, lette dalla RAM, `Declined` se una non è nota) |
+
+**Verifica, run base**: 185 chiamate confrontate su 327 (la partita comincia tardi), **0 differenze**; la copertura vera
+è la partita CPU contro CPU (sotto).

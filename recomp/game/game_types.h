@@ -111,9 +111,14 @@ namespace pes6::game
         uint8_t  side;          // +0x013 index of the per-side pairs 0x591E4F/0x591E50 (2 bytes per side) [I]
         int16_t  goalDirection; // +0x014 +1/-1 [F]
         uint8_t  actionClass;   // +0x016 46 = never handed to a pad (0xAD0720) [I]
-        uint8_t  pad_017[0x24 - 0x17];
+        uint8_t  pad_017[0x1C - 0x17];
+        int32_t  speed;         // +0x01C 1/256 unit per tick, written by the action handlers (GAME_PLAYERS.md §7) [F]
+        uint8_t  pad_020[0x24 - 0x20];
         uint8_t  controlState;  // +0x024 0 = on a pad, 1 = kept by the CPU, 2 = handed back to the CPU (0xAD0720) [I]
-        uint8_t  pad_025[0x47 - 0x25];
+        uint8_t  pad_025;
+        uint16_t heading;       // +0x026 the body's direction (0x10000 = full turn) [I]
+        uint16_t moveDir;       // +0x028 the direction of travel, turned towards the wanted one (0x9B32D0/0x9B3220) [I]
+        uint8_t  pad_02A[0x47 - 0x2A];
         uint8_t  controller;    // +0x047 pad 0-7, 8 = CPU (0xAD0720 writes it every tick) [F]
         uint8_t  target;        // +0x048 1-22: copied to +0x49 by 0xAD0A20 before the controls [I]
         uint8_t  targetKept;    // +0x049 [I]
@@ -123,6 +128,7 @@ namespace pes6::game
     static_assert(offsetof(MatchPlayer, info) == 0x04 && offsetof(MatchPlayer, team) == 0x12 && offsetof(MatchPlayer, side) == 0x13);
     static_assert(offsetof(MatchPlayer, actionClass) == 0x16 && offsetof(MatchPlayer, controlState) == 0x24);
     static_assert(offsetof(MatchPlayer, controller) == 0x47 && offsetof(MatchPlayer, target) == 0x48);
+    static_assert(offsetof(MatchPlayer, speed) == 0x1C && offsetof(MatchPlayer, heading) == 0x26 && offsetof(MatchPlayer, moveDir) == 0x28);
 
     // The pads' cursors 0x592800: 8 x 0x28, one per pad slot (built at kick-off by 0x24D1B0 from 0x3AA200)
     struct PadCursor

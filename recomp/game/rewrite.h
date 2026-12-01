@@ -175,4 +175,8 @@ namespace pes6::rewrite
     void addLibmRewrites();  // game_libm.cpp
     void addBallRewrites();  // game_ball.cpp
     void addPlayerRewrites(); // game_players.cpp
+    void addActionRewrites(); // game_actions.cpp
+    void addMotionRewrites(); // game_motion.cpp
+    void addAiRewrites();     // game_ai.cpp
+    void addSwitchRewrites(); // game_switch.cpp
 }

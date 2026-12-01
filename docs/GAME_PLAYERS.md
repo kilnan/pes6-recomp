@@ -39,10 +39,11 @@ forza, +3 un byte di tasti con le direzioni).
     ├ 0x989920, 0xBBB260
     ├ giocatori 1..21: +0x48 in 1..22 → +0x49
     ├ 0x973CA0; per 1..21: 0x973EC0(p, 0), 0x96B4A0(p)
-    ├ per i 23 attivi (info+0x2C): 0xACFAB0(p)  ── la macchina a stati delle azioni (17 tabelle di salto)
-    │    └ 0xAD0720 Pes6Player_ControlMode(p) → modo 0..15, smistato con la tabella 0xCAB3E0:
-    │         1..8 = pad (modo−1) → 0x99E470 Pes6Player_PadCommands(p) (comandi dal pad)
-    │         9/10/11 = CPU → 0x96F290 (l'AI), 0 = il giocatore della ripresa, 14 = rete
+    ├ per i 23 attivi (info+0x2C): 0xACFAB0(p)  ── la macchina a stati delle azioni (§8)
+    │    ├ 0xAD0720 Pes6Player_ControlMode(p) → modo 0..15, smistato con la tabella 0xCAB3E0 (§8):
+    │    │    1..8 = pad (modo−1) → 0x99E470 Pes6Player_PadCommands(p) (comandi dal pad)
+    │    │    9/10 = CPU → 0x96F290 (l'AI, GAME_AI.md), 11 = comandi tenuti, 0 = la ripresa, 14 = rete
+│    └ il gestore della classe d'azione +0x16 (66 funzioni) e 10 conti alla rovescia
     ├ per i 23: 0x9B37F0(p)
     └ 0xAFBFD0
 ```
@@ -77,9 +78,74 @@ riscritture).
 
 ## 6. Prossimi passi
 
-- `0xACFAB0` (794 istruzioni, 17 tabelle di salto): la macchina a stati delle azioni per giocatore, chiamata da
-  `0xAD0A20` per ogni attivo; smista il modo di `0xAD0720` con la tabella `0xCAB3E0`;
-- `0x96F290` (l'AI per giocatore, 373 istruzioni) e `0x99E7D0`;
-- il cambio giocatore: `0x999150` (L1 sul pad virtuale, 2.277 istruzioni) e `0x9983C0(player, motivo)`;
-- l'esecuzione del movimento dall'intento (+0xB0.., +0xFC..) verso velocità +0x1C e direzione +0x28: da trovare
-  partendo dai lettori di +0xFC/+0xFE.
+- i gestori delle classi d'azione (§8: 66 funzioni, `0x97DF20` per la classe 7 da 5.251 istruzioni), dove nasce
+  davvero il movimento (§7);
+- l'AI: `docs/GAME_AI.md` (smistatore riscritto; restano i comportamenti, la scelta della decisione `0xC6A440`);
+- il cambio giocatore: `0x9983C0(player, motivo)` (§9) e `0x999150` (L1 sul pad virtuale, 2.277 istruzioni);
+- `0x99E7D0` (comandi del pad con la camera di lato, flusso 12).
+
+## 7. Dall'intento alla velocità (+0x1C) e alla direzione (+0x28) [F]
+
+**Non c'è una funzione "movimento".** Trovato con `PES6_RANGE_TRACE=930000-c00000` + `PES6_WATCH_MEM` sulle parole
++0x1C e +0x28 del giocatore 2 (`0x58EA4C`, `0x58EA58`) nella run base: le scrivono **i gestori delle classi d'azione**
+di `0xACFAB0` (§8) nel proprio corpo, soprattutto `0x97DF20` (classe 7, palla al piede: 8 scritture di +0x1C e 25 di
++0x28 nel disassemblato), poi `0xAFB7C0` e altri, sempre dopo una delle primitive qui sotto. Il flusso:
+
+```
+pad   0x99E470: tasti +0xB0/+0xB4, levette +0xFC/+0xFE (angolo) e +0x100/+0x101 (forza)
+CPU   0x96F290: decisione +0x1DD, comandi +0xB0/+0xB4, +0x74/+0x78                 (GAME_AI.md)
+        │
+0xACFAB0 → gestore della classe +0x16 (§8)
+        ├ direzione voluta: 0xA70990 (+0x228 dalla levetta) o 0x9B3480 (angolo verso un punto)
+        ├ direzione +0x28 girata verso quella voluta: 0x9B32D0 / 0x9B3220 (passo massimo, scalato a 60/0x591DF0)
+        ├ di quanto è girata: 0x9B3070 / 0x9B30B0 (distanza sul cerchio, intera o /256)
+        └ velocità +0x1C: scritta dal gestore (frenata con 0xB00970, limiti con 0xA13E50)
+```
+
+| Indirizzo | Nome | Cosa fa |
+|---|---|---|
+| `0x9B3070` | `Pes6Heading_Distance` | \|a − b\| sul cerchio (u16, 0x10000 = giro): la via più corta (chiamata 3.646 volte nel codice) |
+| `0x9B30B0` | `Pes6Heading_DistanceCoarse` | la stessa in 1/256 di giro |
+| `0x9B32D0` | `Pes6Heading_TurnToward` | corrente → bersaglio di al più `passo` (arriva al bersaglio se è più vicino) |
+| `0x9B3220` | `Pes6Heading_TurnTowardRate` | lo stesso con passo·60/`0x591DF0` (la frequenza dei tick) se ≠ 0 |
+| `0x9B3480` | `Pes6Player_AngleTo` | direzione dalla posizione (+0xE0, +0xE8) a (x, z): `0x1CD6B0` (atan2 a virgola fissa) di (−(z − pz), x − px) |
+| `0xB00970` | `Pes6Player_SlowDown` | +0x1C −= n, non sotto 0 |
+| `0xA13E50` | `Pes6_MinS32` | min con segno |
+| `0xA70990` | `Pes6Player_StickTarget` | +0x224 = +0x228 = la direzione del corpo +0x26, +0x4C = 0, `0x5922D6` = 0; scatto (+0xB0 & 0x400) accettato da `0xA427F0(p, 1)` → +0x228 = levetta sinistra +0xFC; altrimenti, per un pad con l'opzione `0x591972 + 36·pad`, la levetta destra +0xFE (forza +0x101 ≠ 0) o +0x26 (decide il tasto +0xB0 & 2 o la forza, secondo `0x591974 + 36·pad`); +0x4C = 4 quando c'è un bersaglio |
+
+Campi nuovi: +0x1C velocità (s32) [F], +0x26 direzione del corpo e +0x28 direzione di marcia (u16) [I: la palla al
+piede prende +0x26, la previsione +0x28, `GAME_BALL.md` §3], +0x224/+0x228 direzioni voluta prima/dopo [I], +0x4C "bersaglio di direzione presente" (4), +0xE0/+0xE4/+0xE8 posizione (float).
+
+## 8. La macchina a stati delle azioni `0xACFAB0` [F]
+
+Un tick di un giocatore attivo (chiamata da `0xAD0A20`), tre stadi, riscritti in `recomp/game/game_actions.cpp`
+come funzioni separate:
+
+1. **chi lo guida**: il modo da `0xAD0720` (in una partita in rete, `0x591C09` = 5, prima l'aggancio `0x5E3944`; 13 =
+   no), l'arbitro (id 0) è il modo 15. Poi +0x238 = 0, la direzione di porta +0x14 come float in `0xCB5324`,
+   `0x209830(info)`, e il codice del modo dalla tabella `0xCAB3E0`:
+
+   | Modo | Codice | Cosa fa |
+   |---|---|---|
+   | 0 | `ctlRestart` (`0xACFBA4`) | il battitore di una ripresa: comandi azzerati (con `0x591DD1`/`0x591DD2` anche `0x591E14` e i bit non di direzione); `0x983130(p)` sceglie: 4 pad (`0x99E470`), 3 palle ferme (`0x953400`, `0x944A50`), 1 AI, 2 `0x983260(p, 12)` + AI, 0 `0x983260(p, 37)`; poi sempre `0x9E02F0(p)` (6.368 byte, il passo della ripresa) |
+   | 1..8 | `ctlPad` (`0xACFCBC`) | `0x99E470` (comandi del pad), +0x24 = +0x1D5 = 0; durante il gioco (`0xA07B40`) `0x983260(p, 37)` |
+   | 9 | `0xACFCEC` | +0x24 = 2, l'AI; direzioni in `0x591E7C` |
+   | 10 | `0xACFD10` | l'AI; con `0x591DD1`/`0x591DD2` i comandi ridotti alle direzioni; +0xB8 = +0xB0, `0x591E7C` |
+   | 11 | `0xACFD54` | +0xB0 = +0xB8 (i comandi del tick prima) |
+   | 14 | `0xACFD8C` | l'aggancio di rete `0x5E394C(0x5E3950, p)` |
+   | 12, 13, 15 | — | niente |
+
+2. **l'azione**: la classe +0x16 sceglie uno di 66 gestori (`kActions`, catena di confronti nell'originale: v1 resta
+   l'ultima costante confrontata). Fra i principali: 0 `0xACA520`, 1 `0xAC8D40`, 2 `0xABA120`, 3 `0xAB7970`, 4/251
+   `0xAD7000`, 5/6 `0xA7C090`, **7 `0x97DF20`** (palla al piede), 8 `0xA70B00`, 9 `0xA95C30`, 11 `0xA813A0`, 13/68
+   `0xAE6F90`, ...; 14 classi (46, 50, 51, 70-75, 78, 79, 81, 225, 226) passano dalla tabella di agganci `0x592310`
+   (JALR); le altre `0x9CD440`;
+3. **dieci conti alla rovescia** del giocatore (+0x62, +0x3E, +0x63, +0x65, +0x41, +0x3F, +0x44, +0x46, +0x40, +0x102),
+   −1 a tick se non 0.
+
+Le "17 tabelle di salto" della nota di prima erano una stima sbagliata: la funzione ne ha una sola (`0xCAB3E0`), il
+resto è una catena di `beq`.
+
+## 9. Il cambio giocatore
+
+`0x9983C0(player, motivo)`: vedi `docs/REWRITE.md` §27 (scritta da un sub-agente nella stessa sessione).
