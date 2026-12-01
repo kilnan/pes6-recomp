@@ -81,7 +81,7 @@ riscritture).
 - i gestori delle classi d'azione (§8: 66 funzioni, `0x97DF20` per la classe 7 da 5.251 istruzioni), dove nasce
   davvero il movimento (§7);
 - l'AI: `docs/GAME_AI.md` (smistatore riscritto; restano i comportamenti, la scelta della decisione `0xC6A440`);
-- il cambio giocatore: `0x9983C0(player, motivo)` (§9) e `0x999150` (L1 sul pad virtuale, 2.277 istruzioni);
+- il cambio giocatore con L1: `0x999150` (2.277 istruzioni; `0x9983C0` fatta, §9);
 - `0x99E7D0` (comandi del pad con la camera di lato, flusso 12).
 
 ## 7. Dall'intento alla velocità (+0x1C) e alla direzione (+0x28) [F]
@@ -146,6 +146,30 @@ come funzioni separate:
 Le "17 tabelle di salto" della nota di prima erano una stima sbagliata: la funzione ne ha una sola (`0xCAB3E0`), il
 resto è una catena di `beq`.
 
-## 9. Il cambio giocatore
+## 9. Il cambio giocatore per evento: `0x9983C0(player, motivo)` [F]
 
-`0x9983C0(player, motivo)`: vedi `docs/REWRITE.md` §27 (scritta da un sub-agente nella stessa sessione).
+~52 chiamanti (passaggio, tiro, contrasto, palla ferma). Riscritta in `recomp/game/game_switch.cpp` (gruppo `switch`).
+- **Ingresso**: in rete (`0x591C09` = 5) `0xB29CB0` e `0xB27500(0)` = 1 possono annullarlo; niente se la classe +0x16
+  è 255. Il motivo (`a1 & 0xFF`, < 9) va per la tabella `0xCAA230`.
+- **4 e 1**: il giocatore diventa il primo della coppia del lato (`0x591E4F + 2·lato`; col 4, se era il secondo, il
+  vecchio primo scala al secondo posto). Se la CPU lo tiene (+0x24 = 1) cambia solo la coppia; altrimenti
+  `0x998290(p)` dà il cursore: +0x10 = id, +0xE = `0x5926F0`, +0xF = `0x591BE4` >> 2, e `0x592940 + squadra` = +2
+  del cursore (la testa della catena dei cursori della squadra).
+- **8**: lo stesso, mai per gli id 1 e 12 (chi batte le riprese).
+- **5**: lo stesso; un cursore in modo 2/3 cambia solo con la palla libera (`0x591E4C` = 0) e `0x9B33A0(p, x, z)` <
+  0x90001 (x, z = il bersaglio della palla, +0x47C/+0xB7C).
+- **0**: il cursore di `0x998290` (non in modo 2): +0xD = 1, +0xE = 0, +0xF = `0x591BE4` >> 2. **2**: +0xD = 2, +0xE = 0.
+- **3, 6, 7: riassegnazione completa.** `0x278400()`; punto di riferimento = il giocatore (+0xE0/+0xE8) o la palla
+  (id 0). Per ogni squadra con una catena di cursori: `0x278280(pad)` e il cursore diventa libero (salvo i pad a
+  giocatore singolo, +3 = 0). Gli 11 della squadra hanno un punteggio, più basso = meglio: classe 1 → 16, chi ha la
+  palla → 0, altrimenti la distanza `0x9B33A0`; termini per le riprese (1 punizione, 3 angolo, 6 rimessa dal fondo,
+  8). Esclusi gli inattivi, le classi 255/70/79, chi è già su un cursore singolo; il portiere salvo ripresa 8, motivo
+  7 o evento di 1/12. I migliori 8 restano ordinati (id a sp+280, punteggi a sp+208), i cursori liberi della catena
+  (+2 = il seguente) prendono gli id in ordine (+0x10). Alla fine `0x987A80(0/1, 0, x, z)` e le coppie
+  `0x591E4F..52` = `0x591E53..56`.
+- **Un bug del gioco**: l'array dei punteggi è inizializzato con memset di 0x7FFFFFFF, che usa solo il byte basso:
+  la soglia iniziale vale −1 invece di INT_MAX (riprodotto). Lo spostamento srotolato a `0x998E4C..0x998FFC` non si
+  raggiunge mai (il punto d'inserimento è sempre fra 0 e 6).
+
+`0x999150` (L1, 2.277 istruzioni: chiama `0xA09950` ×8, `0xA98F80` ×7, `0x2AE670` ×6, `0x9B34C0`, `0x9B33A0`,
+`0x9B30B0`, `0xAB4370`, `0xAA9F90`) resta da fare.

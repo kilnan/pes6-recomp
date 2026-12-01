@@ -762,3 +762,19 @@ Gruppo `ai` (`recomp/game/game_ai.cpp`); mappa in **`docs/GAME_AI.md`**.
 **Verifica**: run base 185 chiamate confrontate su 327 (la partita comincia tardi), CPU contro CPU fino a vb13.046
 1.036 su 1.898 (§25), **0 differenze**; partita CPU contro CPU intera con `PES6_REWRITE=all`: 167.415 chiamate
 riscritte, `[statehash]` identico su tutti i 1.257 campioni (§25).
+
+## 27. Quattordicesimo gruppo: il cambio giocatore per evento (1/12)
+
+Gruppo `switch` (`recomp/game/game_switch.cpp`), scritto da un sub-agente nella stessa sessione con una build privata
+sua; mappa in **`docs/GAME_PLAYERS.md` §9**.
+
+| Indirizzo | Nome | Modo | Note |
+|---|---|---|---|
+| `0x9983C0` | `Pes6Player_SwitchByEvent` | riprendibile, `wholeRam` | 866 istruzioni, frame di 288 byte (s0-s8, ra, f20/f21); il motivo per la tabella `0xCAA230` (letta dalla RAM, `Declined` all'ingresso se una voce non è nota); memset `0x1C48E8` dalla tabella come l'originale |
+
+**Verifica** (`PES6_REWRITE_VERIFY=switch` con la finestra): run base 38 chiamate confrontate su 44, CPU contro CPU fino
+a vb20.000 930 su 1.032, **0 differenze**. Al primo giro una differenza di tempo (296 contro 264 cicli): mancava il
+salto all'indietro `0x998DF8 → 0x998D40` (motivo 5 senza cursore). `PES6_REWRITE=switch` sulla run base: `[statehash]`
+identico al riferimento. **`rewrite_check base user wide`** con `PES6_REWRITE=all` (55 riscritture registrate, il cambio
+giocatore compreso; riferimenti rifatti con la stessa build): **IDENTICO**. Il wrapper `PES6_LOCK` (`pes6_input.cpp`) resta sopra la riscrittura. Limite di cicli 400.000
+(verifica a finestre). Costo ~3,7 µs per chiamata contro 3,8.
