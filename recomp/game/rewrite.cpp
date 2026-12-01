@@ -81,6 +81,7 @@ namespace pes6::rewrite
             uint64_t vCompared = 0, vFull = 0, vSame = 0, vDiff = 0;
             uint64_t vResult = 0, vScratch = 0, vStack = 0, vTime = 0, vCalls = 0, vUndeclared = 0;
             uint64_t vSkipGate = 0, vDeclined = 0, vAtStop = 0, vOverBound = 0, vMaxCycles = 0;
+            uint64_t vWindow = 0, vWindowStopped = 0; // windowed checks (PES6_REWRITE_VERIFY_WINDOW), of which stopped there
             uint64_t nsOrig = 0, nsRew = 0;
             std::vector<std::string> scratchSeen;
         };
@@ -109,6 +110,9 @@ namespace pes6::rewrite
             Rewrite
         };
         Leg g_leg = Leg::None;
+        // a windowed check is running (PES6_REWRITE_VERIFY_WINDOW): nested atomic rewrites run their original in the
+        // rewrite's leg too (they cannot stop half-way where the original may)
+        bool g_window = false, g_windowed = false;
 
         // the rewrite's writes during a check, undone after the comparison (the game keeps the original's state)
         struct Undo
@@ -236,12 +240,12 @@ namespace pes6::rewrite
                 {
                     std::fprintf(stderr,
                                  " | verify: compared %llu (whole RAM %llu, where both stopped %llu), identical %llu, different %llu (result "
-                                 "%llu, scratch registers %llu, stack %llu, time %llu, calls %llu, undeclared %llu); skipped: gate %llu, "
-                                 "declined %llu; ns/call original %.0f rewrite %.0f",
+                                 "%llu, scratch registers %llu, stack %llu, time %llu, calls %llu, undeclared %llu); windowed %llu (stopped "
+                                 "at the window's end %llu); skipped: gate %llu, declined %llu; ns/call original %.0f rewrite %.0f",
                                  (unsigned long long)s.vCompared, (unsigned long long)s.vFull, (unsigned long long)s.vAtStop, (unsigned long long)s.vSame,
                                  (unsigned long long)s.vDiff, (unsigned long long)s.vResult, (unsigned long long)s.vScratch, (unsigned long long)s.vStack,
                                  (unsigned long long)s.vTime, (unsigned long long)s.vCalls, (unsigned long long)s.vUndeclared,
-                                 (unsigned long long)s.vSkipGate, (unsigned long long)s.vDeclined,
+                                 (unsigned long long)s.vWindow, (unsigned long long)s.vWindowStopped, (unsigned long long)s.vSkipGate, (unsigned long long)s.vDeclined,
                                  s.vCompared ? double(s.nsOrig) / double(s.vCompared) : 0.0,
                                  s.vCompared ? double(s.nsRew) / double(s.vCompared) : 0.0);
                     if (final)
@@ -357,15 +361,66 @@ namespace pes6::rewrite
             std::fprintf(stderr, "\n");
         }
 
+        // The windowed check (PES6_REWRITE_VERIFY_WINDOW=1, docs/REWRITE.md §16): for a resumable rewrite whose call does
+        // not fit the scheduler's fast path (a function longer than the ~16k cycles between two IOP turns), each leg runs
+        // with the next deadline moved to the end of the fast window (minus a margin): the first checkpoint past it
+        // takes the scheduler's full path, which only adds the cycles (still below fastLimit: no IOP, no timer) and then
+        // stops on the deadline. Both legs stop at the same checkpoint and are compared there; the deadline and the
+        // pending flag are put back, and the game continues from the original's stop (the original finishes the call
+        // after the scheduler's round trip). A windowed run is not the reference run any more (the stop costs dispatch
+        // cycles), but every comparison in it is valid.
+        constexpr uint64_t kWindowMargin = 512u;
+        uint64_t fastWindowEnd()
+        {
+            const Ps2xCheckpointFast &k = g_ps2xCheckpointFast;
+            if (!k.eeCycle || !k.sliceEnd || !k.nextDeadline || !k.pending || !k.stop || k.realtime || !k.leaf)
+                return 0;
+            const uint32_t *gif = g_ps2xGifStatFastSlot;
+            if (!gif || (*gif & 0x1F000000u) != 0u || k.pending->load(std::memory_order_acquire) || k.stop->load(std::memory_order_acquire))
+                return 0;
+            uint64_t end = std::min<uint64_t>(k.fastLimit, *k.sliceEnd);
+            const uint64_t deadline = k.nextDeadline->load(std::memory_order_acquire);
+            if (deadline)
+                end = std::min(end, deadline);
+            if (end <= *k.eeCycle + 2u * kWindowMargin)
+                return 0;
+            return end - kWindowMargin;
+        }
+
         void verify(Entry &e, uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         {
             Stats &s = e.st;
+            uint64_t windowEnd = 0, savedDeadline = 0;
             if (!fastPathFor(e.r.cyclesFor ? e.r.cyclesFor(rdram, ctx) : e.r.maxCycles, e.r.maxCheckpoints))
             {
-                ++s.vSkipGate;
-                e.orig(rdram, ctx, rt);
-                return;
+                if (!g_windowed || e.r.atomic || !(windowEnd = fastWindowEnd()))
+                {
+                    ++s.vSkipGate;
+                    e.orig(rdram, ctx, rt);
+                    return;
+                }
             }
+            const bool window = windowEnd != 0;
+            auto *deadlineSlot = const_cast<std::atomic<uint64_t> *>(g_ps2xCheckpointFast.nextDeadline);
+            auto *pendingSlot = const_cast<std::atomic<bool> *>(g_ps2xCheckpointFast.pending);
+            bool stoppedAtWindow = false;
+            auto openWindow = [&]() {
+                if (!window)
+                    return;
+                savedDeadline = deadlineSlot->load(std::memory_order_acquire);
+                deadlineSlot->store(windowEnd, std::memory_order_release);
+                g_window = true;
+            };
+            auto closeWindow = [&]() {
+                if (!window)
+                    return;
+                g_window = false;
+                if (pendingSlot->load(std::memory_order_acquire))
+                    stoppedAtWindow = true;
+                pendingSlot->store(false, std::memory_order_release); // (set by the stop on our deadline)
+                uint64_t expected = windowEnd;
+                deadlineSlot->compare_exchange_strong(expected, savedDeadline); // (unless the leg scheduled an event)
+            };
             using clock = std::chrono::steady_clock;
             const uint64_t vb = rt->eeScheduler().currentVSyncTick();
             const uint32_t sp = GPR_U32(ctx, 29), ra = GPR_U32(ctx, 31);
@@ -404,7 +459,9 @@ namespace pes6::rewrite
             // the original's leg
             const auto t0 = clock::now();
             g_leg = Leg::Original;
+            openWindow();
             e.orig(rdram, ctx, rt);
+            closeWindow();
             g_leg = Leg::None;
             const auto t1 = clock::now();
             // (a function can stop half-way: a checkpoint, or a branch the recompiler made into a jump to another
@@ -418,8 +475,9 @@ namespace pes6::rewrite
             std::memcpy(sprOrig.data(), spr, PS2_SCRATCHPAD_SIZE);
             const uint64_t cycOrig = *k.eeCycle;
             const uint32_t bound = e.r.cyclesFor ? e.r.cyclesFor(rdram, &ctxPre) : e.r.maxCycles;
-            s.vMaxCycles = std::max<uint64_t>(s.vMaxCycles, cycOrig - cyc0);
-            if (cycOrig - cyc0 > bound && s.vOverBound++ < 3) // (the gate was too small: the original may have run the IOP)
+            if (!window)
+                s.vMaxCycles = std::max<uint64_t>(s.vMaxCycles, cycOrig - cyc0);
+            if (!window && cycOrig - cyc0 > bound && s.vOverBound++ < 3) // (the gate was too small: the original may have run the IOP)
                 std::fprintf(stderr, "[rewrite] 0x%X: the original took %llu cycles, over the bound %u: raise maxCycles\n", e.r.addr,
                              (unsigned long long)(cycOrig - cyc0), bound);
             const uint32_t probeOrig = k.realtimeProbe;
@@ -441,7 +499,11 @@ namespace pes6::rewrite
             g_leg = Leg::Rewrite;
             Guest g(rdram, ctx, rt);
             g.setOriginal(e.orig);
+            const bool origStoppedAtWindow = stoppedAtWindow;
+            openWindow();
             const Result res = e.r.run(g);
+            closeWindow();
+            stoppedAtWindow = origStoppedAtWindow;
             g_leg = Leg::None;
             g_undo = nullptr;
             const auto t2 = clock::now();
@@ -451,6 +513,8 @@ namespace pes6::rewrite
             else
             {
                 ++s.vCompared;
+                s.vWindow += window;
+                s.vWindowStopped += window && stoppedAtWindow;
                 s.vFull += full;
                 s.vAtStop += origStopped;
                 s.nsOrig += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
@@ -595,6 +659,11 @@ namespace pes6::rewrite
                 e.orig(rdram, ctx, rt);
                 return;
             }
+            if (g_leg == Leg::Rewrite && g_window && e.r.atomic) // (see g_window)
+            {
+                e.orig(rdram, ctx, rt);
+                return;
+            }
             if (g_leg == Leg::Rewrite) // nested in a check: the outer gate covers it
             {
                 runRewrite(e, rdram, ctx, rt);
@@ -717,10 +786,13 @@ namespace pes6::rewrite
             return;
         g_every = std::max<uint64_t>(1u, envU64("PES6_REWRITE_EVERY", 1000u));
         g_fullEvery = std::max<uint64_t>(1u, envU64("PES6_REWRITE_VERIFY_FULL", 32u));
+        g_windowed = envU64("PES6_REWRITE_VERIFY_WINDOW", 0u) != 0u;
         g_diffLines = envU64("PES6_REWRITE_DIFFS", 20u);
         addCameraRewrites();
         addHudRewrites();
         addCullRewrites();
+        add2dRewrites();
+        addSceneRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);

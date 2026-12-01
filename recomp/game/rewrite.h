@@ -159,5 +159,7 @@ namespace pes6::rewrite
     // game_camera.cpp, game_hud.cpp
     void addCameraRewrites();
     void addHudRewrites();
-    void addCullRewrites(); // game_cull.cpp
+    void addCullRewrites();  // game_cull.cpp
+    void add2dRewrites();    // game_2d.cpp
+    void addSceneRewrites(); // game_scene.cpp
 }
