@@ -379,9 +379,13 @@ namespace pes6::rewrite
         angle.image = "game";
         angle.wholeRam = true;
         add(angle);
-        Rewrite stick{"Pes6Player_StickTarget", "motion", 0x00A70990u, &stickTarget, false, 4000, 64, 64, 0, {}};
-        stick.image = "game";
-        stick.wholeRam = true;
-        add(stick);
+        // 0xA70990: written but not registered: no run we have calls it (only 0xA020E0, from the handlers of the
+        // classes 15/22/67; 0 calls in the base run, the full CPU match and shoot_right.txt to vb6000). To register
+        // and check when a pad script reaches it (REWRITE.md §25).
+        (void)&stickTarget;
+        // Rewrite stick{"Pes6Player_StickTarget", "motion", 0x00A70990u, &stickTarget, false, 4000, 64, 64, 0, {}};
+        // stick.image = "game";
+        // stick.wholeRam = true;
+        // add(stick);
     }
 }

@@ -720,16 +720,28 @@ Gruppi `actions` (`recomp/game/game_actions.cpp`) e `motion` (`recomp/game/game_
 | `0xB00970` | `Pes6Player_SlowDown` | foglia | +0x1C −= n, minimo 0 |
 | `0xA13E50` | `Pes6_MinS32` | foglia | |
 | `0x9B3480` | `Pes6Player_AngleTo` | riprendibile, `wholeRam` | `sub.s`/`trunc.w.s` con `ps2_math.h`, atan2 `0x1CD6B0` dalla tabella |
-| `0xA70990` | `Pes6Player_StickTarget` | riprendibile, `wholeRam` | la direzione voluta +0x228 dalla levetta; 4 salti all'indietro come checkpoint |
+| `0xA70990` | `Pes6Player_StickTarget` | riprendibile, `wholeRam`, **scritta ma non registrata** | la direzione voluta +0x228 dalla levetta; 4 salti all'indietro come checkpoint |
 
 **Verifica, run base** (`PES6_REWRITE_VERIFY=actions,motion,ai`, `PES6_REWRITE_VERIFY_WINDOW=1`): `0xACFAB0` 18.549
 chiamate confrontate su 20.079 (tutte su tutta la RAM, 7.895 fermate a fine finestra), `0x9B3070` 116.581, `0x9B30B0`
 161.910, `0x9B3220` 5.257, `0x9B32D0` 8.847, `0xA13E50` 7.701, `0xB00970` 548, `0x9B3480` 71.867: **0 differenze** in
-tutte le classi. `0xACFAB0` era a 0 differenze già al primo tentativo. `0xA70990`: **0 chiamate** nella run base (la
-chiamano solo `0xA020E0`, dai gestori delle classi 15/22/67, tiri e passaggi di un umano): vedi sotto.
+tutte le classi, al primo tentativo. `0xA70990`: **0 chiamate** nella run base, nella partita CPU contro CPU intera e
+con `work/native/pads/shoot_right.txt` fino a vb6.000 (l'umano corre e tira: lì `0x9B3480` 198.216 confrontate,
+`0x9B30B0` 396.075, 0 differenze). La chiama solo `0xA020E0`, dai gestori delle classi 15/22/67: registrazione
+commentata in `addMotionRewrites` (come tanf prima del §23), da attivare quando uno script di pad la raggiunge.
+
+**Partita CPU contro CPU intera** (`cpu_vs_cpu_full.txt` fino a vb63.000, stessa build): `PES6_REWRITE=all` contro la
+run senza interruttori: **`[statehash]` identico su tutti i 1.257 campioni**. Chiamate riscritte: `0xACFAB0` 948.474
+(805.733 finite nella riscrittura, 142.741 riprese dall'originale a un checkpoint), `0x96F290` 167.415, `0x9B3480`
+4.007.729, `0x9B3070` 6.991.341, `0x9B30B0` 7.606.401, `0x9B3220` 859.554, `0x9B32D0` 667.037, `0xA13E50` 447.131,
+`0xB00970` 191.764.
+
+**Il costo del confronto.** `0xACFAB0` e `0x96F290` si confrontano su tutta la RAM a ogni chiamata (i gestori scrivono
+dappertutto), 23 + ~20 volte per tick: in partita la run di verifica va a ~1,5 vblank/s. Per questo la verifica
+chiamata per chiamata copre un tratto di partita (sotto) e la partita intera è garantita dallo `[statehash]`.
 
 **`rewrite_check base user wide`** con `PES6_REWRITE=all` (55 riscritture: tutte le precedenti più azioni, movimento e
-AI), riferimenti privati del 1/12 (stessa build con gli interruttori spenti): **IDENTICO** sui tre profili.
+AI, `0xA70990` compresa), riferimenti privati del 1/12 (stessa build con gli interruttori spenti): **IDENTICO** sui tre profili.
 
 Limiti di cicli: `0xACFAB0` senza gate utile (un tick con l'AI e il gestore costa più della finestra: verifica a
 finestre), foglie 8, `0x9B3480` 2.000, `0xA70990` 4.000.
