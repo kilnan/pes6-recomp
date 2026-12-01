@@ -378,6 +378,35 @@ scaduto: tick rimasti a 0 nel periodo 0), l'intervallo e il secondo tempo (perio
 vb≈49.000 la partita si ferma di nuovo sul 2-0, 75:33 (dopo il secondo gol: il replay non si chiude con lo stesso
 ritmo): il fischio finale e i supplementari restano da coprire.
 
+### 12.1 Fino al fischio finale (1/12)
+
+**Perché `cpu_vs_cpu_second_half.txt` si fermava.** Lo script dava, da vb21.000, START e CROSS a 125 vblank l'uno
+dall'altro, all'infinito. START in gioco apre il menu di pausa e CROSS lo chiude (prima voce, "riprendi"): metà del
+tempo la partita era in pausa, e soprattutto **non arrivava mai un CROSS libero**. Il calcio d'inizio dopo ogni palla
+ferma importante (macchina a stati `0xCBBDE0`: livello 1 = 14, livello 2 = 16, livello 3 = 2) aspetta un CROSS del
+controller 1: con quel ritmo il CROSS cade sempre nel menu di pausa, e la partita resta ferma lì per sempre (orologio
+fermo, l'HUD che lampeggia a ogni pausa). Con la mappa delle funzioni nuova (§10) il tempo emulato è cambiato e lo
+script si blocca prima: 24', 0-3 (dal vivo, `PS2X_WATCH_CHANGES` su `0xCCBD04..0C`, `0xCBBDE0`, `0x591F24`). Niente save
+state su file nel runtime (`PS2X_SAVESTATE` tiene un solo salvataggio in memoria): non servono, basta uno script giusto.
+Trovato anche: `tools/rewrite_run.sh` lanciava l'emulatore dalla cartella della run, quindi un `PAD=` relativo non
+veniva trovato e la run girava senza tasti (ora il percorso diventa assoluto).
+
+**`recomp/harness/pad/cpu_vs_cpu_full.txt`**: `cpu_vs_cpu.txt` fino al calcio d'inizio (vb6.500), poi ogni 500 vblank
+START, CROSS dopo 40 (chiude la pausa: 40 vblank di pausa ogni 500 invece di metà del tempo) e un CROSS libero dopo
+250 (calci d'inizio e richieste). START chiude anche il visore del replay dopo un gol. Partita intera (base, 70.000
+vblank, ~27 min): calcio d'inizio vb6.763, primo tempo scaduto vb28.482 (`0x591F13` = 1), fischio vb29.120, secondo
+tempo vb31.818 (periodo 1, lati scambiati), scaduto vb59.355, fischio finale vb60.272, fine partita vb61.832 (macchina
+a stati livello 0 = 1), 6-0; poi il menu riparte con una seconda partita (vb62.496). Un minuto di gioco ≈ 380 vblank.
+
+**Verifica** (stesso script fino a vb63.000): `PES6_REWRITE_VERIFY=c70810,99ff80`: `0xC70810` 35.252 chiamate
+confrontate su 55.767, `0x99FF80` 20.293, **0 differenze**; coperti i gol (fino a 6-0), il tempo scaduto e il recupero
+di entrambi i tempi, l'intervallo, il secondo tempo, il fischio finale e la fine partita (89:59 mostrato). `[statehash]`
+identico al riferimento (la run senza interruttori) su tutti i 1.256 campioni. Con **`PES6_REWRITE=all`** (tutti i gruppi, palla compresa) la stessa partita intera:
+`[statehash]` identico al riferimento su tutti i 1.256 campioni.
+**Supplementari: non coperti**: servono una parità a fine partita e la regola dei supplementari attiva; questa partita
+finisce 6-0 e non si sa ancora se l'amichevole delle opzioni salvate li preveda. Da provare con una coppa, o forzando
+il punteggio (`PES6_STATE_POKE` sui gol `0xCBD8E8`/`0xCBDBDC`) poco prima del fischio finale.
+
 ## 13. Quinto gruppo: la camera per frame (30/11)
 
 Gruppo `camframe` (`game_camera.cpp`).
@@ -545,15 +574,15 @@ campo visivo).
 rifatti): **IDENTICO**.
 
 ## 20. Prossimi gruppi, in ordine
-<!--SEC20-->
 
-1. **Copertura dell'HUD**: il fischio finale e i supplementari (§12: lo script si ferma al secondo gol).
-2. **Fermare le due gambe a un'etichetta** prima dell'I/O (la testa di `0x142ED0`/`0x1428B0`, i dispatcher del §18):
-   come la finestra del §16, ma su un pc invece che su un ciclo.
-3. **tanf e i modi FOV** (§19): una run che li usi; poi `rem_pio2f` e `0x1A3C90`/`0x1A3AC0` (comportamento della
-   camera).
+1. **Copertura dell'HUD**: fischio finale fatto (§12.1); restano i supplementari (una coppa, o l'opzione nella memory
+   card di prova).
+2. ~~Fermare le due gambe a un'etichetta~~: fatto come fermata a una chiamata (§21).
+3. ~~tanf e i modi FOV~~ (§23); restano `rem_pio2f` (`0x11A318`) e `0x1A3C90`/`0x1A3AC0` (comportamento della camera),
+   `0x1A4210` (il CameraWork con il campo visivo dell'ingresso).
 4. **Liste 2D, il resto** (§17): `0x1EC650` (ricorsiva), `0x1ECAA0` e `0x1EC140` (semafori del kernel, registri).
 5. Piccoli: la nebbia `0x129ED0`/`0x129FD0`.
+6. **Logica di gioco**: la palla (§22, `docs/GAME_BALL.md`); poi i giocatori.
 
 ## 21. Il confronto fermato a una chiamata (`Rewrite::stopAt`, 1/12)
 
@@ -590,6 +619,22 @@ confrontate su 20.543 (16.918 fermate alla chiamata, 2.095 a fine finestra), `0x
 riscrittura e nella coda, `0x142ED0` tutte riprese dalla coda all'originale, che si ferma nell'attesa di VIF1 di
 `0x144470` → `0x142090`). Limite di cicli 16.000 (massimo misurato 12.032: `0x1423D0` con un modello con scheletro);
 senza la finestra il 98% delle chiamate andrebbe al gate.
+
+## 22. Decimo gruppo: la fisica della palla (1/12)
+
+Gruppo `ball` (`recomp/game/game_ball.cpp`, tipi in `recomp/game/game_types.h`; struttura della palla, flusso per tick e
+stati in **`docs/GAME_BALL.md`**). Scritto da un secondo agente nella stessa sessione (commit `0b2dca9`).
+
+| Indirizzo | Nome | Modo | Note |
+|---|---|---|---|
+| `0x286A60` | `Pes6Ball_Update` | riprendibile, `wholeRam` | posizione/direzione/stato precedenti, contatori, proprietario e ultimo tocco, poi `IntegratePhysics` e i callback (anche dell'overlay) attraverso la tabella |
+| `0x285100` | `Pes6Ball_IntegratePhysics` | riprendibile, `wholeRam` | tutti gli stati: 0 ferma, 1 in aria (effetto, vento, portanza dello spin, rimbalzo, attrito quadratico), 2 rotola, 3 ai piedi del giocatore, 4 piazzata; il passo VU0 (`vmulax`/`vmadday`/`vmaddaz`/`vmaddw`) in C++, ogni chiamata attraverso la tabella, ogni salto all'indietro un checkpoint vero |
+
+**Verifica.** Base, `PES6_REWRITE_VERIFY=ball` con la finestra: `0x285100` 149.700 chiamate confrontate su 162.218,
+`0x286A60` 812 su 873, **0 differenze**. `PES6_REWRITE=ball`: `[statehash]` identico al riferimento sulla run base e
+su `cpu_vs_cpu.txt` fino a vb22.000 (437 campioni, 499.562 integrazioni riscritte); con `PES6_REWRITE=all` sulla partita
+intera del §12.1 identico su tutti i 1.256 campioni. **`rewrite_check base user wide` con `PES6_REWRITE=all`** (tutte le
+riscritture, palla compresa; riferimenti privati rifatti con la stessa build): **IDENTICO**.
 
 ## 23. tanf e i modi FOV della camera (1/12)
 
