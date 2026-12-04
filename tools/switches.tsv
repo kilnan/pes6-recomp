@@ -78,6 +78,9 @@ PES6_LOAD_TURBO	utente	spento	Caricamenti veloci: avvio e caricamento della part
 PES6_LOCK	prova	spento	`=<pad>:<squadra>:<posto>[,...]`: blocca il cursore di un pad umano su un giocatore (prototipo undici umani).
 PES6_LOCK_ALWAYS	prova	spento	Con PES6_LOCK: blocca anche durante i calci piazzati.
 PES6_LOCK_CLAIM	prova	spento	Con PES6_LOCK: crea il cursore per un pad che il menu del gioco non ha messo in partita.
+PES6_MODAI	prova	spento	`=<pad>:chase` con `PES6_REWRITE=modai`: un pad virtuale guidato da una policy nostra (prototipo AI alternativa, docs/MOD_AI.md). Modulo fuori dalla build normale.
+PES6_MODAI_LOG	diagnostica	25	Con PES6_MODAI: una riga di traccia ogni n tick.
+PES6_MODAI_SHOOT	prova	9000	Con PES6_MODAI: distanza di tiro in unità del gioco (9.000 ≈ 35 m).
 PES6_LOWLAT	utente	spento	Bassa latenza: ogni immagine va sullo schermo appena disegnata, alla frequenza dello schermo.
 PES6_MENUS	utente	spento (prova: own)	`=own` (settings.txt): menu e schermate 2D (title, memory card, selezione squadre, formazione, opzioni) disegnati nel nostro target in formato largo, ogni oggetto 2D ancorato dal gioco (sfondi allargati, pannelli ai lati o al centro); richiede PES6_OWN_TARGET (docs/GAME_MENUS.md §9).
 PES6_MENUS_CHECK	diagnostica	spento	`=<n>`: ogni n immagini 2D, nostro target contro immagine GS pixel per pixel (4:3, PES6_OT_MAXH = altezza del frame, PS2X_GS_SCALE=1): righe `[own:menus] check`.

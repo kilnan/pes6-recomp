@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 357: utente 55, prova 77, diagnostica 204, interno 10, da rimuovere 11.
+Totale 360: utente 55, prova 79, diagnostica 205, interno 10, da rimuovere 11.
 
 ## utente (55)
 
@@ -74,7 +74,7 @@ Totale 357: utente 55, prova 77, diagnostica 204, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (77)
+## prova (79)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -99,6 +99,8 @@ Totale 357: utente 55, prova 77, diagnostica 204, interno 10, da rimuovere 11.
 | `PES6_LOCK_ALWAYS` | spento | Con PES6_LOCK: blocca anche durante i calci piazzati. | `recomp/runtime/pes6_input.cpp` |
 | `PES6_LOCK_CLAIM` | spento | Con PES6_LOCK: crea il cursore per un pad che il menu del gioco non ha messo in partita. | `recomp/runtime/pes6_input.cpp` |
 | `PES6_MENUS_TEX` | spento | `=<dir>`: `<dir>/<nome>.png` sostituisce la texture dei menu con quel nome nella banca di layout ("mo_main00"), qualsiasi dimensione, alfa come il gioco (128 = opaco); solo il meccanismo, nessun asset (docs/GAME_MENUS.md §10). | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
+| `PES6_MODAI` | spento | `=<pad>:chase` con `PES6_REWRITE=modai`: un pad virtuale guidato da una policy nostra (prototipo AI alternativa, docs/MOD_AI.md). Modulo fuori dalla build normale. | `recomp/game/mod_ai.cpp` |
+| `PES6_MODAI_SHOOT` | 9000 | Con PES6_MODAI: distanza di tiro in unità del gioco (9.000 ≈ 35 m). | `recomp/game/mod_ai.cpp` |
 | `PES6_MOVIES` | spento | `=mac` (prototipo, fase 2d): il filmato introduttivo decodificato dal Mac (AVFoundation) e mostrato dal presentatore in 16:9, con il suo audio sullo stesso orologio; il gioco aspetta, un tasto lo salta, poi il ritmo riparte senza rincorsa (docs/GAME_MOVIES.md). | `recomp/runtime/pes6_movies.cpp` |
 | `PES6_MOVIE_CACHE` | ~/Library/Caches/PES6 Recomp | Con PES6_MOVIES=mac: cartella dove si copia una volta il filmato dall'immagine del disco. | `recomp/runtime/pes6_movies.cpp` |
 | `PES6_NATIVE_NOPACKET` | acceso (con PES6_NATIVE_SKIN e PES6_NATIVE_GPU) | Fase 3 (PORT_STATUS.md §7, lavoro 3): le parti disegnate dal layer nativo lasciano fuori dal pacchetto VU1 i dati di vertici, morph e ossa (il REF dei vertici porta 0 QWC); materiale, texture e controllo VU vengono ancora dal gioco. Immagini identiche. `=0`: pacchetti completi come prima; `=1`: acceso anche senza la trasformazione sul GPU. | `recomp/runtime/pes6_native.cpp` |
@@ -156,7 +158,7 @@ Totale 357: utente 55, prova 77, diagnostica 204, interno 10, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (204)
+## diagnostica (205)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -215,6 +217,7 @@ Totale 357: utente 55, prova 77, diagnostica 204, interno 10, da rimuovere 11.
 | `PES6_MENUS_LOG` | spento | `=<vb>`: ogni <vb> vblank gli oggetti 2D di un'immagine con riquadro e ancora ([pes6:menus]); nel renderer anche i draw 2D rifiutati ([own:menus]). | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
 | `PES6_MENUS_TEX_DUMP` | spento | `=<dir>`: ogni texture dei menu con un nome, una volta, come `<dir>/<nome>.png` (texel dopo CLUT/TEXA); per preparare un pacchetto per PES6_MENUS_TEX. | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
 | `PES6_MENU_PROBE` | spento | `=<vblank>`: verifica dal vivo dei dati dei menu (sprite di layout, testi, font, banche caricate; pes6_menu_types.h, docs/GAME_MENUS.md §6), un resoconto ogni n vblank. | `recomp/runtime/pes6_menuprobe.cpp` |
+| `PES6_MODAI_LOG` | 25 | Con PES6_MODAI: una riga di traccia ogni n tick. | `recomp/game/mod_ai.cpp` |
 | `PES6_NATIVE_CENSUS` | spento | `=<n>`: ogni n vblank, per tipo di oggetto e decisione del layer nativo, parti, vertici, QWC del record e del pacchetto VIF1 per contenuto, corse VU1 rimaste ([native:census], PORT_STATUS.md §7); tagga ogni parte allineata. | `recomp/runtime/pes6_native.cpp` |
 | `PES6_NATIVE_OUTHASH` | spento | `=<file>`: una riga per parte preparata con l'hash FNV-1a dei vertici emessi. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_NATIVE_SWAP` | spento | `=<file>`: con PES6_NATIVE=...,verify scrive il sidecar per native_trace_swap.py. | `recomp/runtime/pes6_native_objects.cpp` |
