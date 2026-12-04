@@ -618,11 +618,16 @@ namespace pes6::native
             g_draw.raOuterPending = prev;
         }
 
+        // PES6_NATIVE_NOPACKET: on by default when the native layer transforms on the GPU (PES6_NATIVE_SKIN with
+        // PES6_NATIVE_GPU, the user's configuration); =0 keeps the full packets, =1 forces it on. First called after
+        // installObjects (installNative), so the GPU-transform state is known.
         bool noPacketOn()
         {
             static const bool on = [] {
                 const char *v = std::getenv("PES6_NATIVE_NOPACKET");
-                return v && v[0] == '1';
+                if (v && *v)
+                    return v[0] == '1';
+                return gpuTransformOn();
             }();
             return on;
         }

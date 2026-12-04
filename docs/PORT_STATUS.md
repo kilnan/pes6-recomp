@@ -346,7 +346,7 @@ texture: `0x146CF0` → `0x149530`/**`0x1493F0`** = ricerca nella lista LRU dell
 
 | # | passo | stima | guadagno misurato | rischio |
 |---|---|---|---|---|
-| 0 | `PES6_NATIVE_NOPACKET` di default (dopo `port_check` user/wide/hud/gsoff con l'interruttore acceso e una partita vera) | 0,5–1 g | worker −16% attivo, parsing VIF1 −78% | basso: 0 pacchetti non analizzabili, parti tutte complete |
+| 0 | **fatto, §7.7**: `PES6_NATIVE_NOPACKET` di default (dopo `port_check` user/wide/hud/gsoff con l'interruttore acceso e una partita vera) | 0,5–1 g | worker −16% attivo, parsing VIF1 −78% | basso: 0 pacchetti non analizzabili, parti tutte complete |
 | 1 | **stadio W ≤ 0 e clip nel primo blocco sulla via GPU**: clip space nel vertex shader e clipping del piano vicino in hardware (la via GPU non è già bit-esatta); in più la parte di tipo ≠ 3 della palla | 2–4 g (+0,5 g la palla) | VU1 da 0,21/1,28/0,98 ms/vb (partita/gol/replay) a ~0; poi il VU1 resta solo come riferimento | medio: folla e rete a pochi cm dalla camera, triangoli che attraversano W = 0, banda di guardia contro scissor; verifica con la metrica 2 su gol e replay |
 | 2 | togliere dai pacchetti nativi anche luci e controllo VU (REF 13 + CNT 4, header, MSCAL) | 1–2 g | −4.400 QWC/vb (−11% del resto) | medio: lo stato VIF (BASE/OFFSET a doppio buffer, parità a `gp−23396`) e la memoria VU che la parte emulata successiva si aspetta |
 | 3 | **texture fuori dal pacchetto**: catalogo per id della cache del gioco (`0x146040`/`0x50AD90` → sorgente in RAM), il nostro renderer le lega per id; upload nella VRAM solo per chi la legge (mappa del §6/`GS_OFF.md` §10) | 1–2 sett. | 78% dei QWC rimasti, 21–25% del worker (VRAM), `0x1493F0`+`0x146CF0` 2,6–12% del GameThread | medio-alto: CLUT animate, render-to-texture, la differenza ancora aperta di `PES6_TEX_DEDUP` nel gol; è la stessa pista del lavoro 1 |
@@ -362,3 +362,27 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
 - [I] I ~44.000 QWC/vb di tutto il VIF1 sono una stima (KB del worker per finestre di 2 s).
 - `port_check check patch native base user` a interruttore spento, sulla build col contatore: **IDENTICO** (patch ok,
   356 interruttori nel catalogo).
+
+### 7.7 Passo 0 fatto: `PES6_NATIVE_NOPACKET` di default (4/12 sera) [F salvo dove indicato]
+
+- **Cosa.** Senza la variabile è acceso quando il layer nativo trasforma sul GPU (`PES6_NATIVE_SKIN` + `PES6_NATIVE_GPU`,
+  la configurazione dell'utente: launcher e `play.sh` le impostano già, quindi il launcher non cambia); `=0` pacchetti
+  completi come prima, `=1` acceso anche senza GPU. `pes6_native.cpp` (`noPacketOn` → `gpuTransformOn()`),
+  `switches.tsv`/`SWITCHES.md`. `port_check`: i profili non forzano più `=0`, usano il default; `NOPACKET=0|1` lo forza.
+- **Verifica** (build `work/harness-build`, una run alla volta, ~105 s per profilo):
+  - default acceso: `hud menus menushd noraster gsoff` **identico** (gsoff: immagini = quelle del riferimento noraster),
+    `base native replay` **identico** (lì è spento: niente GPU o niente gioco);
+  - `NOPACKET=0`: `user wide` **IDENTICO** ai riferimenti vecchi (la via spenta non cambia);
+  - acceso: `user` DIVERSO (statehash da vb4100: ee, spr, **iop**, more; immagini 3/4 identiche, `ot_400` 12 pixel
+    diversi, massimo 2 livelli, nel box 532–538 × 148–152 = l'arbitro al calcio d'inizio), `wide` DIVERSO solo in un
+    contatore (vb4398: 58.941 parti scartate dal culling del gioco invece di 58.942; immagini identiche);
+  - `NOPACKET=1` esplicito = default acceso (statehash e immagini di `user` uguali byte per byte).
+- **Perché cambia lo stato** [I, forte]: NOPACKET cambia solo i byte dei pacchetti dell'EE, eppure diverge anche la RAM
+  dell'IOP, alla prima vblank con parti 3D (vb4100; prima tutto uguale). Il tempo guest avanza per dispatch
+  (`EeScheduler.cpp`): `0x1435B0` senza i cicli di morph/ossa fa meno dispatch, quindi cambia l'intreccio EE/IOP. Le
+  differenze (un pezzo dell'arbitro, una parte nel culling) sono quelle di uno stato spostato, non del disegno.
+- **Riferimenti** `user` e `wide` ri-registrati col default (la nuova registrazione = la run di check col default, byte
+  per byte); quelli a `=0` restano in `work/portcheck/ref_nopacket0/`.
+- **Aperto**: il profilo `patch` oggi è DIVERSO per `PES6_MODAI`/`PES6_MODAI_LOG` (`recomp/game/mod_ai.cpp`, file nuovo
+  e non mio di un altro agente, non in `switches.tsv`); il resto del profilo è ok. Partita vera dal vivo non rifatta:
+  restano le run `np1`/`d1`/`census_goal` del §7.1 (0 pacchetti non analizzabili).

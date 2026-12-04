@@ -99,7 +99,7 @@ PES6_MOVIE_CACHE	prova	~/Library/Caches/PES6 Recomp	Con PES6_MOVIES=mac: cartell
 PES6_NATIVE	utente	spento (app: all)	Rendering nativo di palla, ombre, giocatori, stadio (lista o `all`); `off` = tutto emulato.
 PES6_NATIVE_CENSUS	diagnostica	spento	`=<n>`: ogni n vblank, per tipo di oggetto e decisione del layer nativo, parti, vertici, QWC del record e del pacchetto VIF1 per contenuto, corse VU1 rimaste ([native:census], PORT_STATUS.md §7); tagga ogni parte allineata.
 PES6_NATIVE_GPU	utente	spento	Disegno diretto su GPU degli oggetti nativi: `1` oggetti nativi, `all` anche i triangoli emulati.
-PES6_NATIVE_NOPACKET	prova	spento	Phase 3 (PORT_STATUS.md §4, job 3). `=1` skips the vertex, morph and bone payloads for native parts. The vertex REF carries zero QWC. Material, texture and VU control packets still come from the game.
+PES6_NATIVE_NOPACKET	prova	acceso (con PES6_NATIVE_SKIN e PES6_NATIVE_GPU)	Fase 3 (PORT_STATUS.md §7, lavoro 3): le parti disegnate dal layer nativo lasciano fuori dal pacchetto VU1 i dati di vertici, morph e ossa (il REF dei vertici porta 0 QWC); materiale, texture e controllo VU vengono ancora dal gioco. Immagini identiche. `=0`: pacchetti completi come prima; `=1`: acceso anche senza la trasformazione sul GPU.
 PES6_NATIVE_OUTHASH	diagnostica	spento	`=<file>`: una riga per parte preparata con l'hash FNV-1a dei vertici emessi.
 PES6_NATIVE_SKIN	interno	spento	Parti trasformate su GPU (ball, players, stadium, all); lo impostano launcher e play.sh con INTERP o RENDERER.
 PES6_NATIVE_STRIP	prova	acceso	`=0`: col renderer fast manda tutto il pacchetto GIF invece della strip diretta al GS.

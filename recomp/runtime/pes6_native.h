@@ -37,6 +37,7 @@ namespace pes6::native
     // native objects (pes6_native_ball.cpp)
     bool installObjects(PS2Runtime &runtime);                         // true if any object is on
     void finishObjects();                                             // print the counters
+    bool gpuTransformOn();                                            // some kind is transformed on the GPU (PES6_NATIVE_SKIN+GPU)
     bool modelDrawHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt); // true = handled, skip the original
     // EE, per model part (0x1435B0): wants = this part should be drawn natively (uses g_draw); prepare = build its GIF
     // packet before the original runs (false = not possible, the emulated path stays); finish = after the original

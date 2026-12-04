@@ -1221,6 +1221,8 @@ namespace pes6::native
         return true;
     }
 
+    bool gpuTransformOn() { return g_skinAny; }
+
     void finishObjects()
     {
         static bool done = false; // (also from std::exit, e.g. PS2X_EXIT_AT_VB: registered with atexit below)
