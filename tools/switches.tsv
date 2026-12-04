@@ -112,7 +112,7 @@ PES6_OT_DUMP_EVERY	diagnostica	250	Con PES6_OT_DUMP: una ogni n immagini.
 PES6_OT_DUMP_FROM	diagnostica	400	Con PES6_OT_DUMP: prima immagine da salvare.
 PES6_OT_DUMP_HD	diagnostica	spento	Con PES6_OT_DUMP: solo i frame con riflessi di luce da pagine disegnate.
 PES6_OT_DUMP_MAX	diagnostica	4	Con PES6_OT_DUMP: numero massimo di coppie di immagini.
-PES6_OT_DUMP_VB	diagnostica	spento	Con PES6_OT_DUMP: FROM ed EVERY contano i vblank (fine dell'ultimo frame, PES6_INTERP), file ot_<vb>.png, solo il nostro target.
+PES6_OT_DUMP_VB	diagnostica	spento	Con PES6_OT_DUMP: FROM ed EVERY contano i vblank (PES6_INTERP). Salva il nostro target pubblicato alla fine del frame, ot_<vb>.png.
 PES6_OT_HIDETAIL	prova	spento	Studio: col nostro target, texture a palette in pagine disegnate (riflessi) decodificate dalla memoria locale.
 PES6_OT_KEEPGS	prova	spento	Col nostro target disegna sempre anche la copia GS della scena.
 PES6_OT_MAXH	utente	1440	Righe massime della scena col nostro target (es. `1080`).
@@ -159,7 +159,7 @@ PES6_STATE_LOG	diagnostica	spento	`=<da>,<a>`: una riga di log per inizio frame 
 PES6_STATE_MATCHREL	diagnostica	spento	Le finestre di PES6_STATE_* contano i frame dall'inizio della partita invece dei vblank.
 PES6_STATE_POKE	diagnostica	spento	`=<da>:<a>:<addr>:<1/2/4/f>:<valore>[;...]`: scrive un valore a ogni inizio frame (esperimenti).
 PES6_STATE_RAMDUMP	diagnostica	spento	`=<dir>,<da>,<a>,<ogni>[,<burst>]`: immagini gzip della RAM agli inizi frame.
-PES6_TEX_DEDUP	prova	acceso con PES6_TEX_NATIVE	Un upload con gli stessi byte dell'ultimo nello stesso posto, senza scritture sulle sue pagine nel frattempo, non si riscrive (la VRAM resta identica). `=0` spento; `=verify`: scrive come sempre e conta se saltarlo avrebbe lasciato la VRAM uguale (righe [gs:dedup]).
+PES6_TEX_DEDUP	prova	spento	`=1` evita la scrittura CPU degli upload identici con pagine intatte. Mantiene l'ordine degli upload, l'invalidazione delle texture e le copie GPU per i piani ×N. `=verify` esegue le scritture e confronta le pagine (righe [gs:dedup]).
 PES6_TEX_DUMP	diagnostica	spento	`=<dir>`: salva una volta ogni texture usata dal nostro renderer come <hash>.png (texture pack).
 PES6_TEX_NATIVE	prova	acceso	Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove. `=0`: come prima (docs/GS_OFF.md §9).
 PES6_TEX_REPLACE	utente	spento	`=<dir>`: texture pack, <hash>.png in quella cartella sostituisce la texture del gioco.
@@ -226,7 +226,7 @@ PS2X_GS_FBSTATS	diagnostica	spento	Conta le primitive per FBP/FBW/PSM/tipo e sta
 PS2X_GS_FILL_RULE	prova	spento	`=top-left`: regola di riempimento top-left, niente pixel doppi sui bordi condivisi.
 PS2X_GS_HIRES_EXP	diagnostica	spento	`=sameplane`: solo misura (immagine sbagliata), tutti i campioni nel piano 0.
 PS2X_GS_HIRES_PRESENT	prova	gpu	`=cpu` vecchia presentazione ad alta risoluzione; `=check` entrambe, confrontate nel log.
-PS2X_GS_HI_LAZY	prova	acceso	L'immagine ×N di ogni presentazione asincrona si pubblica come vista del buffer del renderer e si copia solo quando qualcuno la legge (finestra senza il nostro presentatore, dump, gs_replay). `=0`: copia a ogni presentazione come prima.
+PS2X_GS_HI_LAZY	prova	acceso	Pubblica una vista dell'immagine ×N asincrona. Copia per chi la legge o prima di riusare il buffer se la vista è ancora la più recente. `=0` copia a ogni presentazione.
 PS2X_GS_HWSTATS	diagnostica	spento	Primitive, submit, barriere, attese e CLUT ogni 200k primitive del renderer hw.
 PS2X_GS_KICKSTATS	diagnostica	spento	Conta i kick di vertici (disegno o ADC) per tipo di primitiva.
 PS2X_GS_METAL_EXP	diagnostica	spento	Solo misura (immagine sbagliata): `noop` shader vuoto, `cover` fermo dopo la copertura.

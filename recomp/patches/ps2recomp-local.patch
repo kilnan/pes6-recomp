@@ -10517,10 +10517,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..5a6e620
+index 0000000..4d9d878
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2167 @@
+@@ -0,0 +1,2175 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -10880,6 +10880,9 @@ index 0000000..5a6e620
 +        {
 +            // a frame of this tick on the display queue waits for this (its targets, buffers and copies are written)
 +            id<MTLCommandBuffer> sig = [m_queue commandBuffer];
++            // Sample the frame after its GS submits, using this frame's vblank. Sampling inside a submit can grab
++            // a different publication when the same game's draws are split across a different number of submits.
++            ownTargetDebugDump(sig, req.vsyncTick);
 +            [sig encodeSignalEvent:m_iEvent value:t->index];
 +            [sig commit];
 +        }
@@ -11722,6 +11725,7 @@ index 0000000..5a6e620
 +        int how = 0; // 1 interpolated, 2 tick as it is, 3 snapshot, 4 low latency image, 0 nothing
 +        double llEnd = 0.0, snapEnd = 0.0;
 +        uint64_t serial = 0;
++        __block std::shared_ptr<SnapshotUse> snapshotUse;
 +        auto keep = [&] {
 +            // nothing new to show: the display keeps the last frame (no present)
 +            std::lock_guard<std::mutex> lock(m_iLiveMutex);
@@ -11785,8 +11789,9 @@ index 0000000..5a6e620
 +            // a normal picture (the newest state, a tick ahead) would make everything jump forward and back
 +            if (m_interp && t && lag && alpha < 1.0f && m_iLastHow == 1)
 +                return keep();
-+            const int slot = m_snapLatest.load(std::memory_order_acquire);
-+            serial = m_snapSerial.load(std::memory_order_acquire);
++            std::lock_guard<std::mutex> lock(m_snapMutex);
++            const int slot = m_snapLatest.load(std::memory_order_relaxed);
++            serial = m_snapSerial;
 +            if (m_iLastHow == 3 && serial == m_iLastSerial)
 +                return keep();
 +            if (slot >= 0)
@@ -11800,6 +11805,8 @@ index 0000000..5a6e620
 +                h = m_snapHiH[slot];
 +                how = 3;
 +            }
++            if (how == 3)
++                snapshotUse = m_snapUse[slot];
 +            else if (slot >= 0 && m_snapNatOk[slot] && m_snapNat[slot])
 +            {
 +                // x1: the native picture (rows of kNativeFrameW)
@@ -11965,6 +11972,7 @@ index 0000000..5a6e620
 +        std::shared_ptr<std::atomic<int>> inflight = m_iInflight;
 +        inflight->fetch_add(1);
 +        [cmd addCompletedHandler:^(id<MTLCommandBuffer> done) {
++          snapshotUse.reset(); // the render queue may reuse this slot after the presenter has finished reading it
 +          if (done.status == MTLCommandBufferStatusError)
 +              std::fprintf(stderr, "[interp] frame: GPU error %s\n", done.error ? [[done.error localizedDescription] UTF8String] : "");
 +          inflight->fetch_sub(1);
@@ -12799,10 +12807,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..462fd59
+index 0000000..0ac6ef2
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,5274 @@
+@@ -0,0 +1,5284 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -14005,6 +14013,8 @@ index 0000000..462fd59
 +    {
 +        std::lock_guard<std::recursive_mutex> lock(m_mutex);
 +        submit(true);
++        if (m_hiViewSlot >= 0)
++            gsHwPreserveHiResView(static_cast<const uint8_t *>([m_snapHi[m_hiViewSlot] contents]));
 +        if (m_zstats)
 +        {
 +            const uint32_t *c = static_cast<const uint32_t *>([m_zstats contents]);
@@ -14688,16 +14698,7 @@ index 0000000..462fd59
 +        {
 +            m_transferDst = rectPages(b.dbp, b.dbw, b.dpsm, c.trxpos.dsax, c.trxpos.dsay, c.trxpos.dsax + c.trxreg.rrw - 1u,
 +                                      c.trxpos.dsay + c.trxreg.rrh - 1u);
-+            if (dedupBegin(c))
-+            {
-+                // (PES6_TEX_DEDUP: the same upload as the last one here, nothing written since: local memory, the planes, the
-+                // textures decoded from it stay as they are while the data repeats; the first chunk that differs writes)
-+                m_cpu->BeginTransfer(c);
-+                forPlanes([&](GSCpuBackend &p) { p.BeginTransfer(c); });
-+                m_upl = {uint32_t(b.dpsm), uint32_t(b.dbp), std::max<uint32_t>(b.dbw, 1u), uint32_t(c.trxpos.dsax), uint32_t(c.trxpos.dsay),
-+                         uint32_t(c.trxreg.rrw), 0u, 0u, 0u, 0u, 0u};
-+                return;
-+            }
++            dedupBegin(c);
 +            m_waitSite = 2;
 +            if (c.direction == 2u)
 +            {
@@ -14720,6 +14721,8 @@ index 0000000..462fd59
 +            m_upl = {uint32_t(b.dpsm), uint32_t(b.dbp), std::max<uint32_t>(b.dbw, 1u), uint32_t(c.trxpos.dsax), uint32_t(c.trxpos.dsay),
 +                     uint32_t(c.trxreg.rrw), 0u, 0u, 0u, 0u, 0u};
 +            wrote(m_transferDst);
++            if (m_uplMode == 1)
++                m_uplCur->stamp = m_stampClock;
 +            // as the exact renderer: uploaded texels (inside the 2048x2048 area) are the same in every plane, sampled natively
 +            if (c.direction == 0u && c.trxpos.dsax + c.trxreg.rrw <= 2048u && c.trxpos.dsay + c.trxreg.rrh <= 2048u)
 +                for (int i = 0; i < 8; ++i)
@@ -14752,6 +14755,7 @@ index 0000000..462fd59
 +    {
 +        std::lock_guard<std::recursive_mutex> lock(m_mutex);
 +        uint64_t dh = 0;
++        bool repeat = false;
 +        if (texNativeOn() && !texDedupMode())
 +            dedupLog();
 +        if (m_uplMode != 0)
@@ -14759,27 +14763,14 @@ index 0000000..462fd59
 +            dh = dedupHash(data, sizeBytes);
 +            if (m_uplMode == 1)
 +            {
-+                if (m_uplIdx < m_uplCur->chunks.size() && m_uplCur->chunks[m_uplIdx] == dh && dedupUntouched(*m_uplCur) && m_cpu->SkipUpload(sizeBytes))
++                repeat = m_uplIdx < m_uplCur->chunks.size() && m_uplCur->chunks[m_uplIdx] == dh && dedupUntouched(*m_uplCur);
++                if (!repeat)
 +                {
-+                    // the same bytes as last time: only the transfer's position moves (as UploadImage would leave it)
-+                    if (!(m_mirrorGpu && m_kMirror && m_hi && !m_cpuHi.empty()) && !m_uploadMirror)
-+                        forPlanes([&](GSCpuBackend &p) { p.SkipUpload(sizeBytes); });
-+                    ++m_uplIdx;
-+                    m_statDedupBytes += sizeBytes;
-+                    if (m_cpu->GetTransferSnapshot().direction != 0u)
-+                    {
-+                        ++m_statDedupSkipped;
-+                        m_uplMode = 0;
-+                    }
-+                    dedupLog();
-+                    return;
++                    ++m_statDedupBroken;
++                    m_uplCur->chunks.resize(m_uplIdx);
++                    m_uplCur->complete = false;
++                    m_uplMode = 2;
 +                }
-+                // differs from here on: what BeginTransfer left out, then the upload as usual (the chunks before are the
-+                // same bytes, already in local memory)
-+                ++m_statDedupBroken;
-+                dedupWritesNow();
-+                m_uplCur->chunks.resize(m_uplIdx);
-+                m_uplMode = 2;
 +            }
 +        }
 +        m_waitSite = 5;
@@ -14806,12 +14797,18 @@ index 0000000..462fd59
 +                    std::fprintf(stderr, "[gs:upl] calls=%llu bytes=%.1f MB repeated=%.1f%%\n", (unsigned long long)calls, tot / 1048576.0, 100.0 * same / std::max<uint64_t>(tot, 1));
 +            }
 +        }
++        // A byte-identical upload still orders GPU accesses, invalidates the decoded source and updates the planes.
++        // Keeping those operations in the regular path preserves the renderer's draw grouping and texture selection.
++        auto upload = [&](GSCpuBackend &cpu) {
++            if (!repeat || !cpu.SkipUpload(sizeBytes))
++                cpu.UploadImage(data, sizeBytes);
++        };
 +        if (m_mirrorGpu && m_kMirror && m_hi && !m_cpuHi.empty())
 +        {
 +            // the planes get the texels from the GPU (fast_mirror) instead of N^2 - 1 CPU passes: the CPU writes local
 +            // memory once, the op copies exactly the pixels this call wrote, in the order of the work so far
 +            const uint32_t before = m_cpu->GetTransferSnapshot().copiedPixels;
-+            m_cpu->UploadImage(data, sizeBytes);
++            upload(*m_cpu);
 +            const uint32_t after = m_cpu->GetTransferSnapshot().copiedPixels;
 +            if (after > before && m_upl.w != 0u)
 +            {
@@ -14829,30 +14826,36 @@ index 0000000..462fd59
 +        }
 +        else
 +        {
-+            m_cpu->UploadImage(data, sizeBytes);
++            upload(*m_cpu);
 +            if (!m_uploadMirror)
-+                forPlanes([&](GSCpuBackend &p) { p.UploadImage(data, sizeBytes); });
++                forPlanes(upload);
 +        }
 +        wrote(m_transferDst);
-+        if (m_uplMode >= 2)
++        if (repeat)
++        {
++            ++m_uplIdx;
++            m_uplCur->stamp = m_stampClock;
++            m_statDedupBytes += sizeBytes;
++            if (m_cpu->GetTransferSnapshot().direction != 0u)
++            {
++                ++m_statDedupSkipped;
++                m_uplMode = 0;
++            }
++            dedupLog();
++        }
++        else if (m_uplMode >= 2)
 +            dedupRecorded(dh, sizeBytes);
 +    }
 +
-+    // ---- phase 2e, PORT_STATUS.md §4 job 1 (PES6_TEX_DEDUP=1, opt-in; =verify: uploads as usual, counts whether skipping
-+    // would have left local memory the same): texture uploads that repeat. The game sends most textures again every
-+    // frame to the same place (the GS has 4 MiB). An upload whose bytes, chunk by chunk, are the ones of the last
-+    // complete upload with the same destination (BITBLTBUF/TRXPOS/TRXREG), with nothing written on its pages since (no
-+    // other upload, copy, clear, store of a drawn target: a stamp per page) and no drawn target on them, would write
-+    // the values already there: it is not written. Local memory stays exact (CLUT loads, copies and reads by the game
-+    // see the same bytes); the textures decoded from those pages, their RGBA copies and mipmaps stay valid, so nothing is
-+    // swizzled, copied, decoded or created again. Animated palettes, drawn textures and copies change the bytes or
-+    // stamp the pages: they take the usual path.
++    // Phase 2e, GS_OFF.md §11: a complete upload with the same destination and bytes, and no intervening page
++    // writes, can advance the CPU transfer without rewriting local memory. =verify performs the writes and checks
++    // whether the pages changed. Upload ordering, texture invalidation and GPU plane mirrors are kept.
 +    static int texDedupMode()
 +    {
 +        static const int m = [] {
 +            const char *e = std::getenv("PES6_TEX_DEDUP");
 +            if (!e || !*e)
-+                return 0; // (opt-in: with it the goal sequence and the entrance showed a different picture, GS_OFF.md §10)
++                return 0; // opt-in pending goal-sequence verification
 +            if (std::strcmp(e, "0") == 0)
 +                return 0;
 +            return std::strcmp(e, "verify") == 0 ? 2 : 1;
@@ -14910,12 +14913,12 @@ index 0000000..462fd59
 +        h ^= h >> 29;
 +        return h;
 +    }
-+    bool dedupBegin(const GSTransferCommand &c)
++    void dedupBegin(const GSTransferCommand &c)
 +    {
 +        m_uplMode = 0;
 +        m_uplCur = nullptr;
 +        if (!texDedupMode() || c.direction != 0u || !GSCpuBackend::SkipUploadPsm(c.bitbltbuf.dpsm))
-+            return false;
++            return;
 +        const auto &b = c.bitbltbuf;
 +        const std::array<uint32_t, 3> key{uint32_t(b.dbp) | (uint32_t(b.dbw) << 16) | (uint32_t(b.dpsm) << 24),
 +                                          uint32_t(c.trxpos.dsax) | (uint32_t(c.trxpos.dsay) << 16),
@@ -14928,7 +14931,7 @@ index 0000000..462fd59
 +        if (same && texDedupMode() == 1)
 +        {
 +            m_uplMode = 1;
-+            return true;
++            return;
 +        }
 +        if (same)
 +        {
@@ -14948,7 +14951,6 @@ index 0000000..462fd59
 +            m_uplMode = 2;
 +        r.chunks.clear();
 +        r.complete = false;
-+        return false;
 +    }
 +    // nothing written on the destination's pages since the record completed, and no drawn target there (checked again
 +    // before every chunk left out: a store between two chunks stamps the pages)
@@ -14964,18 +14966,6 @@ index 0000000..462fd59
 +                if (kv.second->dirty && (kv.second->pages & m_transferDst).any())
 +                    return false;
 +        return same;
-+    }
-+    // what BeginTransfer does for an upload before the data (left out while the data repeated)
-+    void dedupWritesNow()
-+    {
-+        m_waitSite = 2;
-+        cpuWrites(m_transferDst);
-+        m_waitSite = 0;
-+        wrote(m_transferDst);
-+        const GSTransferCommand &c = m_cpu->TransferCommand();
-+        if (c.trxpos.dsax + c.trxreg.rrw <= 2048u && c.trxpos.dsay + c.trxreg.rrh <= 2048u)
-+            for (int i = 0; i < 8; ++i)
-+                m_hiDetail.w[i] &= ~m_transferDst.w[i];
 +    }
 +    void dedupRecorded(uint64_t h, uint32_t sizeBytes)
 +    {
@@ -15109,7 +15099,15 @@ index 0000000..462fd59
 +                if (m_scale > 1u)
 +                {
 +                    if (m_snapHiW[slot] != 0u && m_snapHi[slot])
-+                        publishGpuHi(m_snapHi[slot], m_snapHiW[slot], m_snapHiH[slot]);
++                    {
++                        if (gsHwHiResLazyOn())
++                        {
++                            gsHwPublishHiResView(static_cast<const uint8_t *>([m_snapHi[slot] contents]), m_snapHiW[slot], m_snapHiH[slot]);
++                            m_hiViewSlot = slot;
++                        }
++                        else
++                            publishGpuHi(m_snapHi[slot], m_snapHiW[slot], m_snapHiH[slot]);
++                    }
 +                    else
 +                        presentHiRes(base, base + m_vramSize, req);
 +                }
@@ -15488,13 +15486,18 @@ index 0000000..462fd59
 +    // into a free snapshot slot on the GPU; the completion handler makes it the newest one. Renderer locked.
 +    void queueSnapshot(const GSPresentationRequest &request)
 +    {
-+        const int latest = m_snapLatest.load(std::memory_order_acquire);
 +        int slot = -1;
-+        for (int i = 0; i < kSnapSlots && slot < 0; ++i)
 +        {
-+            const int k = (m_snapNext + i) % kSnapSlots;
-+            if (k != latest && !m_snapBusy[k].load(std::memory_order_acquire))
-+                slot = k;
++            std::lock_guard<std::mutex> lock(m_snapMutex);
++            const int latest = m_snapLatest.load(std::memory_order_relaxed);
++            for (int i = 0; i < kSnapSlots && slot < 0; ++i)
++            {
++                const int k = (m_snapNext + i) % kSnapSlots;
++                if (k != latest && !m_snapBusy[k] && m_snapUse[k].use_count() == 1)
++                    slot = k;
++            }
++            if (slot >= 0)
++                m_snapBusy[slot] = true;
 +        }
 +        if (slot < 0)
 +        {
@@ -15506,7 +15509,16 @@ index 0000000..462fd59
 +        if (!m_snap[slot] || [m_snap[slot] length] < bytes)
 +            m_snap[slot] = [m_dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
 +        if (!m_snap[slot])
++        {
++            std::lock_guard<std::mutex> lock(m_snapMutex);
++            m_snapBusy[slot] = false;
 +            return;
++        }
++        if (slot == m_hiViewSlot)
++        {
++            gsHwPreserveHiResView(static_cast<const uint8_t *>([m_snapHi[slot] contents]));
++            m_hiViewSlot = -1;
++        }
 +        {
 +            static const bool plog = std::getenv("PS2X_GS_FAST_PLANLOG") != nullptr;
 +            static int told = 0;
@@ -15553,7 +15565,6 @@ index 0000000..462fd59
 +        if (lo >= hi)
 +            lo = 0u, hi = m_vramSize;
 +        hi = std::min(hi, m_vramSize);
-+        m_snapBusy[slot].store(true, std::memory_order_release);
 +        m_snapReq[slot] = request;
 +        m_snapTickMT[slot] = m_iLastDoneMT;
 +        Op op{Op::Snapshot};
@@ -16511,11 +16522,9 @@ index 0000000..462fd59
 +            const bool pal = isPalettedPsm(ctx.tex0.psm);
 +            // (a texture known by its content: where it is, TBP0/TBW, is not part of what it looks like)
 +            const bool byContent = (pr.te->gen >> 63) != 0u;
-+            // (CLAMP and TEXWH too when a key outlives the frame: by content, or a decode kept by repeated uploads; with
-+            // a decode per upload the old key, unchanged: 1/12, the yellow bar of the goal sequence, GS_OFF.md §10)
-+            const bool lasting = byContent || texDedupMode() != 0;
++            // Content keys can outlive the upload, so include CLAMP and TEXWH in those keys.
 +            const LeanKey key{pr.te->gen, byContent ? (w[GSW_TEX0A] & ~0xFFFFFu) : w[GSW_TEX0A], w[GSW_TEX0B], w[GSW_TEXA], pal ? clutHash(w[GSW_CLUT]) : 0u,
-+                              lasting ? w[GSW_CLAMP0] : 0u, lasting ? w[GSW_CLAMP1] : 0u, lasting ? w[GSW_TEXWH] : 0u};
++                              byContent ? w[GSW_CLAMP0] : 0u, byContent ? w[GSW_CLAMP1] : 0u, byContent ? w[GSW_TEXWH] : 0u};
 +            auto it = m_leanTex.find(key);
 +            if (it != m_leanTex.end())
 +            {
@@ -17627,14 +17636,18 @@ index 0000000..462fd59
 +                std::shared_ptr<std::atomic<uint64_t>> gpuNs = m_gpuNs;
 +                for (int slot : snapSlots)
 +                {
++                    std::mutex *snapMutex = &m_snapMutex;
 +                    std::atomic<int> *latestPtr = &m_snapLatest;
-+                    std::atomic<bool> *busy = &m_snapBusy[slot];
-+                    std::atomic<uint64_t> *serial = &m_snapSerial;
-+                    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-+                      // command buffers of one queue complete in commit order: the last completed copy is the newest
-+                      serial->fetch_add(1, std::memory_order_relaxed);
-+                      latestPtr->store(slot, std::memory_order_release);
-+                      busy->store(false, std::memory_order_release);
++                    bool *busy = &m_snapBusy[slot];
++                    uint64_t *serial = &m_snapSerial;
++                    [cmd addCompletedHandler:^(id<MTLCommandBuffer> done) {
++                      std::lock_guard<std::mutex> lock(*snapMutex);
++                      if (done.status == MTLCommandBufferStatusCompleted)
++                      {
++                          ++*serial;
++                          latestPtr->store(slot, std::memory_order_release);
++                      }
++                      *busy = false;
 +                    }];
 +                }
 +                [cmd addCompletedHandler:^(id<MTLCommandBuffer> done) {
@@ -17985,6 +17998,7 @@ index 0000000..462fd59
 +    const GSDrawState *m_dbgCtx = nullptr;
 +    // asynchronous presentation (session 46): GPU copies of local memory [native | planes]
 +    static constexpr int kSnapSlots = 3;
++    int m_hiViewSlot = -1; // PS2X_GS_HI_LAZY: preserve the published view before recycling this slot
 +    id<MTLBuffer> m_snapHi[kSnapSlots] = {nil, nil, nil}; // the ×N picture composed after the copy (session 47)
 +    uint32_t m_snapHiW[kSnapSlots] = {}, m_snapHiH[kSnapSlots] = {};
 +    id<MTLBuffer> m_syncHi = nil;
@@ -18056,9 +18070,13 @@ index 0000000..462fd59
 +    GSPresentationRequest m_snapReq[kSnapSlots] = {};
 +    TargetP m_snapSrc[kSnapSlots][2]; // PS2X_GS_FAST_PRESENT_TARGET: the targets the slot's picture is read from (else null)
 +    std::atomic<int> m_snapLatest{-1};
-+    std::atomic<uint64_t> m_snapSerial{0};
++    std::mutex m_snapMutex; // slot reservation, completed snapshot metadata and GPU presenter leases
++    uint64_t m_snapSerial = 0;
 +    double m_snapTickMT[kSnapSlots] = {}; // PES6_LOWLAT/INTERP measurements: end of the newest game frame when queued // + 1 per completed snapshot (PES6_INTERP: present only new pictures)
-+    std::atomic<bool> m_snapBusy[kSnapSlots] = {};
++    bool m_snapBusy[kSnapSlots] = {};
++    struct SnapshotUse {};
++    std::shared_ptr<SnapshotUse> m_snapUse[kSnapSlots] = {
++        std::make_shared<SnapshotUse>(), std::make_shared<SnapshotUse>(), std::make_shared<SnapshotUse>()};
 +    int m_snapNext = 0;
 +    std::atomic<uint64_t> m_statSnapShown{0}, m_statSnapLocked{0};
 +    uint64_t m_statSnapQueued = 0, m_statSnapBusy = 0;
@@ -18773,10 +18791,10 @@ index 0000000..7755b98
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..ae87e9c
+index 0000000..22ab3db
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,1568 @@
+@@ -0,0 +1,1582 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -20075,10 +20093,14 @@ index 0000000..ae87e9c
 +uint64_t m_statOwnTargetRuns = 0;
 +// test: PES6_OT_DUMP=<dir>: every PES6_OT_DUMP_EVERY-th published frame (default 250) from PES6_OT_DUMP_FROM (default
 +// 400), our target (ot_<n>.png) and the GS frame target of the same game frame (gs_<n>.png), half size, at most 4 pairs
++// (PES6_OT_DUMP_MAX); PES6_OT_DUMP_VB=1: at the game-frame boundary, our published target only
 +TargetP m_otGsFrame; // the frame target of the newest run (for the comparison)
-+void ownTargetDebugDump(id<MTLCommandBuffer> cmd)
++void ownTargetDebugDump(id<MTLCommandBuffer> cmd, uint64_t vb = ~0ull)
 +{
 +    static const char *dir = std::getenv("PES6_OT_DUMP");
++    static const bool byVb = std::getenv("PES6_OT_DUMP_VB") != nullptr;
++    if (!dir || byVb != (vb != ~0ull))
++        return;
 +    static const uint64_t from = std::getenv("PES6_OT_DUMP_FROM") ? std::strtoull(std::getenv("PES6_OT_DUMP_FROM"), nullptr, 10) : 400u;
 +    static const uint64_t every = std::getenv("PES6_OT_DUMP_EVERY") ? std::max<uint64_t>(1, std::strtoull(std::getenv("PES6_OT_DUMP_EVERY"), nullptr, 10)) : 250u;
 +    static uint64_t n = 0;
@@ -20091,7 +20113,16 @@ index 0000000..ae87e9c
 +        return;
 +    const uint64_t k = n++;
 +    static const int maxPairs = std::getenv("PES6_OT_DUMP_MAX") ? std::max(1, std::atoi(std::getenv("PES6_OT_DUMP_MAX"))) : 4;
-+    if (!dir || pairs >= maxPairs || k < from || (k - from) % every != 0u || !m_otGsFrame)
++    static uint64_t nextVb = from;
++    uint64_t name = k;
++    if (byVb)
++    {
++        if (pairs >= maxPairs || vb < nextVb || !m_nrLastPub)
++            return;
++        nextVb = vb - (vb - from) % every + every;
++        name = vb;
++    }
++    else if (pairs >= maxPairs || k < from || (k - from) % every != 0u || !m_otGsFrame)
 +        return;
 +    ++pairs;
 +    auto grab = [&](id<MTLTexture> t, bool packed, const std::string &name) {
@@ -20123,8 +20154,9 @@ index 0000000..ae87e9c
 +          }
 +        }];
 +    };
-+    grab(m_ot.res, false, "ot_" + std::to_string(k) + ".png");
-+    grab(m_otGsFrame->tex, true, "gs_" + std::to_string(k) + ".png");
++    grab(byVb ? m_nrLastPub : m_ot.res, false, "ot_" + std::to_string(name) + ".png");
++    if (!byVb)
++        grab(m_otGsFrame->tex, true, "gs_" + std::to_string(name) + ".png");
 +}
 +void ownSceneRun(id<MTLCommandBuffer> cmd, const std::vector<Op> &ops, const std::vector<size_t> &run, id<MTLBuffer> skOut, id<MTLBuffer> skCst,
 +                 id<MTLBuffer> sb, const uint32_t *states, id<MTLTexture> ftex, id<MTLTexture> ztex, OwnMs &m, id<MTLBuffer> lvb)
@@ -20646,10 +20678,10 @@ index 0000000..5c28cd8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
 new file mode 100644
-index 0000000..b4ad95f
+index 0000000..8a99afe
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,74 @@
 +// pes6-recomp patch (session 37): presentation that does not wait for the GPU. Private to the runtime (not seen by
 +// the generated code).
 +#pragma once
@@ -20673,6 +20705,11 @@ index 0000000..b4ad95f
 +// The fast renderer (gs_fast_metal.mm) sets the active scale and hands its N-times-larger picture over here (swapped in).
 +void gsHwSetScale(uint32_t n);
 +void gsHwPublishHiResFrame(std::vector<uint8_t> &pixels, uint32_t width, uint32_t height);
++// PS2X_GS_HI_LAZY (default; =0 off): publish a view of a completed buffer. The publisher must preserve the view before
++// reusing or releasing its storage. Preserving a view keeps the same pixels, dimensions and serial for readers.
++bool gsHwHiResLazyOn();
++void gsHwPublishHiResView(const uint8_t *pixels, uint32_t width, uint32_t height);
++void gsHwPreserveHiResView(const uint8_t *pixels);
 +
 +// Session 42, PS2X_GS_TEX_FILTER=force-bilinear (or F3 in the window): textured triangles are sampled bilinearly
 +// whatever TEX1 says (PCSX2's "Bilinear (forced excluding sprite)"); sprites (HUD, text, the frame copy) keep the game's
@@ -20721,10 +20758,10 @@ index 0000000..b4ad95f
 +uint64_t gsHwMovieShown(); // pictures shown so far
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp b/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp
 new file mode 100644
-index 0000000..131e692
+index 0000000..c1f6824
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_renderer.cpp
-@@ -0,0 +1,1639 @@
+@@ -0,0 +1,1672 @@
 +// pes6-recomp patch: hardware GS renderer core (API independent). See gs_hw_renderer.h and docs/GS_METAL.md.
 +#include "runtime/gs/gs_hw_renderer.h"
 +#include "runtime/gs/gs_cpu_backend.h"
@@ -21854,21 +21891,54 @@ index 0000000..131e692
 +    g_scale.store(n < 1u ? 1u : n);
 +}
 +
++// PS2X_GS_HI_LAZY: a view of a completed renderer buffer. g_hiW/H and g_hiSerial describe either backing store.
++static const uint8_t *g_hiView = nullptr;
 +void gsHwPublishHiResFrame(std::vector<uint8_t> &pixels, uint32_t width, uint32_t height)
 +{
 +    std::lock_guard<std::mutex> lock(g_hiMutex);
++    g_hiView = nullptr;
 +    g_hiPixels.swap(pixels);
 +    g_hiW = width;
 +    g_hiH = height;
 +    ++g_hiSerial;
 +}
 +
++// PS2X_GS_HI_LAZY (default; =0 the copy at every presentation): the picture handed over as a view of the renderer's
++// buffer. Readers copy directly from it. Recycling the storage preserves any view still current at that point.
++bool gsHwHiResLazyOn()
++{
++    static const bool on = [] {
++        const char *v = std::getenv("PS2X_GS_HI_LAZY");
++        return !(v && v[0] == '0');
++    }();
++    return on;
++}
++void gsHwPublishHiResView(const uint8_t *pixels, uint32_t width, uint32_t height)
++{
++    std::lock_guard<std::mutex> lock(g_hiMutex);
++    g_hiView = pixels;
++    g_hiW = width;
++    g_hiH = height;
++    ++g_hiSerial;
++}
++void gsHwPreserveHiResView(const uint8_t *pixels)
++{
++    std::lock_guard<std::mutex> lock(g_hiMutex);
++    if (!g_hiView || g_hiView != pixels)
++        return;
++    g_hiPixels.assign(g_hiView, g_hiView + size_t(g_hiW) * g_hiH * 4u);
++    g_hiView = nullptr;
++}
++
 +bool gsHwHiResFrame(std::vector<uint8_t> &out, uint32_t &width, uint32_t &height, uint64_t *serial)
 +{
 +    std::lock_guard<std::mutex> lock(g_hiMutex);
-+    if (g_hiPixels.empty())
++    if (g_hiView)
++        out.assign(g_hiView, g_hiView + size_t(g_hiW) * g_hiH * 4u);
++    else if (!g_hiPixels.empty())
++        out = g_hiPixels;
++    else
 +        return false;
-+    out = g_hiPixels;
 +    width = g_hiW;
 +    height = g_hiH;
 +    if (serial)

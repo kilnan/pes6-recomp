@@ -209,7 +209,7 @@ ombra, decodifica, espansione RGBA, una texture Metal nuova e i suoi mipmap. Tre
    condivisi con altri dati (texture più piccole di un blocco, formati a 24 bit e "H") mettono quei dati nella chiave:
    al più una ricerca mancata, mai una texture sbagliata. Restano per posto, come prima: le texture disegnate (lette da
    un target, `DecodeRT`), quelle con dettaglio ×N (`hi`), le Z.
-2. **Upload ripetuti non riscritti** (`PES6_TEX_DEDUP=1`, **opt-in**, vedi §10): un upload con la stessa
+2. **Upload ripetuti non riscritti** (`PES6_TEX_DEDUP=1`, implementazione iniziale, aggiornata in §11): un upload con la stessa
    destinazione (BITBLTBUF/TRXPOS/TRXREG) e gli stessi byte, pezzo per pezzo, dell'ultimo upload completo lì, senza
    niente scritto sulle sue pagine nel frattempo (un timbro per pagina: upload, copie, clear, store di un target
    disegnato) e senza target disegnati sopra, scriverebbe i valori che ci sono già: si fa avanzare solo la posizione
@@ -256,3 +256,35 @@ nostri, immagini del nostro target a metà risoluzione, hash e poi cancellate), 
   aggiornata con lo stesso binario (il precedente in `work/app-backups/`).
 - **Non verificato**: la pioggia in una run deterministica a parte (la carta dell'utente arriva alla partita dopo
   vb9600, oltre le run fatte); la finestra (solo headless); `PES6_TEX_DEDUP`.
+
+## 11. Repeated uploads and lazy ×N snapshots (1 Dec)
+
+The original dedup path skipped the CPU write along with the upload's page waits, cache invalidation and GPU plane
+mirrors. A skip now advances the CPU transfer at the usual upload point and keeps those renderer operations in
+order. A later chunk with new bytes resumes CPU writes. `PES6_TEX_DEDUP=verify` still writes and checks the pages.
+
+`PES6_OT_DUMP_VB` samples the published own target after the game frame's GS submission and uses that frame's
+vblank. The earlier capture ran at a publication inside a submit while the vblank label still came from the
+previous completed frame. The ordinal capture used by `port_check` keeps its existing behavior.
+
+The lazy ×N path publishes the completed Metal buffer with its dimensions and serial. A CPU reader copies directly
+under the publication lock. If the renderer is about to recycle the current buffer, it preserves those bytes first
+with the same serial. The interpolator's GPU fallback reserves a snapshot slot until its presentation command
+completes. Slot reservation and completion use the same lock, so the latest slot and its serial agree.
+
+- [measured] The original dedup path and dedup off produced the same vb20700 PNG with the yellow strip. With dedup
+  off in both runs, switching the capture to the game-frame boundary changed 50 of 95 common vblank-labelled PNGs.
+  At 21 of those vblanks differences spanned the full image extent.
+- [inferred] The earlier yellow-strip comparison sampled different publications. The strip appears in the replay
+  with dedup off, and the old trigger could sample a publication within a frame under the previous frame's label.
+- [measured] With the corrected trigger, `cpu_vs_cpu.txt` reached vb23200 in both runs. Of 100 own-target PNGs
+  sampled every 25 vblanks from vb20700, 90 were byte-identical. The other ten differed by one or two RGB pixels
+  each, below row 630, at most five levels per channel. The top 100 rows matched in every image. Dedup stays opt-in
+  under the byte-identity gate. The last dedup counter reported 353,372 skipped CPU uploads (7,627.1 MiB).
+- [measured] At ×2, all 489 eager and lazy `gs_replay` frames matched synchronous hashes when waiting for each
+  snapshot. In unpaced async runs, all 489 native and ×2 hash pairs matched completed synchronous frames in order
+  in each mode. A separate stress test checked 590 concurrent reads across 1,000 publications and 200 immediate
+  buffer reuses without any serial, size or pixel mismatch.
+- [measured] Three unpaced replays per mode, 488 GPU snapshot publications per pass. Publication and buffer
+  preservation took 406 µs per snapshot with eager copying and 138 µs with lazy copying, down 66%. The lazy
+  path preserved 413 of 1,464 views at slot reuse. These timings cover the publication and preservation calls.

@@ -114,7 +114,7 @@ Totale 355: utente 55, prova 76, diagnostica 203, interno 10, da rimuovere 11.
 | `PES6_RT_BUILD` | work/ps2runtime-build | play.sh: cartella di build del runtime da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_SCENE_LEAN` | acceso | `=0`: i draw lean non entrano nel passaggio scena del nostro renderer. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_SCENE_NOAFAIL` | spento | Niente pipeline per i frammenti che falliscono il test alfa nella scena nostra. | `rt/gs/hw/gs_fast_own_class.inl` |
-| `PES6_TEX_DEDUP` | acceso con PES6_TEX_NATIVE | Un upload con gli stessi byte dell'ultimo nello stesso posto, senza scritture sulle sue pagine nel frattempo, non si riscrive (la VRAM resta identica). `=0` spento; `=verify`: scrive come sempre e conta se saltarlo avrebbe lasciato la VRAM uguale (righe [gs:dedup]). | `rt/gs/hw/gs_fast_metal.mm` |
+| `PES6_TEX_DEDUP` | spento | `=1` evita la scrittura CPU degli upload identici con pagine intatte. Mantiene l'ordine degli upload, l'invalidazione delle texture e le copie GPU per i piani ×N. `=verify` esegue le scritture e confronta le pagine (righe [gs:dedup]). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_TEX_NATIVE` | acceso | Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove. `=0`: come prima (docs/GS_OFF.md §9). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_WIDE_CULL` | acceso | `=0`: nessun allargamento del culling oltre l'immagine (via vecchia: culling 4:3; alla fonte: senza margine). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_CULL_MARGIN` | 0.15 | Margine di culling oltre i lati dell'immagine larga (frazione di mezza larghezza). | `recomp/runtime/pes6_camera.cpp` |
@@ -137,7 +137,7 @@ Totale 355: utente 55, prova 76, diagnostica 203, interno 10, da rimuovere 11.
 | `PS2X_GS_FAST_UPLOAD_MIRROR` | acceso | `=0` spegne la copia sulla GPU degli upload nei piani ad alta risoluzione. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PS2X_GS_FILL_RULE` | spento | `=top-left`: regola di riempimento top-left, niente pixel doppi sui bordi condivisi. | `ps2xRuntime/include/runtime/gs/gs_fill_rule.h` |
 | `PS2X_GS_HIRES_PRESENT` | gpu | `=cpu` vecchia presentazione ad alta risoluzione; `=check` entrambe, confrontate nel log. | `rt/gs/hw/gs_hw_renderer.cpp` |
-| `PS2X_GS_HI_LAZY` | acceso | L'immagine ×N di ogni presentazione asincrona si pubblica come vista del buffer del renderer e si copia solo quando qualcuno la legge (finestra senza il nostro presentatore, dump, gs_replay). `=0`: copia a ogni presentazione come prima. | `rt/gs/hw/gs_hw_renderer.cpp` |
+| `PS2X_GS_HI_LAZY` | acceso | Pubblica una vista dell'immagine ×N asincrona. Copia per chi la legge o prima di riusare il buffer se la vista è ancora la più recente. `=0` copia a ogni presentazione. | `rt/gs/hw/gs_hw_renderer.cpp` |
 | `PS2X_GS_METAL_FULLRT` | spento | Ogni passata copre tutta l'area 2048x2048 come nella sessione 35. | `rt/gs/hw/gs_metal_device.mm` |
 | `PS2X_GS_METAL_INFLIGHT` | 3 | Command buffer Metal in volo (1..64). | `rt/gs/hw/gs_metal_device.mm` |
 | `PS2X_GS_METAL_INPASS_BARRIER` | spento | Esperimento: barriere dentro la passata invece di dividerla (sbagliato su GPU Apple). | `rt/gs/hw/gs_metal_device.mm` |
@@ -223,7 +223,7 @@ Totale 355: utente 55, prova 76, diagnostica 203, interno 10, da rimuovere 11.
 | `PES6_OT_DUMP_FROM` | 400 | Con PES6_OT_DUMP: prima immagine da salvare. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_OT_DUMP_HD` | spento | Con PES6_OT_DUMP: solo i frame con riflessi di luce da pagine disegnate. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_OT_DUMP_MAX` | 4 | Con PES6_OT_DUMP: numero massimo di coppie di immagini. | `rt/gs/hw/gs_fast_own_class.inl` |
-| `PES6_OT_DUMP_VB` | spento | Con PES6_OT_DUMP: FROM ed EVERY contano i vblank (fine dell'ultimo frame, PES6_INTERP), file ot_<vb>.png, solo il nostro target. | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_OT_DUMP_VB` | spento | Con PES6_OT_DUMP: FROM ed EVERY contano i vblank (PES6_INTERP). Salva il nostro target pubblicato alla fine del frame, ot_<vb>.png. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_OWN_OPLOG` | spento | `=<n>`: sequenza dei draw di ogni n-esimo submit, una lettera per draw. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_PROBE` | spento | `=<addr>[,...]`: sonde che loggano argomenti e registri alle chiamate di funzioni del gioco. | `recomp/runtime/pes6_probes.cpp` |
 | `PES6_PROBE_ABI` | spento | Con PES6_PROBE: controlla che la funzione preservi i registri callee-saved. | `recomp/runtime/pes6_probes.cpp` |
