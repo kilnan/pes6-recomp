@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 356: utente 55, prova 76, diagnostica 204, interno 10, da rimuovere 11.
+Totale 357: utente 55, prova 77, diagnostica 204, interno 10, da rimuovere 11.
 
 ## utente (55)
 
@@ -74,7 +74,7 @@ Totale 356: utente 55, prova 76, diagnostica 204, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (76)
+## prova (77)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -104,6 +104,7 @@ Totale 356: utente 55, prova 76, diagnostica 204, interno 10, da rimuovere 11.
 | `PES6_NATIVE_NOPACKET` | acceso (con PES6_NATIVE_SKIN e PES6_NATIVE_GPU) | Fase 3 (PORT_STATUS.md §7, lavoro 3): le parti disegnate dal layer nativo lasciano fuori dal pacchetto VU1 i dati di vertici, morph e ossa (il REF dei vertici porta 0 QWC); materiale, texture e controllo VU vengono ancora dal gioco. Immagini identiche. `=0`: pacchetti completi come prima; `=1`: acceso anche senza la trasformazione sul GPU. | `recomp/runtime/pes6_native.cpp` |
 | `PES6_NATIVE_STRIP` | acceso | `=0`: col renderer fast manda tutto il pacchetto GIF invece della strip diretta al GS. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_NATIVE_UNPACK_CACHE` | acceso | `=0` spegne la cache degli unpack dei blocchi di vertici del layer nativo. | `recomp/runtime/pes6_native_objects.cpp` |
+| `PES6_NATIVE_ZCLIP` | spento | Fase 3 (PORT_STATUS.md §7.8, lavoro 3 passo 1): `=1` le parti dello stadio che la via host non fa (vertici dietro l'occhio, clip nel primo blocco) vanno sul GPU con i piani z del clipper nello shader (native_skin, skin_zclip; x/y al clipping di Metal), e le parti della palla di tipo 1/2/6; spento: restano al VU1. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_OT_HIDETAIL` | spento | Studio: col nostro target, texture a palette in pagine disegnate (riflessi) decodificate dalla memoria locale. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_OT_KEEPGS` | spento | Col nostro target disegna sempre anche la copia GS della scena. | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
 | `PES6_OT_NOFADE` | spento | Niente dissolvenza di 0,4 s quando si passa dall'immagine GS al nostro target in 16:9. | `rt/gs/hw/gs_fast_interp.inl` |

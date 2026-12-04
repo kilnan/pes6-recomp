@@ -742,6 +742,8 @@ Minstr 166,1/166,2 → **157,1/157,1 (−5,4%)**, energia del processo 25,7/26,4
   kernel 0x140 il clipper dell'host è sostituito dal clipping di Metal al viewport: la guard band contiene lo schermo,
   quindi per x/y gli stessi pixel. Le parti con un vertice dietro l'occhio (W ≤ 0) o fuori da un piano z restano
   all'host (controllo sulla CPU su z/w della posizione di vista, "behind the eye" nel contatore).
+  Dal 4/12 con `PES6_NATIVE_ZCLIP=1` (opt-in) quelle che anche l'host rifiuta vanno sul GPU con i piani z del clipper
+  nello shader (`skin_zclip`, PORT_STATUS.md §7.8).
 - *Copertura* (run deterministica ×3, `all`, 140 s): **762.472 parti sul GPU**, 39.029 sull'host (stadio dietro
   l'occhio / fuori z); nessun altro motivo.
 - *Esattezza* (§2.3, contro la stessa build senza skin, a parità di stato): ombre+morph come players (21–214 px, PSNR

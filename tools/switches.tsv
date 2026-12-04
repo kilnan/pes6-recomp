@@ -106,6 +106,7 @@ PES6_NATIVE_STRIP	prova	acceso	`=0`: col renderer fast manda tutto il pacchetto 
 PES6_NATIVE_SWAP	diagnostica	spento	`=<file>`: con PES6_NATIVE=...,verify scrive il sidecar per native_trace_swap.py.
 PES6_NATIVE_SWAP_FROM	diagnostica	0	Con PES6_NATIVE_SWAP: vblank da cui scrivere.
 PES6_NATIVE_UNPACK_CACHE	prova	acceso	`=0` spegne la cache degli unpack dei blocchi di vertici del layer nativo.
+PES6_NATIVE_ZCLIP	prova	spento	Fase 3 (PORT_STATUS.md §7.8, lavoro 3 passo 1): `=1` le parti dello stadio che la via host non fa (vertici dietro l'occhio, clip nel primo blocco) vanno sul GPU con i piani z del clipper nello shader (native_skin, skin_zclip; x/y al clipping di Metal), e le parti della palla di tipo 1/2/6; spento: restano al VU1.
 PES6_NEURAL_SIZE	utente	medium	Modello del filtro neurale x2: `small`, `medium`, `large` (launcher e play.sh scelgono il file).
 PES6_OT_BLENDLOG	diagnostica	spento	Conta i triangoli per pipeline e ALPHA GS nel nostro target (ogni 20 milioni).
 PES6_OT_DUMP	diagnostica	spento	`=<dir>`: salva coppie nostro target / target GS dello stesso frame (max 4).

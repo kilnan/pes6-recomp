@@ -63,6 +63,12 @@ namespace pes6::native
         bool g_on[KCount] = {};
         bool g_skin[KCount] = {}; // PES6_NATIVE_SKIN (2.18)
         bool g_skinAny = false, g_skinMorph = false, g_skinClip = false, g_skinDbg = false, g_interp = false;
+        // PES6_NATIVE_ZCLIP=1 (PORT_STATUS.md §7.5 step 1): the stadium parts the host path cannot do (a vertex behind the
+        // eye, a clip in the first block) on the GPU with the clipper's z planes in the shader; the ball's parts of
+        // another type than 3. Off: as before (those parts stay on the VU1)
+        bool g_zclip = false;
+        uint64_t g_zclipParts = 0, g_zclipBallType[8] = {};
+        thread_local int t_skinWhyLast = -1; // buildSkin's last refusal (EE thread)
         uint64_t g_interpMatched = 0, g_interpReordered = 0, g_interpInst = 0;
         constexpr size_t kSkinConstBytesHost = 448;
         std::map<std::string, uint64_t> g_skinDbgMap;
@@ -1091,6 +1097,10 @@ namespace pes6::native
                              (unsigned long long)g_skinParts, (unsigned long long)g_skinWhy[0], (unsigned long long)g_skinWhy[1],
                              (unsigned long long)g_skinWhy[2], (unsigned long long)g_skinWhy[3], (unsigned long long)g_skinWhy[4],
                              (unsigned long long)g_skinWhy[5], (unsigned long long)g_skinWhy[6], (unsigned long long)g_skinWhy[7]);
+                if (g_zclip)
+                    std::fprintf(stderr, "[native] PES6_NATIVE_ZCLIP: %llu stadium parts clipped on the GPU; ball parts of type 1/2/6: %llu/%llu/%llu\n",
+                                 (unsigned long long)g_zclipParts, (unsigned long long)g_zclipBallType[1], (unsigned long long)g_zclipBallType[2],
+                                 (unsigned long long)g_zclipBallType[6]);
             {
                 std::string f;
                 for (int k = 0; k < 16; ++k)
@@ -1192,6 +1202,11 @@ namespace pes6::native
                 g_skin[KShadow] = g_skin[KBallShadow] = skAll || k.find(",shadows,") != std::string::npos;
                 g_skinMorph = skAll || k.find(",morph,") != std::string::npos;
                 g_skinClip = g_skin[KStatic];
+                if (const char *z = std::getenv("PES6_NATIVE_ZCLIP"); z && z[0] == '1')
+                {
+                    g_zclip = true;
+                    std::fprintf(stderr, "[native] PES6_NATIVE_ZCLIP: stadium parts behind the eye clipped on the GPU, ball parts of any type\n");
+                }
                 g_skinDbg = std::getenv("PES6_SKIN_DBG") != nullptr;
                 g_skinAny = g_skin[KBall] || g_skin[KLit] || g_skin[KStatic] || g_skin[KShadow];
                 if (const char *ip = std::getenv("PES6_INTERP"); ip && std::strcmp(ip, "0") != 0)
@@ -1459,9 +1474,10 @@ namespace pes6::native
             g.cur.back().parts[c.part] = std::move(cur);
         }
 
-        bool buildSkin(const Ctx &c, const uint32_t *pw, Entry &e)
+        bool buildSkin(const Ctx &c, const uint32_t *pw, Entry &e, bool zclip = false)
         {
             auto no = [](int w) {
+                t_skinWhyLast = w;
                 std::lock_guard<std::mutex> lk(g_mutex);
                 ++g_skinWhy[w];
                 if (g_censusOn)
@@ -1494,7 +1510,7 @@ namespace pes6::native
             // the first two positions must start a strip (the host kernel's rule: else the clip window looks back)
             if (!(im.i(is, 0) & 0x8000u) || !(im.i(is, 1) & 0x8000u))
                 return no(5);
-            if (c.kernel == 2)
+            if (c.kernel == 2 && !zclip)
             {
                 // 0x140 (stadium): on the GPU without the clipper. Metal's own clipping to the viewport replaces the x/y
                 // guard-band planes (the band contains the screen); a vertex behind the eye (W <= 0) or out of a z plane
@@ -1663,7 +1679,7 @@ namespace pes6::native
             if (c.shadow)
                 k.uvOn = 0;
             k.type = static_cast<uint32_t>(c.type);
-            k.kernel = static_cast<uint32_t>(c.kernel);
+            k.kernel = static_cast<uint32_t>(c.kernel) | (zclip ? 0x10u : 0u); // 0x10: native_skin's skin_zclip, 3 threads per position
 
             k.is = is;
             k.ie = ie;
@@ -1685,7 +1701,7 @@ namespace pes6::native
             k.s1 = s1;
             k.c1 = c1;
             e.skin = true;
-            e.skinCount = (ie - is) * 4u;
+            e.skinCount = (ie - is) * 4u * (zclip ? 3u : 1u);
 
             if (g_skinDbg)
             {
@@ -1744,7 +1760,13 @@ namespace pes6::native
             const uint8_t type = pp[0x40];
             // kernel as 0x143EA0 picks it: 0x4FDFBD -> 0x140, else alt -> 0xE0, else 0xD0
             g_pendingKernel = rdram[0x004FDFBDu] != 0 ? 2 : alt != 0 ? 1 : 0;
-            const bool typeOk = kind == KBall ? type == 3 : kind == KLit ? (type == 2 || type == 3) : (type == 6 || type == 1);
+            bool typeOk = kind == KBall ? type == 3 : kind == KLit ? (type == 2 || type == 3) : (type == 6 || type == 1);
+            if (!typeOk && g_zclip && kind == KBall && (type == 1 || type == 2 || type == 6))
+            {
+                // PES6_NATIVE_ZCLIP: the ball model's other parts (lit type 2, unlit 1/6), as the players' and the stadium's
+                typeOk = true;
+                ++g_zclipBallType[type];
+            }
             const int r = !typeOk ? 20 : pp[0x41] != 0 ? 21 : (extra != 0 && p58 > 0.0f) ? 24 : 0;
             if (r)
             {
@@ -1879,6 +1901,7 @@ namespace pes6::native
             }
             view = loadMat(vp);
         }
+        t_skinWhyLast = -1;
         if (g_skin[kind] && !g_nativeVerify)
         {
             Entry se;
@@ -1942,6 +1965,28 @@ namespace pes6::native
         if (ok)
             ok = runKernel(c, rec, out, segs);
         std::fesetround(prevRound);
+        if (!ok && g_zclip && t_skinWhyLast == 7 && kind == KStatic && !c.shadow && (c.type == 6 || c.type == 1) && c.kernel == 2)
+        {
+            // PES6_NATIVE_ZCLIP: refused by the GPU path for its z planes, then by the host (W <= 0, a clip in the first
+            // block, ...): the GPU with the clipper's z planes (native_skin, skin_zclip)
+            Entry se;
+            if (buildSkin(c, pw, se, true))
+            {
+                se.kind = kind;
+                se.stq = true;
+                se.matQ = 8;
+                se.kernel = c.kernel;
+                se.type = c.type;
+                if (g_censusOn)
+                    t_census.outcome = 0;
+                std::lock_guard<std::mutex> lk(g_mutex);
+                ++g_c[kind].built;
+                ++g_skinParts;
+                ++g_zclipParts;
+                g_entries[seq] = std::move(se);
+                return true;
+            }
+        }
         if (!ok)
             return fail(&Counters::rangeFail);
         {

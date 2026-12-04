@@ -12807,10 +12807,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..0ac6ef2
+index 0000000..6079184
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,5284 @@
+@@ -0,0 +1,5489 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -13738,6 +13738,206 @@ index 0000000..0ac6ef2
 +    r.ok = true;
 +    return r;
 +}
++// pes6-recomp (PES6_NATIVE_ZCLIP, PORT_STATUS.md §7.5 step 1): a 0x140 part (stadium, unlit types 6/1) with vertices behind
++// the eye or out of a z plane. Three threads per index-list position (kern bit 0x10, count x3): a triangle with no z flag
++// and every W > 0 is drawn as by the default path (thread 0); else the clipper of 0x3160/0x35A0 is run on the -z and +z
++// planes only (as the VU: plane test against |w|, t from |c - s*w|, position/colour/uv/view interpolated; colour + 0.5)
++// and thread j draws triangle j of its zig-zag strip (0x3948: V0, V1, Vn-1, V2, ...) with the strip's back-face rule.
++// The x/y planes of the guard band are left to Metal's clipping to the viewport, as for the default path. Plain float.
++struct SkinZ
++{
++    float4 cv, col, P;
++    float2 uv;
++};
++static bool skin_zraw(thread const SkinImg &img, constant SkinConsts &c, uint a, thread SkinZ &r)
++{
++    const uint entriesEnd = img[0].z;
++    uint fmt = 0u, e = 0u;
++    bool found = false;
++    for (uint q = 2u; q + 1u < entriesEnd && q < 1022u && !found; q += 2u)
++    {
++        if (a >= img[q].z && a < img[q].w)
++        {
++            fmt = img[q].y; e = q; found = true;
++        }
++    }
++    if (!found || a + 3u >= 1024u)
++        return false;
++    const uint nb = fmt == 14u ? 1u : ((fmt & 6u) >> 1u) + 1u;
++    const int4 pi = as_type<int4>(img[a]);
++    const float px = float(pi.x) / 16.0, py = float(pi.y) / 16.0, pz = float(pi.z) / 16.0;
++    const int4 wi = as_type<int4>(img[a + 2u]);
++    const float wts[4] = {float(wi.x) / 4096.0, float(wi.y) / 4096.0, float(wi.z) / 4096.0, float(wi.w) / 4096.0};
++    float4 P = float4(0.0);
++    for (uint bi = 0u; bi < nb; ++bi)
++    {
++        const uint ba = img[e + 1u][bi] & 1023u;
++        const float4 m0 = as_type<float4>(img[ba]), m1 = as_type<float4>(img[ba + 1u]);
++        const float4 m2 = as_type<float4>(img[ba + 2u]), m3 = as_type<float4>(img[ba + 3u]);
++        P += (m3 + m2 * pz + m1 * py + m0 * px) * (nb == 1u ? 1.0 : wts[bi]);
++    }
++    int u = as_type<int>(img[a + 3u].x), v = as_type<int>(img[a + 3u].y);
++    if (c.uvOn != 0u)
++    {
++        const float uf = float(u) / 4096.0, vf = float(v) / 4096.0;
++        u = int((c.uvm3.x + c.uvm1.x * vf + c.uvm0.x * uf) * 4096.0);
++        v = int((c.uvm3.y + c.uvm1.y * vf + c.uvm0.y * uf) * 4096.0);
++    }
++    const float4 col = fmt >= 8u ? float4(as_type<int4>(img[uint(pi.w) & 1023u])) : float4(0.0);
++    r.P = P;
++    r.cv = c.k31 + c.k30 * P;
++    r.col = clamp(col, float4(0.0), float4(128.0, 128.0, 128.0, 255.0));
++    r.uv = float2(float(u) / 4096.0, float(v) / 4096.0);
++    return true;
++}
++static uint skin_zflags(float4 cv)
++{
++    const float aw = fabs(cv.w);
++    return (cv.x > aw ? 1u : 0u) | (cv.x < -aw ? 2u : 0u) | (cv.y > aw ? 4u : 0u) | (cv.y < -aw ? 8u : 0u) |
++           (cv.z > aw ? 16u : 0u) | (cv.z < -aw ? 32u : 0u);
++}
++// a clipped vertex as the GS gets it (project of runKernel, colour + 0.5); false = W = 0
++static bool skin_zlean(constant SkinConsts &c, constant SkinParams &p, thread const SkinZ &v, thread LeanVertex &lv, thread float &x,
++                       thread float &y)
++{
++    if (!(v.P.z > 0.0))
++        return false;
++    const float Q = 1.0 / v.P.z;
++    x = c.k29.x + (c.k28.x * v.P.x) * Q;
++    y = c.k29.y + (c.k28.y * v.P.y) * Q;
++    const float z = c.k29.z + c.k28.z * Q;
++    const float f = clamp(c.k29.w + c.k2w * Q, 0.0, 255.0);
++    const float X = fabs(x) < 30000.0 ? float(int(x * 16.0)) / 16.0 : x, Y = fabs(y) < 30000.0 ? float(int(y * 16.0)) / 16.0 : y;
++    const int Z = int(z * 16.0) >> 4, F = int(f * 16.0) >> 4;
++    const float wv = v.P.z;
++    const float lx = (X - p.ofx) * p.sx - 1.0, ly = 1.0 - (Y - p.ofy) * p.sy;
++    lv.pos = float4(lx * wv, ly * wv, 0.0, wv);
++    const float4 cc = clamp(v.col + 0.5, float4(0.0), float4(128.0, 128.0, 128.0, 255.0));
++    lv.col = float4(float(int(cc.x)), float(int(cc.y)), float(int(cc.z)), float(int(cc.w)));
++    lv.uv = v.uv;
++    lv.z = float(max(Z, 0));
++    lv.fog = float(F);
++    lv.st = p.st; lv.pad0 = 0u; lv.pad1 = 0u; lv.pad2 = 0u;
++    return true;
++}
++static void skin_zclip(thread const SkinImg &img, constant SkinConsts &c, constant SkinParams &p, device LeanVertex *outv, uint k)
++{
++    const uint pk = k / 3u, j = k - 3u * pk;
++    device LeanVertex *o = outv + p.out + 3u * k;
++    const uint q0 = c.is;
++    bool draw = false;
++    LeanVertex t0, t1, t2;
++    const uint e0 = img[q0 + pk / 4u][pk & 3u];
++    if (pk >= 2u && (e0 & 0x8000u) == 0u)
++    {
++        const uint e1 = img[q0 + (pk - 1u) / 4u][(pk - 1u) & 3u], e2 = img[q0 + (pk - 2u) / 4u][(pk - 2u) & 3u];
++        SkinZ r[3];
++        const bool ok = skin_zraw(img, c, e0 & 1023u, r[0]) && skin_zraw(img, c, e1 & 1023u, r[1]) && skin_zraw(img, c, e2 & 1023u, r[2]);
++        const uint f0 = ok ? skin_zflags(r[0].cv) : 0u, f1 = ok ? skin_zflags(r[1].cv) : 0u, f2 = ok ? skin_zflags(r[2].cv) : 0u;
++        const bool zcase = ok && (((f0 | f1 | f2) & 48u) != 0u || !(r[0].P.z > 0.0) || !(r[1].P.z > 0.0) || !(r[2].P.z > 0.0));
++        if (ok && !zcase)
++        {
++            // as the default path (native_skin with kern 2): the whole triangle, back-face on the screen
++            if (j == 0u)
++            {
++                SkinVtx v0 = skin_vertex(img, c, p, e0 & 1023u), v1 = skin_vertex(img, c, p, e1 & 1023u), v2 = skin_vertex(img, c, p, e2 & 1023u);
++                draw = v0.ok && v1.ok && v2.ok;
++                if (draw)
++                {
++                    const float ax = v0.x - v1.x, ay = v0.y - v1.y, bx = v1.x - v2.x, by = v1.y - v2.y;
++                    const float acc = (pk & 1u) == 0u ? ax * by - bx * ay : bx * ay - ax * by;
++                    draw = !(acc < 0.0);
++                    t0 = v2.lv; t1 = v1.lv; t2 = v0.lv;
++                }
++            }
++        }
++        else if (ok && (f0 & f1 & f2 & 32u) == 0u && (f0 & f1 & f2) == 0u)
++        {
++            // 0x2E40 sends a triangle with a vertex behind near to the clipper whatever its screen orientation; one with
++            // only a far flag goes there when not culled (its three W > 0 then)
++            bool go = true;
++            if (((f0 | f1 | f2) & 32u) == 0u && r[0].P.z > 0.0 && r[1].P.z > 0.0 && r[2].P.z > 0.0)
++            {
++                const float Q0 = 1.0 / r[0].P.z, Q1 = 1.0 / r[1].P.z, Q2 = 1.0 / r[2].P.z;
++                const float x0 = c.k29.x + (c.k28.x * r[0].P.x) * Q0, y0 = c.k29.y + (c.k28.y * r[0].P.y) * Q0;
++                const float x1 = c.k29.x + (c.k28.x * r[1].P.x) * Q1, y1 = c.k29.y + (c.k28.y * r[1].P.y) * Q1;
++                const float x2 = c.k29.x + (c.k28.x * r[2].P.x) * Q2, y2 = c.k29.y + (c.k28.y * r[2].P.y) * Q2;
++                const float ax = x0 - x1, ay = y0 - y1, bx = x1 - x2, by = y1 - y2;
++                const float acc = (pk & 1u) == 0u ? ax * by - bx * ay : bx * ay - ax * by;
++                go = !(acc < 0.0);
++            }
++            if (go)
++            {
++                // the clipper's input order: (k-2, k-1, k) on even positions, (k-1, k-2, k) on odd ones
++                SkinZ poly[6], tmp[6];
++                uint n = 3u;
++                poly[0] = (pk & 1u) ? r[1] : r[2];
++                poly[1] = (pk & 1u) ? r[2] : r[1];
++                poly[2] = r[0];
++                for (int pl = 0; pl < 2 && n > 0u; ++pl)
++                {
++                    const float s = pl == 0 ? -1.0 : 1.0;
++                    const uint bit = pl == 0 ? 32u : 16u;
++                    uint m = 0u;
++                    for (uint i = 0u; i < n; ++i)
++                    {
++                        const SkinZ A = poly[i], B = poly[(i + 1u) % n];
++                        const bool aOut = (skin_zflags(A.cv) & bit) != 0u, bOut = (skin_zflags(B.cv) & bit) != 0u;
++                        if (!aOut && m < 6u)
++                            tmp[m++] = A;
++                        if (aOut != bOut && m < 6u)
++                        {
++                            const float da = fabs(A.cv.z - A.cv.w * s), db = fabs(B.cv.z - B.cv.w * s);
++                            const float Q = 1.0 / (db + da);
++                            SkinZ rr;
++                            rr.cv = (B.cv * da + A.cv * db) * Q;
++                            rr.col = (B.col * da + A.col * db) * Q;
++                            rr.uv = (B.uv * da + A.uv * db) * Q;
++                            rr.P = (B.P * da + A.P * db) * Q;
++                            tmp[m++] = rr;
++                        }
++                    }
++                    n = m;
++                    for (uint i = 0u; i < n; ++i)
++                        poly[i] = tmp[i];
++                }
++                // triangle j of the zig-zag strip V0, V1, Vn-1, V2, Vn-2, ...
++                if (n >= 3u && j + 2u < n)
++                {
++                    uint ord[6];
++                    ord[0] = 0u;
++                    uint cnt = 1u, lo = 1u, hi = n - 1u;
++                    while (cnt < n)
++                    {
++                        ord[cnt++] = lo++;
++                        if (cnt < n)
++                            ord[cnt++] = hi--;
++                    }
++                    float xa, ya, xb, yb, xc, yc;
++                    if (skin_zlean(c, p, poly[ord[j]], t0, xa, ya) && skin_zlean(c, p, poly[ord[j + 1u]], t1, xb, yb) &&
++                        skin_zlean(c, p, poly[ord[j + 2u]], t2, xc, yc))
++                    {
++                        // 0x3948: the strip's cull at position j + 2 (edges swapped on odd positions)
++                        const float ax = xc - xb, ay = yc - yb, bx = xb - xa, by = yb - ya;
++                        const float acc = ((j + 2u) & 1u) == 0u ? ax * by - bx * ay : bx * ay - ax * by;
++                        draw = !(acc < 0.0);
++                    }
++                }
++            }
++        }
++    }
++    if (draw)
++    {
++        o[0] = t0; o[1] = t1; o[2] = t2;
++    }
++    else
++    {
++        LeanVertex z;
++        z.pos = float4(0.0, 0.0, 0.0, 1.0); z.col = float4(0.0); z.uv = float2(0.0); z.z = 0.0; z.fog = 0.0;
++        z.st = p.st; z.pad0 = 0u; z.pad1 = 0u; z.pad2 = 0u;
++        o[0] = z; o[1] = z; o[2] = z;
++    }
++}
 +kernel void native_skin(const device uint4 *meshes [[buffer(0)]], constant SkinConsts *csts [[buffer(1)]],
 +                        device LeanVertex *outv [[buffer(2)]], constant SkinParams &p [[buffer(3)]],
 +                        const device uint4 *ovs [[buffer(4)]], uint k [[thread_position_in_grid]])
@@ -13748,6 +13948,11 @@ index 0000000..0ac6ef2
 +    img.mesh = meshes + p.img;
 +    img.ov = ovs + p.ov;
 +    img.s0 = c.s0; img.c0 = c.c0; img.s1 = c.s1; img.c1 = c.c1;
++    if ((c.kern & 0x10u) != 0u)
++    {
++        skin_zclip(img, c, p, outv, k);
++        return;
++    }
 +    const uint q0 = c.is;
 +    const uint e0 = img[q0 + k / 4u][k & 3u];
 +    SkinVtx v0 = skin_vertex(img, c, p, e0 & 1023u);

@@ -347,7 +347,7 @@ texture: `0x146CF0` → `0x149530`/**`0x1493F0`** = ricerca nella lista LRU dell
 | # | passo | stima | guadagno misurato | rischio |
 |---|---|---|---|---|
 | 0 | **fatto, §7.7**: `PES6_NATIVE_NOPACKET` di default (dopo `port_check` user/wide/hud/gsoff con l'interruttore acceso e una partita vera) | 0,5–1 g | worker −16% attivo, parsing VIF1 −78% | basso: 0 pacchetti non analizzabili, parti tutte complete |
-| 1 | **stadio W ≤ 0 e clip nel primo blocco sulla via GPU**: clip space nel vertex shader e clipping del piano vicino in hardware (la via GPU non è già bit-esatta); in più la parte di tipo ≠ 3 della palla | 2–4 g (+0,5 g la palla) | VU1 da 0,21/1,28/0,98 ms/vb (partita/gol/replay) a ~0; poi il VU1 resta solo come riferimento | medio: folla e rete a pochi cm dalla camera, triangoli che attraversano W = 0, banda di guardia contro scissor; verifica con la metrica 2 su gol e replay |
+| 1 | **fatto (opt-in), §7.8**: **stadio W ≤ 0 e clip nel primo blocco sulla via GPU**: clip space nel vertex shader e clipping del piano vicino in hardware (la via GPU non è già bit-esatta); in più la parte di tipo ≠ 3 della palla | 2–4 g (+0,5 g la palla) | VU1 da 0,21/1,28/0,98 ms/vb (partita/gol/replay) a ~0; poi il VU1 resta solo come riferimento | medio: folla e rete a pochi cm dalla camera, triangoli che attraversano W = 0, banda di guardia contro scissor; verifica con la metrica 2 su gol e replay |
 | 2 | togliere dai pacchetti nativi anche luci e controllo VU (REF 13 + CNT 4, header, MSCAL) | 1–2 g | −4.400 QWC/vb (−11% del resto) | medio: lo stato VIF (BASE/OFFSET a doppio buffer, parità a `gp−23396`) e la memoria VU che la parte emulata successiva si aspetta |
 | 3 | **texture fuori dal pacchetto**: catalogo per id della cache del gioco (`0x146040`/`0x50AD90` → sorgente in RAM), il nostro renderer le lega per id; upload nella VRAM solo per chi la legge (mappa del §6/`GS_OFF.md` §10) | 1–2 sett. | 78% dei QWC rimasti, 21–25% del worker (VRAM), `0x1493F0`+`0x146CF0` 2,6–12% del GameThread | medio-alto: CLUT animate, render-to-texture, la differenza ancora aperta di `PES6_TEX_DEDUP` nel gol; è la stessa pista del lavoro 1 |
 | 4 | materiale dai dati del gioco (port di `0x143EA0`: TEX0/TEX1/… dall'id della texture e dalla parte), poi `0x1435B0` saltata per le parti native con una draw list nostra nello stesso ordine | 3–5 g | codice dei pacchetti 2,5–3,9% del GameThread + runtime | medio: ordine rispetto al 2D e alle parti emulate (oggi lo danno i tag nel flusso), cadenza dello scratchpad e del ring (tempo guest, `statehash`) |
@@ -386,3 +386,43 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
 - **Aperto**: il profilo `patch` oggi è DIVERSO per `PES6_MODAI`/`PES6_MODAI_LOG` (`recomp/game/mod_ai.cpp`, file nuovo
   e non mio di un altro agente, non in `switches.tsv`); il resto del profilo è ok. Partita vera dal vivo non rifatta:
   restano le run `np1`/`d1`/`census_goal` del §7.1 (0 pacchetti non analizzabili).
+
+### 7.8 Passo 1: l'ultimo lavoro VU1 sul GPU (`PES6_NATIVE_ZCLIP=1`, opt-in, 4/12 sera) [F salvo dove indicato]
+
+- **Cosa.** Interruttore spento: tutto come prima (lo shader prende la via nuova solo col bit 0x10 di `kern`). Acceso:
+  - stadio (tipo 6/1, kernel 0x140): una parte che la via GPU rifiuta per i piani z (`no(7)`) prova prima l'host
+    (esatto, come oggi: le 775 parti "margine di W"); se anche l'host la rifiuta (W ≤ 0, clip nel primo blocco, …) va
+    sul GPU con `kern |= 0x10` e 3 thread per posizione della strip (`skin_zclip` in `gs_fast_metal.mm`). Un triangolo
+    senza flag z e con W > 0 è disegnato come dalla via di default; gli altri passano dal clipper del VU (0x2E40 →
+    0x3160/0x35A0/0x3948) ridotto ai piani −z/+z: test contro |w|, t da |c − s·w|, posizione/colore/uv/vista
+    interpolati, colore + 0,5, strip a zig-zag con il suo back-face. x/y restano al clipping di Metal (come già per
+    0x140). Float semplice, non bit-esatto.
+  - palla: le parti di tipo ≠ 3 del modello della palla ammesse (sono **tipo 6**, 238 su 24.503; via unlit già pronta).
+  - file: `pes6_native_objects.cpp` (buildSkin `zclip`, retry dopo il rifiuto dell'host, contatore
+    `[native] PES6_NATIVE_ZCLIP`), `gs_fast_metal.mm` (patch locale rigenerata), `switches.tsv`/`SWITCHES.md`.
+- **Run** (build `work/harness-build` + `work/ps2runtime-build`, ambiente utente del §7.1 con `NOPACKET=0` in tutte e
+  due, così l'EE fa lo stesso lavoro e lo stato resta confrontabile; censimento ogni 250 vb; `PES6_OT_DUMP_VB` ogni 100
+  vb da vb9.900, 46 immagini a metà risoluzione 1280×720 del nostro target ×2):
+  - `zc_goal0`/`zc_goal1` (`cpu_vs_cpu.txt` fino a vb14.500: partita, gol, primi piani, replay): 291 s / 290 s;
+  - `zc_smoke0`/`zc_smoke` (`mc_to_match_noentrance` fino a vb4.700, inquadratura d'apertura): 94 s / 95 s.
+- **Copertura** (`zc_goal1` contro `zc_goal0`): stadio rifiutato 136.015 → **0** (r7 134.425, r12 1.590: ora 136.015
+  parti sul GPU col clipper z), palla 238 → **0**. VU1 nel censimento, ms/vblank: partita **0,200 → 0,011**, gol/primi
+  piani **1,207 → 0,003**, replay **0,937 → 0,002** (resto: 377/163/125 corse attribuite a parti native, c'erano già).
+- **Stato**: `iop` e scene identiche per tutta la run; `ee` e `more` diversi dalla prima parte nuova (vb4100 / 163
+  campioni su 287) [I: memoria e registri VU1 che le corse saltate non scrivono più; il tempo guest non si muove].
+- **Immagini** (`tools/native_frame_cmp.py`, contro il VU1 della stessa run): `zc_goal` 20/46 identiche, 26 diverse;
+  PSNR 44,6–65 dB (≥ 86 dB una), fino a 686k px a ±1–3 livelli: è il rumore di campionamento della texture del prato
+  già documentato per lo stadio sul GPU (`NATIVE_PORT.md` §2.18: 43–46 dB, ±1–8); ≥ 8 livelli 0–6.400 px per immagine
+  sparsi sul prato lontano (11.500–11.800, camera dentro la rete); ≥ 16 livelli fino a 622 px, quasi tutti sull'ultima
+  riga in basso (y = 719), dove il VU1 lasciava una riga più scura (73,92,55 contro 84,107,64 della riga sopra; il GPU
+  dà 84,108,63) [I: bordo del clipper/scissor del VU]. Nessun buco, crepa o triangolo mancante a occhio nelle tre guardate
+  (vb11.300 prato, 11.500 e 12.800 camera nella rete). `zc_smoke`: 9/14 identiche, il tetto e la tribuna bassa a vb4100–4150 26k–37k px tutti a
+  1 livello, tre immagini con 1 px.
+- **Verifica del default** (interruttore spento, build nuova): `port_check` user wide hud menus menushd noraster gsoff
+  base native replay **identico** (~104 s ciascuno); patch: la patch locale riprodotta, il catalogo ok per
+  `PES6_NATIVE_ZCLIP`, DIVERSO solo per `PES6_MODAI*` dell'altro agente (§7.7).
+- **Con NOPACKET acceso** (`zc_np1`, `mc_to_match_noentrance` fino a vb5.200, 104 s): gira, 900 parti col clipper z,
+  310.302 parti senza dati geometrici nel pacchetto.
+- **Proposta** (non fatto): accenderlo di default con `PES6_NATIVE_SKIN`, come NOPACKET. Le differenze stanno dentro
+  quelle già accettate per lo stadio sul GPU (§2.18), il VU1 in partita va a ~0. Prima: una partita vera dal vivo e
+  una run con `NOPACKET` acceso (sposta il tempo guest come al §7.7).
