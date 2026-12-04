@@ -423,6 +423,31 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
   `PES6_NATIVE_ZCLIP`, DIVERSO solo per `PES6_MODAI*` dell'altro agente (§7.7).
 - **Con NOPACKET acceso** (`zc_np1`, `mc_to_match_noentrance` fino a vb5.200, 104 s): gira, 900 parti col clipper z,
   310.302 parti senza dati geometrici nel pacchetto.
-- **Proposta** (non fatto): accenderlo di default con `PES6_NATIVE_SKIN`, come NOPACKET. Le differenze stanno dentro
+- **Proposta** (fatta il 5/12, §7.9): accenderlo di default con `PES6_NATIVE_SKIN`, come NOPACKET. Le differenze stanno dentro
   quelle già accettate per lo stadio sul GPU (§2.18), il VU1 in partita va a ~0. Prima: una partita vera dal vivo e
   una run con `NOPACKET` acceso (sposta il tempo guest come al §7.7).
+
+### 7.9 Passo 1 fatto: `PES6_NATIVE_ZCLIP` di default (5/12) [F salvo dove indicato]
+
+- **Cosa.** Stessa regola di NOPACKET: senza la variabile è acceso quando il layer nativo trasforma sul GPU
+  (`PES6_NATIVE_SKIN` + `PES6_NATIVE_GPU`, la configurazione dell'utente; il launcher non cambia); `=0` quelle parti
+  restano al VU1 come prima. `pes6_native_objects.cpp` (`g_zclip` = `g_skinAny` senza la variabile),
+  `switches.tsv`/`SWITCHES.md`. `port_check`: i profili usano il default, `ZCLIP=0|1` lo forza; `KEEP=1` (nuovo) tiene
+  le immagini invece di cancellarle dopo l'hash.
+- **port_check** (build `work/harness-build`, una run alla volta, ~105 s per profilo), default:
+  - `patch base native replay hud menus menushd` **identico** (base/native: niente GPU; replay: niente gioco; hud e
+    menu: le immagini cadono dove ZCLIP non agisce);
+  - `user` DIVERSO: statehash da vb4100 (`ee`/`more`; `spr` da vb4200, `iop` in 9 campioni su 102 da vb4350), scene
+    identiche; immagini 7/8 identiche, `ot_550` 52 px diversi (max 37 livelli, ≥ 16 livelli 7 px, PSNR 72,3 dB) nel
+    box 711–722 × 350–355 = il segnalino giallo della palla sul prato [I: una parte di tipo 6 della palla, ora sul GPU];
+  - `wide` DIVERSO solo nel contatore vb4398: 58.942 parti scartate invece di 58.941 (lo stesso contatore che si muove
+    col tempo guest al §7.7); immagini identiche;
+  - `noraster`, `gsoff` DIVERSO solo in `[gs:raster]`: la copia della scena che il GS rasterizza ancora (2 draw) passa da
+    85.641 a 95.556 vertici, e un draw di menu in meno (63.304 invece di 63.305); immagini 18/18 identiche (gsoff = le
+    immagini del riferimento noraster).
+- **Solo ZCLIP**: `ZCLIP=1` esplicito = default byte per byte (statehash, scene, immagini, contatori dei quattro
+  profili; in `user` una prima run ha dato un solo hash `more` diverso a vb2350, nei menu prima di qualsiasi parte 3D e
+  uguale dal campione dopo; ripetuta: identica [? non determinismo raro, non di ZCLIP]). `ZCLIP=0`: `user wide
+  noraster gsoff` **IDENTICO** ai riferimenti vecchi.
+- **Riferimenti** `user wide noraster gsoff` ri-registrati = le run di check col default; quelli a `=0` restano in
+  `work/portcheck/ref_zclip0/`.

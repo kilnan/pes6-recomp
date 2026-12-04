@@ -42,6 +42,8 @@
 #           (tools/port_check_audio.sh, docs/IOP_AUDIO.md §8); AUDIO_ENV="NAME=value ..." for another path
 #   patch   recomp/patches/regen_local_patch.sh --check (the local patch reproduces ext/PS2Recomp) and
 #           tools/env_switches.py --check (every switch in the code has its line in tools/switches.tsv)
+# NOPACKET=0|1 and ZCLIP=0|1 force PES6_NATIVE_NOPACKET / PES6_NATIVE_ZCLIP (default: on with the GPU transform);
+# KEEP=1 keeps the pictures (ot/, mn/) in the run directory instead of deleting them after hashing.
 # Binary: work/harness-build/pes6_headless (BIN=... to use another). Runs go to work/portcheck/<ref|run>/<profile>/;
 # the memory card is a private copy of work/optsave/cards/good (never the user's card). One run at a time (lock).
 # Stops if less than 4 GB are free, or if the user is playing (PES 6.app's game process).
@@ -102,6 +104,9 @@ game_env() { # common environment of the game runs
     # NOPACKET=0|1 forces it for every profile. user and wide re-recorded on 4/12 with it on (moved guest time: PORT_STATUS.md
     # §7.7); their =0 references are in work/portcheck/ref_nopacket0/ (copy them to ref/ to check the =0 path)
     unset PES6_NATIVE_NOPACKET; [ -n "${NOPACKET:-}" ] && export PES6_NATIVE_NOPACKET="$NOPACKET"
+    # PES6_NATIVE_ZCLIP likewise (on with the GPU transform since 4/12, PORT_STATUS.md §7.9); ZCLIP=0|1 forces it. The
+    # references of the profiles it changed with ZCLIP=0 are in work/portcheck/ref_zclip0/
+    unset PES6_NATIVE_ZCLIP; [ -n "${ZCLIP:-}" ] && export PES6_NATIVE_ZCLIP="$ZCLIP"
     unset PS2X_REALTIME
 }
 run_game() {
@@ -126,7 +131,7 @@ profile_user() {
      mkdir -p "$D/ot"; export PES6_OT_DUMP="$D/ot" PES6_OT_DUMP_FROM=400 PES6_OT_DUMP_EVERY=150
      run_game || exit 1
      (cd "$D/ot" && for f in $(ls | sort -t_ -k2 -n); do printf '%s %s\n' "$f" "$(shasum "$f" | cut -c1-16)"; done) > "$D/pictures.txt"
-     rm -rf "$D/ot"
+     [ -n "${KEEP:-}" ] || rm -rf "$D/ot"
      [ -s "$D/pictures.txt" ] || { echo "  no pictures of our target (PES6_OT_DUMP)"; exit 1; })
 }
 profile_wide() {
@@ -138,7 +143,7 @@ profile_wide() {
      mkdir -p "$D/ot"; export PES6_OT_DUMP="$D/ot" PES6_OT_DUMP_FROM=400 PES6_OT_DUMP_EVERY=150
      run_game || exit 1
      (cd "$D/ot" && for f in $(ls ot_* | sort -t_ -k2 -n); do printf '%s %s\n' "$f" "$(shasum "$f" | cut -c1-16)"; done) > "$D/pictures.txt"
-     rm -rf "$D/ot"
+     [ -n "${KEEP:-}" ] || rm -rf "$D/ot"
      [ -s "$D/pictures.txt" ] || { echo "  no pictures of our target (PES6_OT_DUMP)"; exit 1; }
      { grep -a '^\[own:target\] frames shown' "$D/log.txt" | tail -1 | sed 's/, side triangles.*//'
        grep -a '^\[pes6:cam\].*| models' "$D/log.txt" | sed 's/^\[pes6:cam\] \(vb[0-9]*\).*| models/\1 models/'
@@ -155,7 +160,7 @@ profile_hud() {
      mkdir -p "$D/ot"; export PES6_OT_DUMP="$D/ot" PES6_OT_DUMP_FROM=400 PES6_OT_DUMP_EVERY=150
      run_game || exit 1
      (cd "$D/ot" && for f in $(ls ot_* | sort -t_ -k2 -n); do printf '%s %s\n' "$f" "$(shasum "$f" | cut -c1-16)"; done) > "$D/pictures.txt"
-     rm -rf "$D/ot"
+     [ -n "${KEEP:-}" ] || rm -rf "$D/ot"
      [ -s "$D/pictures.txt" ] || { echo "  no pictures of our target (PES6_OT_DUMP)"; exit 1; }
      grep -a '^\[pes6:hud\] check vb[0-9]* frames' "$D/log.txt" > "$D/counters.txt"
      [ -s "$D/counters.txt" ] || { echo "  no [pes6:hud] check lines"; exit 1; }
@@ -173,7 +178,7 @@ profile_menus() { # <hd>: with the options of GAME_MENUS.md §10 at their defaul
      mkdir -p "$D/mn"; export PES6_MENUS_DUMP="$D/mn" PES6_MENUS_DUMP_FROM=200 PES6_MENUS_DUMP_EVERY=350
      run_game || exit 1
      (cd "$D/mn" && for f in $(ls menu_* | sort -t_ -k2 -n); do printf '%s %s\n' "$f" "$(shasum "$f" | cut -c1-16)"; done) > "$D/pictures.txt"
-     rm -rf "$D/mn"
+     [ -n "${KEEP:-}" ] || rm -rf "$D/mn"
      [ -s "$D/pictures.txt" ] || { echo "  no pictures of the 2D frames (PES6_MENUS_DUMP)"; exit 1; }
      { grep -a '^\[own:menus\] 2D frames' "$D/log.txt"
        grep -a '^\[own:menus\] options' "$D/log.txt"
@@ -193,7 +198,7 @@ profile_noraster() {
      export PES6_OT_DUMP="$D/ot" PES6_OT_DUMP_FROM=400 PES6_OT_DUMP_EVERY=150
      run_game || exit 1
      (cd "$D" && for f in $(ls mn/menu_* | sort -t_ -k2 -n) $(ls ot/ot_* | sort -t_ -k2 -n); do printf '%s %s\n' "$f" "$(shasum "$f" | cut -c1-16)"; done) > "$D/pictures.txt"
-     rm -rf "$D/mn" "$D/ot"
+     [ -n "${KEEP:-}" ] || rm -rf "$D/mn" "$D/ot"
      [ -s "$D/pictures.txt" ] || { echo "  no pictures"; exit 1; }
      { grep -a '^\[own:menus\] 2D frames' "$D/log.txt" | tail -1
        grep -a '^\[own:target\] frames shown' "$D/log.txt" | tail -1 | sed 's/, side triangles.*//'
@@ -214,7 +219,7 @@ profile_gsoff() {
      export PES6_OT_DUMP="$D/ot" PES6_OT_DUMP_FROM=400 PES6_OT_DUMP_EVERY=150
      run_game || exit 1
      (cd "$D" && for f in $(ls mn/menu_* | sort -t_ -k2 -n) $(ls ot/ot_* | sort -t_ -k2 -n); do printf '%s %s\n' "$f" "$(shasum "$f" | cut -c1-16)"; done) > "$D/pictures.txt"
-     rm -rf "$D/mn" "$D/ot"
+     [ -n "${KEEP:-}" ] || rm -rf "$D/mn" "$D/ot"
      [ -s "$D/pictures.txt" ] || { echo "  no pictures"; exit 1; }
      { grep -a '^\[own:menus\] 2D frames' "$D/log.txt" | tail -1
        grep -a '^\[own:target\] frames shown' "$D/log.txt" | tail -1 | sed 's/, side triangles.*//'

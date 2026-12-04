@@ -63,9 +63,9 @@ namespace pes6::native
         bool g_on[KCount] = {};
         bool g_skin[KCount] = {}; // PES6_NATIVE_SKIN (2.18)
         bool g_skinAny = false, g_skinMorph = false, g_skinClip = false, g_skinDbg = false, g_interp = false;
-        // PES6_NATIVE_ZCLIP=1 (PORT_STATUS.md §7.5 step 1): the stadium parts the host path cannot do (a vertex behind the
-        // eye, a clip in the first block) on the GPU with the clipper's z planes in the shader; the ball's parts of
-        // another type than 3. Off: as before (those parts stay on the VU1)
+        // PES6_NATIVE_ZCLIP (default on with the GPU transform; PORT_STATUS.md §7.5 step 1, §7.9): the stadium parts the
+        // host path cannot do (a vertex behind the eye, a clip in the first block) on the GPU with the clipper's z planes
+        // in the shader; the ball's parts of another type than 3. =0: as before (those parts stay on the VU1)
         bool g_zclip = false;
         uint64_t g_zclipParts = 0, g_zclipBallType[8] = {};
         thread_local int t_skinWhyLast = -1; // buildSkin's last refusal (EE thread)
@@ -1202,13 +1202,16 @@ namespace pes6::native
                 g_skin[KShadow] = g_skin[KBallShadow] = skAll || k.find(",shadows,") != std::string::npos;
                 g_skinMorph = skAll || k.find(",morph,") != std::string::npos;
                 g_skinClip = g_skin[KStatic];
-                if (const char *z = std::getenv("PES6_NATIVE_ZCLIP"); z && z[0] == '1')
+                g_skinAny = g_skin[KBall] || g_skin[KLit] || g_skin[KStatic] || g_skin[KShadow];
+                // PES6_NATIVE_ZCLIP: on by default with the GPU transform (as PES6_NATIVE_NOPACKET, PORT_STATUS.md §7.9);
+                // =0 leaves those parts on the VU1 as before
+                const char *z = std::getenv("PES6_NATIVE_ZCLIP");
+                g_zclip = (z && *z) ? z[0] == '1' : g_skinAny;
+                if (g_zclip)
                 {
-                    g_zclip = true;
                     std::fprintf(stderr, "[native] PES6_NATIVE_ZCLIP: stadium parts behind the eye clipped on the GPU, ball parts of any type\n");
                 }
                 g_skinDbg = std::getenv("PES6_SKIN_DBG") != nullptr;
-                g_skinAny = g_skin[KBall] || g_skin[KLit] || g_skin[KStatic] || g_skin[KShadow];
                 if (const char *ip = std::getenv("PES6_INTERP"); ip && std::strcmp(ip, "0") != 0)
                 {
                     g_interp = g_skin[KBall] && g_skin[KLit] && g_skin[KStatic] && g_skin[KShadow] && g_skinMorph;
