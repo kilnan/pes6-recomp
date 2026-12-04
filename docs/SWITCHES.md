@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 355: utente 55, prova 76, diagnostica 203, interno 10, da rimuovere 11.
+Totale 356: utente 55, prova 76, diagnostica 204, interno 10, da rimuovere 11.
 
 ## utente (55)
 
@@ -155,7 +155,7 @@ Totale 355: utente 55, prova 76, diagnostica 203, interno 10, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (203)
+## diagnostica (204)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -214,6 +214,7 @@ Totale 355: utente 55, prova 76, diagnostica 203, interno 10, da rimuovere 11.
 | `PES6_MENUS_LOG` | spento | `=<vb>`: ogni <vb> vblank gli oggetti 2D di un'immagine con riquadro e ancora ([pes6:menus]); nel renderer anche i draw 2D rifiutati ([own:menus]). | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
 | `PES6_MENUS_TEX_DUMP` | spento | `=<dir>`: ogni texture dei menu con un nome, una volta, come `<dir>/<nome>.png` (texel dopo CLUT/TEXA); per preparare un pacchetto per PES6_MENUS_TEX. | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
 | `PES6_MENU_PROBE` | spento | `=<vblank>`: verifica dal vivo dei dati dei menu (sprite di layout, testi, font, banche caricate; pes6_menu_types.h, docs/GAME_MENUS.md §6), un resoconto ogni n vblank. | `recomp/runtime/pes6_menuprobe.cpp` |
+| `PES6_NATIVE_CENSUS` | spento | `=<n>`: ogni n vblank, per tipo di oggetto e decisione del layer nativo, parti, vertici, QWC del record e del pacchetto VIF1 per contenuto, corse VU1 rimaste ([native:census], PORT_STATUS.md §7); tagga ogni parte allineata. | `recomp/runtime/pes6_native.cpp` |
 | `PES6_NATIVE_OUTHASH` | spento | `=<file>`: una riga per parte preparata con l'hash FNV-1a dei vertici emessi. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_NATIVE_SWAP` | spento | `=<file>`: con PES6_NATIVE=...,verify scrive il sidecar per native_trace_swap.py. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_NATIVE_SWAP_FROM` | 0 | Con PES6_NATIVE_SWAP: vblank da cui scrivere. | `recomp/runtime/pes6_native_objects.cpp` |

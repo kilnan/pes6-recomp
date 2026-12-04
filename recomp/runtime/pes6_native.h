@@ -53,4 +53,16 @@ namespace pes6::native
     bool vu1SkipHook(uint32_t pc);                                    // worker: skip this VU1 run
     void primObserver(const GSPrimitiveBatch &batch, uint32_t attribSeq); // worker: a primitive (when gsPrim is hooked)
     extern bool g_nativeVerify;                                       // PES6_NATIVE=...,verify
+
+    // PES6_NATIVE_CENSUS (diagnostic, pes6_native.cpp): what objectWants/objectPrepare decided for the current part (EE).
+    // outcome: 0 GPU transform, 1 host path (sub = GPU-transform refusal, 9 = no GPU transform for the kind),
+    // 2 refused (sub = reason 20/21/24, 30 = shadow palette or view missing), 3 layout fail, 4 program fail,
+    // 5 range fail (sub = why code of runHeader/runKernel), 6 kind off or unknown, 7 no part record, 8 cursor not aligned
+    struct CensusNote
+    {
+        int kind = -1, outcome = 6, sub = 0, skinWhy = -1, why = 0;
+    };
+    extern bool g_censusOn;
+    extern thread_local CensusNote t_census;
+    uint32_t censusVerts(uint8_t *rdram, uint32_t part); // strip positions of the part's kernel (unpacks its block)
 }

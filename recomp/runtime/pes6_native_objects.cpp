@@ -45,6 +45,8 @@
 namespace pes6::native
 {
     bool g_nativeVerify = false;
+    bool g_censusOn = false;
+    thread_local CensusNote t_census;
 
     namespace
     {
@@ -354,6 +356,8 @@ namespace pes6::native
         {
             std::lock_guard<std::mutex> lk(g_mutex);
             ++g_why[r & 31];
+            if (g_censusOn)
+                t_census.why = r;
             return false;
         }
 
@@ -1458,6 +1462,8 @@ namespace pes6::native
             auto no = [](int w) {
                 std::lock_guard<std::mutex> lk(g_mutex);
                 ++g_skinWhy[w];
+                if (g_censusOn)
+                    t_census.skinWhy = w;
                 return false;
             };
             // unlit parts (types 6 and 1: pitch, stadium, crowd): the colour is the vertex colour (formats 8..14) or 0
@@ -1712,10 +1718,14 @@ namespace pes6::native
         g_pendingKind = -1;
         g_pendingModel = model;
         const uint8_t *pp = getMemPtr(rdram, part);
+        if (g_censusOn)
+            t_census = CensusNote{kind, pp ? 6 : 7};
         if (!pp)
             return false;
         if (kind == KLit && pp[0x40] != 2 && pp[0x40] != 3)
             kind = KStatic;
+        if (g_censusOn)
+            t_census.kind = kind;
         if (kind < 0 || !g_on[kind])
             return false;
         std::lock_guard<std::mutex> lk(g_mutex);
@@ -1738,6 +1748,8 @@ namespace pes6::native
             {
                 ++g_why[r];
                 ++g_c[kind].programFail;
+                if (g_censusOn)
+                    t_census.outcome = 2, t_census.sub = r;
                 return false;
             }
         }
@@ -1749,6 +1761,8 @@ namespace pes6::native
             if (!active || !g_shadowView)
             {
                 ++g_c[kind].programFail;
+                if (g_censusOn)
+                    t_census.outcome = 2, t_census.sub = 30;
                 return false;
             }
         }
@@ -1772,6 +1786,11 @@ namespace pes6::native
         auto fail = [&](uint64_t Counters::*field) {
             std::lock_guard<std::mutex> lk(g_mutex);
             ++(g_c[kind].*field);
+            if (g_censusOn)
+            {
+                t_census.outcome = field == &Counters::layoutFail ? 3 : field == &Counters::programFail ? 4 : 5;
+                t_census.sub = t_census.outcome == 5 ? t_census.why : 0;
+            }
             return false;
         };
         if (pw[3] == 0 || pw[3] > 4096 || !unpackCached(pp + pw[2], pw[3] * 16u, c.img))
@@ -1869,6 +1888,8 @@ namespace pes6::native
                 se.matQ = c.shadow ? 4 : 8;
                 se.kernel = c.kernel;
                 se.type = c.type;
+                if (g_censusOn)
+                    t_census.outcome = 0;
                 std::lock_guard<std::mutex> lk(g_mutex);
                 ++g_c[kind].built;
                 ++g_skinParts;
@@ -1954,10 +1975,27 @@ namespace pes6::native
         e.kernel = c.kernel;
         e.morphSrc = std::move(t_morphSrc);
         e.type = c.type;
+        if (g_censusOn)
+            t_census.outcome = 1, t_census.sub = t_census.skinWhy >= 0 ? t_census.skinWhy : 9;
         std::lock_guard<std::mutex> lk(g_mutex);
         ++g_c[kind].built;
         g_entries[seq] = std::move(e);
         return true;
+    }
+
+    uint32_t censusVerts(uint8_t *rdram, uint32_t part)
+    {
+        const uint8_t *pp = getMemPtr(rdram, part);
+        if (!pp)
+            return 0;
+        uint32_t pw[4];
+        std::memcpy(pw, pp, sizeof(pw));
+        thread_local Image s_cimg;
+        s_cimg.reset();
+        if (pw[3] == 0 || pw[3] > 4096 || !unpackBlock(pp + pw[2], pw[3] * 16u, s_cimg))
+            return 0;
+        const uint32_t is = s_cimg.i(1, 2), ie = s_cimg.i(1, 3);
+        return ie > is && ie <= 1024 ? (ie - is) * 4u : 0u;
     }
 
     void objectFinish(uint32_t seq, uint8_t *rdram, uint32_t begin, uint32_t end)

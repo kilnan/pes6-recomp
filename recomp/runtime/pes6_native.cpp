@@ -307,6 +307,212 @@ namespace pes6::native
         }
     }
 
+
+    // ---------------------------------------------------------------- census (diagnostic)
+    // PES6_NATIVE_CENSUS=<n>: every n vblanks, per object kind and per decision of the native layer (CensusNote in
+    // pes6_native.h), the parts, their strip positions, the geometry QWC of the part record (vertex block, morph, bones)
+    // and the QWC of the DMA/VIF1 packet the game actually built for them, by content (vertex, morph, bone, lights,
+    // material, uv matrix, DIRECT = texture/CLUT uploads, other VU control, DMA tags), plus the VU1 runs and host ns that still ran for them and for
+    // everything outside 0x1435B0 ("other"). Every aligned part gets the attribution tags (32 bytes more in its packet).
+    // Lines: [native:census] vb<a>-<b> <kind> <outcome>:<sub> ... (docs/PORT_STATUS.md §7).
+    namespace
+    {
+        int g_censusEvery = 0;
+        enum PktCat { PVertex, PMorph, PBone, PLights, PMaterial, PUv, PTex, PControl, PTags, PCount };
+        const char *kPktName[PCount] = {"vtx", "morph", "bone", "lights", "mat", "uv", "tex", "ctrl", "tags"};
+        const char *kCensusKind[] = {"none", "ball", "ballshadow", "shadow", "players", "stadium"};
+        struct CBucket
+        {
+            uint64_t parts = 0, verts = 0, vq = 0, mq = 0, bq = 0, pkt[PCount] = {}, unparsed = 0, vuRuns = 0, vuNs = 0;
+        };
+        struct CPart
+        {
+            uint32_t key = 0, part = 0, verts = 0, vq = 0, mq = 0, bq = 0, dataAddr = 0, p0 = 0;
+        };
+        std::mutex g_censusMutex;
+        std::map<uint32_t, CBucket> g_cb; // key = (kind + 1) << 16 | outcome << 8 | sub; 0xFFFFFFFF = VU1 outside the parts
+        std::map<uint32_t, uint32_t> g_cSeqKey;   // tagged part -> key (EE inserts, worker reads at the start tag)
+        std::map<uint32_t, CPart> g_cPending;     // suspended parts (PES6_NATIVE_NOPACKET), by seq
+        uint64_t g_cWindow = ~0ull;
+        thread_local uint32_t t_cKey = 0xFFFFFFFFu;
+#if PS2X_NATIVE_HOOKS_VERSION >= 2
+        void (*g_cPrevTagged)(uint32_t, Ps2xNativeOut *) = nullptr;
+#endif
+        void (*g_cPrevVu1Run)(uint32_t, uint64_t) = nullptr;
+
+        void censusPrint(uint64_t w) // caller holds g_censusMutex
+        {
+            const uint64_t a = w * (uint64_t)g_censusEvery, b = a + (uint64_t)g_censusEvery;
+            for (const auto &kv : g_cb)
+            {
+                const CBucket &c = kv.second;
+                char head[64];
+                if (kv.first == 0xFFFFFFFFu)
+                    std::snprintf(head, sizeof(head), "other -");
+                else
+                    std::snprintf(head, sizeof(head), "%s %u:%u", kCensusKind[std::min<uint32_t>(kv.first >> 16, 5u)], (kv.first >> 8) & 0xFFu,
+                                  kv.first & 0xFFu);
+                std::fprintf(stderr, "[native:census] vb%llu-%llu %s parts %llu verts %llu rec_vq %llu rec_mq %llu rec_bq %llu |",
+                             (unsigned long long)a, (unsigned long long)b, head, (unsigned long long)c.parts, (unsigned long long)c.verts,
+                             (unsigned long long)c.vq, (unsigned long long)c.mq, (unsigned long long)c.bq);
+                for (int i = 0; i < PCount; ++i)
+                    std::fprintf(stderr, " %s %llu", kPktName[i], (unsigned long long)c.pkt[i]);
+                std::fprintf(stderr, " unparsed %llu | vu1 runs %llu ns %llu\n", (unsigned long long)c.unparsed, (unsigned long long)c.vuRuns,
+                             (unsigned long long)c.vuNs);
+            }
+            g_cb.clear();
+        }
+
+        void censusWindow(uint64_t vb)
+        {
+            const uint64_t w = vb / (uint64_t)g_censusEvery;
+            std::lock_guard<std::mutex> lk(g_censusMutex);
+            if (w == g_cWindow)
+                return;
+            if (g_cWindow != ~0ull)
+                censusPrint(g_cWindow);
+            g_cWindow = w;
+        }
+
+        CPart censusStart(uint8_t *rdram, uint32_t part)
+        {
+            CPart cp;
+            cp.part = part;
+            std::memcpy(&cp.p0, rdram + 0x003E97F8u, 4); // the ring chain pointer: moved by the scratchpad flush at 0x143B64
+            if (const uint8_t *pp = getMemPtr(rdram, part))
+            {
+                uint32_t pw[10];
+                std::memcpy(pw, pp, sizeof(pw));
+                cp.vq = pw[3];
+                cp.dataAddr = part + pw[2];
+                cp.bq = 4u * (pw[7] + pw[9]);
+                for (uint32_t i = 0; i < pw[5] && i < 256; ++i)
+                {
+                    uint16_t q;
+                    std::memcpy(&q, pp + pw[6] + 6u * i + 4u, 2);
+                    cp.mq += q;
+                }
+                cp.verts = censusVerts(rdram, part);
+            }
+            return cp;
+        }
+
+        uint32_t censusKey()
+        {
+            const CensusNote &n = t_census;
+            return (uint32_t)(n.kind + 1) << 16 | (uint32_t)(n.outcome & 0xFF) << 8 | (uint32_t)(n.sub & 0xFF);
+        }
+
+        // the part's packet is [begin, end) of the scratchpad; when 0x1435B0 flushed the scratchpad into the ring (end back
+        // at 0x70000000), its end is found from the ring pointer the flush moved: *(old 0x3E97F8) = ring start s1,
+        // *0x3E97F8 = ((s1 + size) | 0x20000000) + 4
+        void censusEnd(uint8_t *rdram, const CPart &cp, uint32_t begin, uint32_t end)
+        {
+            uint64_t pkt[PCount] = {};
+            bool ok = true;
+            uint32_t limit = end;
+            if (!(end > begin && end - begin < 0x4000u))
+            {
+                uint32_t now = 0, s1 = 0;
+                std::memcpy(&now, rdram + 0x003E97F8u, 4);
+                const uint8_t *p0 = now != cp.p0 ? getMemPtr(rdram, cp.p0) : nullptr;
+                if (p0)
+                    std::memcpy(&s1, p0, 4);
+                const uint32_t size = ((now - 4u) & 0x01FFFFFFu) - (s1 & 0x01FFFFFFu);
+                limit = p0 && size < 0x4000u ? 0x70000000u + size : 0u;
+                ok = limit > begin;
+            }
+            const uint32_t dataPhys = cp.dataAddr & 0x01FFFFFFu;
+            for (uint32_t a = begin, guard = 0; ok && a < limit; ++guard)
+            {
+                const uint8_t *p = getMemPtr(rdram, a);
+                if (!p || guard > 1024)
+                {
+                    ok = false;
+                    break;
+                }
+                uint64_t tag;
+                uint32_t vif0, vif1;
+                std::memcpy(&tag, p, 8);
+                std::memcpy(&vif0, p + 8, 4);
+                std::memcpy(&vif1, p + 12, 4);
+                const uint32_t id = (uint32_t)(tag >> 28) & 7u, qwc = (uint32_t)tag & 0xFFFFu, addr = (uint32_t)(tag >> 32);
+                const uint32_t cmd = (vif1 >> 24) & 0x7Fu, num = (vif1 >> 16) & 0xFFu;
+                const bool v4 = (cmd & 0x6Fu) == 0x6Cu; // UNPACK V4-32 (masked or not)
+                const bool direct = ((vif1 >> 25) & 0x3Fu) == 0x28u || ((vif0 >> 25) & 0x3Fu) == 0x28u; // DIRECT/DIRECTHL
+                pkt[PTags] += 1;
+                if (direct && (id == 1u || id == 3u || id == 4u))
+                {
+                    pkt[PTex] += qwc;
+                    a += id == 1u ? 16u + 16u * qwc : 16u;
+                }
+                else if (id == 1u)
+                {
+                    const int cat = !v4 ? PControl : (num == 9 || num == 5) && qwc >= num ? PMaterial : num == 4 && qwc == 4 ? PUv
+                                    : num == 3 ? PLights : PControl;
+                    pkt[cat] += qwc;
+                    a += 16u + 16u * qwc;
+                }
+                else if (id == 3u || id == 4u)
+                {
+                    const int cat = (addr & 0x01FFFFFFu) == dataPhys && qwc ? PVertex : cmd == 0x7Cu ? PMorph : v4 && num == 4 && qwc == 4 ? PBone
+                                    : v4 && num == 13 ? PLights : (addr & 0x01FFFFFFu) == dataPhys ? PVertex : PControl;
+                    pkt[cat] += qwc;
+                    a += 16u;
+                }
+                else
+                    ok = false;
+                if (ok && a > limit)
+                    ok = false;
+            }
+            std::lock_guard<std::mutex> lk(g_censusMutex);
+            CBucket &c = g_cb[cp.key];
+            ++c.parts;
+            c.verts += cp.verts;
+            c.vq += cp.vq;
+            c.mq += cp.mq;
+            c.bq += cp.bq;
+            if (ok)
+                for (int i = 0; i < PCount; ++i)
+                    c.pkt[i] += pkt[i];
+            else
+                ++c.unparsed;
+        }
+
+#if PS2X_NATIVE_HOOKS_VERSION >= 2
+        void censusTagged(uint32_t code, Ps2xNativeOut *out)
+        {
+            const uint32_t seq = tagSeq(code);
+            {
+                std::lock_guard<std::mutex> lk(g_censusMutex);
+                auto it = g_cSeqKey.find(seq);
+                if (tagKind(code) == kTagStart)
+                    t_cKey = it != g_cSeqKey.end() ? it->second : 0xFFFFFFFFu;
+                else if (tagKind(code) == kTagEnd)
+                {
+                    t_cKey = 0xFFFFFFFFu;
+                    if (it != g_cSeqKey.end())
+                        g_cSeqKey.erase(it);
+                }
+            }
+            if (g_cPrevTagged)
+                g_cPrevTagged(code, out);
+        }
+#endif
+
+        void censusVu1Run(uint32_t pc, uint64_t ns)
+        {
+            {
+                std::lock_guard<std::mutex> lk(g_censusMutex);
+                CBucket &c = g_cb[t_cKey];
+                ++c.vuRuns;
+                c.vuNs += ns;
+            }
+            if (g_cPrevVu1Run)
+                g_cPrevVu1Run(pc, ns);
+        }
+    }
+
     // ---------------------------------------------------------------- guest hooks
     namespace
     {
@@ -486,6 +692,18 @@ namespace pes6::native
             {
                 const PendingPart part = pending->second;
                 g_pendingParts.erase(pending);
+                if (g_censusEvery)
+                {
+                    std::unique_lock<std::mutex> lk(g_censusMutex);
+                    auto cp = g_cPending.find(part.seq);
+                    if (cp != g_cPending.end())
+                    {
+                        const CPart c = cp->second;
+                        g_cPending.erase(cp);
+                        lk.unlock();
+                        censusEnd(rdram, c, part.begin, GPR_U32(ctx, 2));
+                    }
+                }
                 finishPart(rdram, ctx, part.seq, part.begin, true);
                 countNoPacket(part.removedQwc);
             }
@@ -501,12 +719,25 @@ namespace pes6::native
             if (g_sceneFile)
                 sceneVblank(rdram, rt->eeScheduler().currentVSyncTick());
             const bool attrib = g_attribOn && (cursor & 15u) == 0u;
+            CPart cpart;
+            if (g_censusEvery)
+            {
+                censusWindow(rt->eeScheduler().currentVSyncTick());
+                cpart = censusStart(rdram, part);
+                t_census = CensusNote{};
+                t_census.outcome = 8; // misaligned cursor: no decision
+            }
             bool native = (cursor & 15u) == 0u && objectWants(rdram, model, part);
-            if (!attrib && !native)
+            if (!attrib && !native && !(g_censusEvery && (cursor & 15u) == 0u))
             {
                 if (g_sceneOn)
                     scenePart(rdram, model, part, ra, false);
                 s_part(rdram, ctx, rt);
+                if (g_censusEvery && ctx->pc == ra && GPR_U32(ctx, 29) == sp)
+                {
+                    cpart.key = censusKey();
+                    censusEnd(rdram, cpart, cursor, GPR_U32(ctx, 2));
+                }
                 return;
             }
             uint32_t seq = (++g_seq) & 0xFFFFFu;
@@ -571,6 +802,12 @@ namespace pes6::native
             putTag(rdram, cursor, kTagStart, seq);
             if (native)
                 native = objectPrepare(seq, rdram, model, part);
+            if (g_censusEvery)
+            {
+                cpart.key = censusKey();
+                std::lock_guard<std::mutex> lk(g_censusMutex);
+                g_cSeqKey[seq] = cpart.key;
+            }
             if (g_sceneOn)
                 scenePart(rdram, model, part, ra, native);
             SET_GPR_U32(ctx, 6, cursor + 16u);
@@ -598,6 +835,11 @@ namespace pes6::native
                     // Later checkpoints leave a shortened packet. Keep its native entry until the guest
                     // returns to the caller, where we can finish the material and write the end tag.
                     g_pendingParts.insert_or_assign({ra, sp}, PendingPart{seq, begin, removedQwc});
+                    if (g_censusEvery)
+                    {
+                        std::lock_guard<std::mutex> lk(g_censusMutex);
+                        g_cPending[seq] = cpart;
+                    }
                 };
                 try
                 {
@@ -627,6 +869,8 @@ namespace pes6::native
                     return; // unwound (should not happen): no end tag
                 }
             }
+            if (g_censusEvery)
+                censusEnd(rdram, cpart, begin, GPR_U32(ctx, 2));
             finishPart(rdram, ctx, seq, begin, native);
             countNoPacket(removedQwc);
         }
@@ -691,6 +935,17 @@ namespace pes6::native
             std::cerr << "[native] scene inventory to " << f << std::endl;
         }
         const bool objects = installObjects(runtime);
+        if (const char *c = std::getenv("PES6_NATIVE_CENSUS"); c && std::atoi(c) > 0 && objects)
+        {
+            g_censusEvery = std::atoi(c);
+            g_censusOn = true;
+            std::atexit([] {
+                std::lock_guard<std::mutex> lk(g_censusMutex);
+                if (g_cWindow != ~0ull)
+                    censusPrint(g_cWindow);
+            });
+            std::fprintf(stderr, "[native] PES6_NATIVE_CENSUS: every %d vblanks\n", g_censusEvery);
+        }
         if (!g_attribFile && !objects)
             return;
         if (objects)
@@ -700,6 +955,15 @@ namespace pes6::native
             g_ps2xNativeHooks.vu1Skip = &vu1SkipHook;
             if (g_nativeVerify && !g_ps2xNativeHooks.gsPrim)
                 g_ps2xNativeHooks.gsPrim = [](const GSPrimitiveBatch &b, uint64_t) { primObserver(b, 0); };
+        }
+        if (g_censusEvery)
+        {
+#if PS2X_NATIVE_HOOKS_VERSION >= 2
+            g_cPrevTagged = g_ps2xNativeHooks.vif1TaggedNop;
+            g_ps2xNativeHooks.vif1TaggedNop = &censusTagged;
+#endif
+            g_cPrevVu1Run = g_ps2xNativeHooks.vu1Run;
+            g_ps2xNativeHooks.vu1Run = &censusVu1Run;
         }
         s_modelDraw = runtime.lookupFunction(0x00142ED0u);
         s_drawSkinned = runtime.lookupFunction(0x00142E10u);

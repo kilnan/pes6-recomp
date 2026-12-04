@@ -225,3 +225,140 @@ Dettagli in `GS_OFF.md` §8–§10. In breve:
 - **Prossimo**: la copia dell'immagine GS ×2 pubblicata a ogni presentazione (`publishGpuHi`, ~5% dell'attivo) non
   serve quando si mostra il nostro target; la copia per lo sfondo sfocato letta dalla copia GS della scena saltata
   (480 letture nel gol); la causa della differenza con `PES6_TEX_DEDUP`.
+
+## 7. Lavoro 3: censimento (4/12) [F salvo dove indicato]
+
+Solo misura: un contatore diagnostico nuovo, `PES6_NATIVE_CENSUS=<n>` (opt-in, `pes6_native.cpp`; righe
+`[native:census]` ogni n vblank per tipo di oggetto e decisione del layer nativo: parti, vertici della strip, QWC
+geometrici del record, QWC del pacchetto VIF1 costruito dal gioco divisi per contenuto, corse VU1 rimaste). Tagga ogni
+parte allineata (+32 byte nel suo pacchetto), quindi cambia gli hash `ee`/`spr` dello stato (`iop`/`more` identici):
+solo per misurare. A interruttore spento `port_check` patch, native, base, user: IDENTICO.
+
+### 7.1 Run
+
+Build `work/harness-build` del commit b244bbb più il contatore. Tutte headless, una alla volta, con timeout e kill del
+gruppo; carta = copia di `work/optsave/cards/good`. Ambiente "utente" = quello del §1 per una run headless
+(`PES6_NATIVE=all`, `NATIVE_SKIN/GPU=all`, `RENDERER=own:players:msaa:scene:grain`, `OWN_TARGET`, `WIDE`, `FINAL`,
+`PRESENT_FRAME`, `INTERP`(+`NOBACK`), ×2, VU1 thread+fast, multitap, `HUD=own`, `MENUS=own`, `GS_NORASTER=1`), più
+`PES6_NATIVE_NOPACKET=1`.
+
+| run | come | durata |
+|---|---|---|
+| `census_goal` | deterministica (`tools/rewrite_run.sh`), `work/native/pads/cpu_vs_cpu.txt` fino a vb23.200, censimento ogni 250 vb | 465 s |
+| `census_verify` | idem fino a vb10.000 con `PES6_NATIVE=all,verify` (VU1 acceso per tutto: il denominatore) | 200 s |
+| `census_smoke` | deterministica, `mc_to_match_noentrance.txt` fino a vb5.200 | 106 s |
+| `np1` / `np0` | tempo reale, `mc_to_match_noentrance.txt`, `sample` 20 s da 40 s dopo la scena 8; NOPACKET 1 / 0 | 179 s ciascuna |
+| `d1` / `d0` | deterministica, `cpu_vs_cpu.txt`, `sample` 20 s da vb7.500 (stesso pezzo di partita); NOPACKET 1 / 0 | 196 s ciascuna |
+
+Fasi di `census_goal`: menu fino a vb6.393 (nessuna parte 3D da `0x1435B0`), partita vb6.393–10.000 (3.607 vb), gol
+con primi piani e sfondo sfocato vb≈10.000–12.000 (le 480 letture della copia di scena saltata di `GS_OFF.md` §7 a
+vb10.000–10.100), poi il visore del replay che aspetta START: vb12.000–23.200, nove cicli identici da 1.250 vb [I: le
+finestre del censimento si ripetono uguali]. La traccia GS del replay (`heavy.trace.gz`) non serve: il censimento
+vive sull'EE.
+
+### 7.2 Copertura per oggetto e motivo (`census_goal`)
+
+Partita (vb6.393–10.000):
+
+| oggetto | parti | vertici | fallback al VU1 | VU1 rimasto |
+|---|---|---|---|---|
+| giocatori e modelli illuminati (tipo 2/3, volti col morph compresi) | 625.699 | 35,69 M | 0 (anche 0xE0/0x140 dei primi piani: 0) | 0 |
+| ombre dei giocatori | 115.740 | 10,28 M | 0 | 0 |
+| ombre della palla | 40.212 | 4,93 M | 0 | 0 |
+| palla | 11.006 | 1,32 M | 238 parti / 1.904 vertici (0,14%): parte di tipo ≠ 3 nel modello della palla (motivo 20) | 7,5 ms |
+| campo/stadio/folla (tipo 6/1) | 241.867 | 12,52 M | 10.641 parti (4,4%) / 780.392 vertici (6,2%): W ≤ 0 "dietro l'occhio" 10.008 / 724.892, clip nel primo blocco 633 / 55.500 | 744 ms |
+| tipo 4, altri tipi, VU1 fuori da `0x1435B0` | 0 | — | — | 0 corse |
+| **totale** | 1.034.524 | 64,74 M | 10.879 parti (1,05%), 782.296 vertici (1,21%) | **752 ms = 0,21 ms/vb** |
+
+- In più 775 parti dello stadio (61.200 vertici) rifiutate dalla via GPU per il margine di W ma fatte dalla via host
+  sulla CPU: native, non VU1.
+- **Quota di lavoro VU1 ancora emulata in partita: 2,3%** (0,21 contro 8,92 ms/vb della stessa finestra con il VU1
+  per tutto, `census_verify`: 32.168 ms). La palla "14%" e lo stadio "7% range fail" del §3 sono superati.
+- Gol e primi piani (vb10.000–12.000): solo lo stadio cade. 54.835 parti su 272.288 (20%), 3,09 M vertici su 11,30 M
+  (27%; 6,8% di tutti i vertici): W ≤ 0 54.380, primo blocco 455. VU1 **1,28 ms/vb**. I volti (morph 1,44 M QWC) e i
+  giocatori nei primi piani: tutti nativi.
+- Replay dalla rete (vb12.000–23.200): stadio 317.357 parti su 1.380.490 (23%), 14,89 M vertici su 60,47 M (24,6%;
+  9,4% del totale), W ≤ 0 315.098, primo blocco 2.259. VU1 **0,98 ms/vb**.
+- Run intera (`[native:*] at exit`): palla 238 rifiutate su 50.606; stadio 382.884 su 1.894.696 (W ≤ 0 379.537,
+  primo blocco 3.347). `census_smoke` (`mc_to_match_noentrance`): 900 parti dello stadio W ≤ 0, tutte a vb4.000–4.500
+  (inquadratura d'apertura), poi 0.
+- Conclusione: **l'unico fallback che conta è lo stadio con vertici dietro l'occhio** (più il clip nel primo blocco,
+  ~1% di quello). Cresce con la camera vicina alla folla o dentro la rete (primi piani, replay).
+
+### 7.3 Cosa viaggia ancora nei pacchetti (QWC per vblank, partita)
+
+Pacchetti di `0x1435B0` letti dalla catena DMA della parte (CNT/REF, VIFcode); "prima" = `census_verify` (pacchetti
+completi), "dopo" = `census_goal` con NOPACKET. Stesso pezzo di partita, stesse parti.
+
+| contenuto | prima | dopo | chi lo usa oggi per le parti native |
+|---|---|---|---|
+| vertici (REF al blocco dati) | 20.826 | 312 (solo fallback) | nessuno: il layer nativo legge il blocco in RAM |
+| morph (REF dal buffer del VU0) | 158 | 0 | nessuno: legge `*(0x4FDF04)` (il morph VU0 resta) |
+| ossa (REF alle palette) | 4.762 | 16 | nessuno: legge le palette `*(0x3E97FC)` in RAM |
+| texture e CLUT (DIRECT da `0x146CF0`) | 31.324 | 31.331 | **sì**: VRAM GS emulata, poi `PES6_TEX_NATIVE` per contenuto |
+| luci (REF 13 + CNT 4, tipo 2/3/4) | 3.000 | 3.000 | no: legge `*(0x3E9808)+0x400` e la parte (+0x60/+0x70) |
+| materiale (CNT 9/5 QW, A+D) | 2.694 | 2.695 | **sì**: `objectFinish` copia TEX0/TEX1/MIPTBP/CLAMP/ALPHA/FOGCOL |
+| controllo VU (header, MSCAL, ITOP) | 1.373 | 1.374 | no (`vu1Skip`); la posizione nel flusso sì (tag di fine = punto del disegno) |
+| tag DMA | 2.870 | 1.677 | — |
+| **totale pacchetti delle parti** | **67.007** | **40.405 (−40%)** | |
+
+- Tutto il VIF1 in partita: ~44.000 QWC/vb (693 KB/vb da `[vif1:async]`) [I: finestre di 2 s attribuite ai vblank],
+  quindi i pacchetti delle parti ne sono ~92%. Nel gol 62.000 QWC/vb dopo NOPACKET (texture 77%).
+- Per le parti native, dopo NOPACKET: **texture 78%**, luci 7,6%, materiale 6,7%, tag 4,2%, controllo 3,4%. La
+  geometria è a 0; i 312 QWC di vertici restano solo per i fallback.
+- `0x144470` costruisce anche, una volta per modello, la banda di guardia (`0x144100`) e, per ogni luce delle ombre,
+  il REF della matrice di vista verso VU 492: il layer nativo ne prende l'indirizzo dall'argomento di `0x1440E0`.
+- Censimento: 0 pacchetti non analizzabili su 4,26 M parti (anche quelli tagliati dallo svuotamento dello scratchpad
+  a 6.144 byte).
+
+### 7.4 L'EE che costruisce i pacchetti
+
+Funzioni: `0x144470` (parti di un modello: culling `0x142090` → `0x134120`, header `0x144100`, REF di vista delle
+ombre) e `0x143410` (l'altra via), → `0x1435B0` (pacchetto della parte: header da `0x376760`, REF vertici/morph/ossa
+con `0x1440E0`/`0x1440C0`, luci, UV `0x143290`/`0x144920`, MSCAL) → `0x143EA0` (kernel, materiale con `0x144920`,
+texture: `0x146CF0` → `0x149530`/**`0x1493F0`** = ricerca nella lista LRU della cache texture della VRAM `0x50AD90`,
+`0x145D70`, `0x1454C0`, `0x146E90`, `0x147D40..DA0`); svuotamento dello scratchpad `0x143B64` → `0x1398B0` + DMA
+`0x142040`. Fuori dai pacchetti ma letti dal layer nativo: palette `0x141C90`, morph VU0 `0x141470`/`0x141660`.
+
+`sample` del GameThread (campioni attivi = non in attesa; contengono anche l'attesa del frame del gioco `0x13E310`):
+
+| | `d1` (NOPACKET) | `d0` (senza) | `np1` (tempo reale, NOPACKET) |
+|---|---|---|---|
+| attivi del GameThread | 5.038 | 5.184 | 5.179 |
+| sottoalberi `0x144470` + `0x143410` | 823 (16,3%; 23% senza `0x13E310`) | 879 (17,0%) | 2.083 (40%) |
+| – codice del gioco | 271 (5,4%) | 298 (5,7%) | 751 (14,5%) |
+| – di cui `0x1493F0` (cache texture) | 76 (1,5%) | 89 (1,7%) | 364 (7,0%) |
+| – di cui i costruttori (`0x1435B0`, `0x144470`, `0x143EA0`, `0x144920`, `0x1440E0/C0/B0`, `0x144100`, `0x142030`, `0x1398B0`; self) | 125 (2,5%) | 144 (2,8%) | 200 (3,9%) |
+| – layer nativo nostro (`objectPrepare`, `appendInterp`) | 178 (3,5%) | 186 (3,6%) | 384 (7,4%) |
+| – runtime EE, fette IOP, lock, malloc/memcpy | il resto | il resto | il resto |
+| worker: parsing VIF1/DMA (% dei suoi attivi) | 92 (7,1%) | 427 (27,6%) | 135 (5,1%) |
+| worker: upload/lettura VRAM GS | 322 (24,8%) | 320 (20,7%) | 606 (22,8%) |
+| worker: VU1 | 102 (7,9%) | 96 (6,2%) | 394 (14,9%) |
+
+- **NOPACKET** sull'EE fa poco (−27 campioni di codice del gioco, ~0,5% degli attivi); sul worker toglie il 78% del
+  parsing VIF1 e il 16% del tempo attivo (1.545 → 1.298).
+- Il costo EE dei pacchetti dipende molto dalla scena: dal 16% al 40% del GameThread attivo, e la parte che cresce
+  è la cache texture (`0x1493F0` 1,5% → 7%) [F per le due finestre; I che segua i cambi di texture].
+- Il costo che si toglie saltando `0x1435B0` per le parti native è il codice dei pacchetti (2,5–3,9%) più parte del
+  runtime e delle fette IOP che ci cadono dentro; la cache texture resta finché le texture passano per la VRAM GS.
+
+### 7.5 Piano del lavoro 3 (in ordine)
+
+| # | passo | stima | guadagno misurato | rischio |
+|---|---|---|---|---|
+| 0 | `PES6_NATIVE_NOPACKET` di default (dopo `port_check` user/wide/hud/gsoff con l'interruttore acceso e una partita vera) | 0,5–1 g | worker −16% attivo, parsing VIF1 −78% | basso: 0 pacchetti non analizzabili, parti tutte complete |
+| 1 | **stadio W ≤ 0 e clip nel primo blocco sulla via GPU**: clip space nel vertex shader e clipping del piano vicino in hardware (la via GPU non è già bit-esatta); in più la parte di tipo ≠ 3 della palla | 2–4 g (+0,5 g la palla) | VU1 da 0,21/1,28/0,98 ms/vb (partita/gol/replay) a ~0; poi il VU1 resta solo come riferimento | medio: folla e rete a pochi cm dalla camera, triangoli che attraversano W = 0, banda di guardia contro scissor; verifica con la metrica 2 su gol e replay |
+| 2 | togliere dai pacchetti nativi anche luci e controllo VU (REF 13 + CNT 4, header, MSCAL) | 1–2 g | −4.400 QWC/vb (−11% del resto) | medio: lo stato VIF (BASE/OFFSET a doppio buffer, parità a `gp−23396`) e la memoria VU che la parte emulata successiva si aspetta |
+| 3 | **texture fuori dal pacchetto**: catalogo per id della cache del gioco (`0x146040`/`0x50AD90` → sorgente in RAM), il nostro renderer le lega per id; upload nella VRAM solo per chi la legge (mappa del §6/`GS_OFF.md` §10) | 1–2 sett. | 78% dei QWC rimasti, 21–25% del worker (VRAM), `0x1493F0`+`0x146CF0` 2,6–12% del GameThread | medio-alto: CLUT animate, render-to-texture, la differenza ancora aperta di `PES6_TEX_DEDUP` nel gol; è la stessa pista del lavoro 1 |
+| 4 | materiale dai dati del gioco (port di `0x143EA0`: TEX0/TEX1/… dall'id della texture e dalla parte), poi `0x1435B0` saltata per le parti native con una draw list nostra nello stesso ordine | 3–5 g | codice dei pacchetti 2,5–3,9% del GameThread + runtime | medio: ordine rispetto al 2D e alle parti emulate (oggi lo danno i tag nel flusso), cadenza dello scratchpad e del ring (tempo guest, `statehash`) |
+
+Ordine: 0 e 1 subito (indipendenti, piccoli); 2 è facoltativo; 3 prima di 4, perché senza texture e materiale fuori
+dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come la stima del §4.
+
+### 7.6 Aperto
+
+- [?] Il costo EE in tempo reale cambia del doppio tra due finestre: serve un profilo lungo su partita, gol e replay.
+- [?] Tipo 6 o 1 tra i fallback dello stadio non registrato; che siano folla/tribune vicino alla camera è [I].
+- [I] I ~44.000 QWC/vb di tutto il VIF1 sono una stima (KB del worker per finestre di 2 s).
+- `port_check check patch native base user` a interruttore spento, sulla build col contatore: **IDENTICO** (patch ok,
+  356 interruttori nel catalogo).
