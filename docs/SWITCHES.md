@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 376: utente 59, prova 84, diagnostica 212, interno 10, da rimuovere 11.
+Totale 377: utente 59, prova 85, diagnostica 212, interno 10, da rimuovere 11.
 
 ## utente (59)
 
@@ -78,13 +78,14 @@ Totale 376: utente 59, prova 84, diagnostica 212, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (84)
+## prova (85)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
 | `PES6_AIAPI` | spento | L'API dell'AI (docs/AI_API.md): `=map` misura cosa scrivono le funzioni osservate (istantanee di tutta la RAM, il gioco non cambia); `=ref` la decisione dei giocatori CPU, del portiere (le quattro domande di 0x9E02F0) e dei battitori delle riprese fuori da 0x96F290 passa dall'API (l'AI del gioco come policy di riferimento: uscite catturate, scritture annullate, Intent riapplicato; con PES6_AIAPI_TEAMS anche policy alternative); `=reads` solo nella build privata di traccia (ai_api_trace.h). | `recomp/game/ai_api.cpp` |
 | `PES6_AIAPI_TEAMS` | ref:ref | Con PES6_AIAPI=ref: `=<casa>:<ospiti>`, ognuna `ref` (AI del gioco attraverso l'API), `game` (AI del gioco senza API) o `simple` (policy alternativa: tutti gli 11 tengono la formazione, pressano, portano palla, il portiere si piazza e le riprese le batte la policy; il codice di decisione originale non gira, neanche quello del portiere e dei battitori). | `recomp/game/ai_api.cpp` |
 | `PES6_AIAPI_VERBS` | spento | Con PES6_AIAPI=ref: `=1` ogni decisione con la palla (o calcio al volo) dell'AI del gioco viene decodificata in un verbo (ai_api_verbs.h) e ricodificata dall'API dei verbi prima di essere applicata (la prova dei verbi, docs/AI_API.md §6); lo stesso per le risposte del portiere (ai_api_keeper_verbs.h) e dei battitori (ai_api_restart_verbs.h, §9-§10). | `recomp/game/ai_api.cpp` |
+| `PES6_AI_TUNE` | spento | Con PES6_REWRITE=aipos (o all): i punti di taratura del posizionamento senza palla e della formazione dell'AI del gioco (recomp/game/ai_positioning.h, docs/GAME_AI.md §7.6): `push=` quanto avanti rispetto alla formazione (2304), `pull=` % per livello di squadra (8), `margin=` aggiunto alla distanza dalla linea avversaria in tutte le fasi, `maxdepth=` (11769), `near=` il raggio attorno al punto di riferimento della squadra (4096), `slide=` quante caselle della griglia la formazione sale con la palla (40), `width=` quanto ogni giocatore scivola verso il lato della palla (2048); `log=N` stampa i primi N punti calcolati ([aipos]). Senza = l'originale bit per bit. | `recomp/game/ai_positioning.cpp` |
 | `PES6_AUDIO_CRI` | emulato | Fase 3b: `=native` il renderer CRI lo facciamo noi sull'EE (funzioni ADXRNA_*): CRI_ADXI.IRX non si carica, il mixaggio PSM e il raddoppio 24→48 kHz sono nostri e consumano in tempo guest dentro l'uscita SPU2 (docs/IOP_AUDIO.md §9). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_LEAD` | 512 | Con PES6_AUDIO_CRI=native: quanti campioni a 48 kHz mescolare in anticipo sull'uscita (come la coda AutoDMA della SPU2). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_SYNC` | 3:0 | Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. | `recomp/runtime/pes6_audio_cri.cpp` |

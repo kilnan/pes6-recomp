@@ -780,3 +780,26 @@ giocatore compreso; riferimenti rifatti con la stessa build): **IDENTICO**. **Pa
 2.577 chiamate riscritte): `[statehash]` identico al riferimento della stessa build su tutti i 1.256 campioni. Il
 wrapper `PES6_LOCK` (`pes6_input.cpp`) resta sopra la riscrittura. Limite di cicli 400.000
 (verifica a finestre). Costo ~3,7 µs per chiamata contro 3,8.
+
+## 28. Quindicesimo gruppo: il posizionamento senza palla, riscritto leggibile (5/12)
+
+Gruppo `aipos` (`recomp/game/ai_positioning.cpp`, `ai_positioning.h`); mappa e termini di gioco in **`docs/GAME_AI.md`
+§6-§7**. Primo pezzo del "binario di studio" dell'AI: la logica è scritta con nomi, tipi e costanti con significato
+(`OffBallTuning`, `FormationTuning`, `DefensiveTuning`), l'impronta dei registri a parte, marcata `footprint`.
+
+| Indirizzo | Nome | Immagine | Note |
+|---|---|---|---|
+| `0x9E20D0` | `Pes6Ai_FormationPoint` | `game` | focus della squadra e punto di formazione (griglia 7 × 15); tabella `0xCAA950` letta dalla RAM; 2 checkpoint all'indietro |
+| `0x912D50` | `Pes6Ai_OffBallPoint` | `training_free` | la squadra con la palla: linea avversaria, margine, fuorigioco; tabella dei ruoli `0x92E420`; 7 checkpoint all'indietro |
+| `0x912530` | `Pes6Ai_DefensivePoint` | `training_free` | la squadra senza palla: stretta, linea che scende; tabelle `0x92E390`/`0x92E310`; 7 checkpoint all'indietro |
+
+Tutte riprendibili, `wholeRam`, limite di cicli 400.000 (verifica a finestre). `training_free` è l'overlay dello slot
+5 che resta caricato in partita (GAME_AI.md §6). Build privata senza ricompilare il gioco: oggetti di
+`work/harness-build` clonati, solo i sorgenti di `recomp/` compilati con i comandi di `ninja -t commands` e il link a mano
+(§11; un `ninja` dopo un cambio di `recomp/CMakeLists.txt` rigenera e ricompila tutto).
+
+**Verifica** (`cpu_vs_cpu_full.txt` fino a vb63.000): `PES6_REWRITE_VERIFY=aipos` con la finestra: `0x912D50` 31.876
+confrontate, `0x912530` 46.367, `0x9E20D0` 10.394 (esterne), **0 differenze** al primo tentativo; `PES6_REWRITE=aipos`:
+`[statehash]` identico al riferimento su tutti i 1.257 campioni (34.451 + 95.717 + 50.024 chiamate riscritte);
+`port_check check patch base` (interruttori spenti): IDENTICO. `PES6_RANGE_TRACE` stampa ora i conteggi anche quando la
+run finisce con `PS2X_EXIT_AT_VB` (`std::exit`: un `atexit` in `pes6_images.cpp`).

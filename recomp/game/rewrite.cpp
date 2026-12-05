@@ -901,6 +901,7 @@ namespace pes6::rewrite
         addMotionRewrites();
         addAiRewrites();
         addSwitchRewrites();
+        addAiPositioningRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);

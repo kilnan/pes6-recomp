@@ -105,7 +105,9 @@ namespace pes6::game
         uint8_t  pad_001[3];
         uint32_t info;          // +0x004 -> its 0x80-byte info record (0x58DA30 + id*0x80): +0x2C != 0 = active this
                                 //   tick (0xAD0A20 runs its control only then) [F code]
-        uint8_t  pad_008[0x11 - 0x08];
+        uint8_t  pad_008[0x10 - 0x08];
+        uint8_t  formationRole; // +0x010 the formation role (8..40 pick the off-ball adjuster of 0x912D50/0x912530 through
+                                //   the tables 0x92E420/0x92E390; docs/GAME_AI.md §7) [I code]
         uint8_t  slot;          // +0x011 squad slot (0-10 starters) [F]
         uint8_t  team;          // +0x012 0 home, 1 away (compared with the cursor's +1) [F]
         uint8_t  side;          // +0x013 index of the per-side pairs 0x591E4F/0x591E50 (2 bytes per side) [I]
@@ -122,13 +124,29 @@ namespace pes6::game
         uint8_t  controller;    // +0x047 pad 0-7, 8 = CPU (0xAD0720 writes it every tick) [F]
         uint8_t  target;        // +0x048 1-22: copied to +0x49 by 0xAD0A20 before the controls [I]
         uint8_t  targetKept;    // +0x049 [I]
-        uint8_t  pad_04A[0x240 - 0x4A];
+        uint8_t  pad_04A[0x6C - 0x4A];
+        float    aimX, aimZ;    // +0x06C the point the CPU player runs to (AI_API.md §2.1; 0x9842D0 writes it) [F]
+        float    homeX, homeZ;  // +0x074 the off-ball point of the last positioning turn (0x96F290 copies 0xCB531C/20) [F]
+        uint8_t  pad_07C[0xE0 - 0x7C];
+        float    posX, posY, posZ; // +0x0E0 position (pitch units, ~255 per metre; x along the pitch, z across) [F]
+        uint8_t  pad_0EC[0xF0 - 0xEC];
+        float    velX;          // +0x0F0 x movement per tick [I: 0x912D50 projects the last defender by velX * stride]
+        uint8_t  pad_0F4[0x1D9 - 0xF4];
+        uint8_t  unk_1D9;       // +0x1D9 != 0: the off-ball point stays a further 1024 back near the focus (0x912D50) [?]
+        uint8_t  pad_1DA[0x203 - 0x1DA];
+        uint8_t  beyondLine;    // +0x203 set to 1 by 0x912D50 when the player stands past the offside line [I]
+        uint8_t  pad_204[0x20D - 0x204];
+        uint8_t  teamPhase;     // +0x20D the team phase for this player, 0..5 (0x989920 writes it, 0x98ED30 reads it) [I]
+        uint8_t  pad_20E[0x240 - 0x20E];
     };
     static_assert(sizeof(MatchPlayer) == 0x240);
     static_assert(offsetof(MatchPlayer, info) == 0x04 && offsetof(MatchPlayer, team) == 0x12 && offsetof(MatchPlayer, side) == 0x13);
     static_assert(offsetof(MatchPlayer, actionClass) == 0x16 && offsetof(MatchPlayer, controlState) == 0x24);
     static_assert(offsetof(MatchPlayer, controller) == 0x47 && offsetof(MatchPlayer, target) == 0x48);
     static_assert(offsetof(MatchPlayer, speed) == 0x1C && offsetof(MatchPlayer, heading) == 0x26 && offsetof(MatchPlayer, moveDir) == 0x28);
+    static_assert(offsetof(MatchPlayer, formationRole) == 0x10 && offsetof(MatchPlayer, aimX) == 0x6C && offsetof(MatchPlayer, homeX) == 0x74);
+    static_assert(offsetof(MatchPlayer, posX) == 0xE0 && offsetof(MatchPlayer, posZ) == 0xE8 && offsetof(MatchPlayer, velX) == 0xF0);
+    static_assert(offsetof(MatchPlayer, unk_1D9) == 0x1D9 && offsetof(MatchPlayer, beyondLine) == 0x203 && offsetof(MatchPlayer, teamPhase) == 0x20D);
 
     // The pads' cursors 0x592800: 8 x 0x28, one per pad slot (built at kick-off by 0x24D1B0 from 0x3AA200)
     struct PadCursor

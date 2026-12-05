@@ -179,4 +179,5 @@ namespace pes6::rewrite
     void addMotionRewrites(); // game_motion.cpp
     void addAiRewrites();     // game_ai.cpp
     void addSwitchRewrites(); // game_switch.cpp
+    void addAiPositioningRewrites(); // ai_positioning.cpp
 }

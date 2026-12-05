@@ -55,6 +55,7 @@ namespace pes6
         // PES6_RANGE_TRACE=lo-hi (hex): count every dispatch into [lo,hi) by entry address. All entries in the
         // range share one thunk; ctx->pc at entry is the address being dispatched (function start or resume point).
         uint32_t g_traceLo = 0, g_traceHi = 0;
+        bool g_traceDumped = false; // dumpState printed the counts (PES6_RANGE_TRACE)
         std::unordered_map<uint32_t, PS2Runtime::RecompiledFunction> g_traceOrig;
         std::unordered_map<uint32_t, uint64_t> g_traceCount;
         std::vector<uint32_t> g_traceOrder;
@@ -250,6 +251,9 @@ namespace pes6
             g_traceLo = static_cast<uint32_t>(std::strtoul(range, nullptr, 16));
             const char *dash = std::strchr(range, '-');
             g_traceHi = dash ? static_cast<uint32_t>(std::strtoul(dash + 1, nullptr, 16)) : 0u;
+            // the counts also when the run ends by std::exit (PS2X_EXIT_AT_VB) rather than through main's dumpState
+            if (g_traceHi != 0u)
+                std::atexit([] { if (!g_traceDumped) dumpState(std::cerr); });
         }
         runtime.replaceFunction(kOverlayPostLoad, hookPostLoad);
         if (g_origSlotRelease)
@@ -329,6 +333,7 @@ namespace pes6
         os << std::endl;
         if (g_traceHi != 0u)
         {
+            g_traceDumped = true;
             os << "[pes6:trace] " << g_traceOrder.size() << " distinct entries dispatched in [0x" << std::hex << g_traceLo << ",0x"
                << g_traceHi << "), in first-seen order (addr:count):" << std::dec;
             size_t n = 0;
