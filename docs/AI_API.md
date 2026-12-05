@@ -215,6 +215,10 @@ ferme). Sono nell'`Intent` (§2.1), ma i valori giusti (quale classe/azione per 
 
 ## 6. Dove siamo e il prossimo passo (5/12)
 
+Percorso di default: senza `PES6_AIAPI` non si installa niente; `tools/port_check.sh check base patch` con il binario
+privato che contiene l'API (`BIN=work/harness-build-aiapi/pes6_headless_h`): **IDENTICO** (base: `statehash` e scene;
+patch: patch locale e catalogo degli interruttori). Le run `map` e `reads` sono identiche al riferimento (§1).
+
 Fatto [F]: il confine di `0x96F290` misurato (scritture: tutta la RAM per chiamata; letture: build di traccia),
 classificato e scritto in `ai_api_fields.h`; l'API (`Observation`, `Intent`, `Policy`); la policy di riferimento
 attraverso l'API con `[statehash]` identico su una partita intera; una policy alternativa che muove tutti gli 11,
