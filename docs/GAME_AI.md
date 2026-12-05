@@ -233,7 +233,10 @@ Costo: `0x912D50` 12,6 → 8,5 µs per chiamata nella gamba riscritta (con le ch
   li copia in `homeX/homeZ`, `0x9842D0` ci manda il giocatore). Es. "terzino che sovrappone": se ruolo = terzino e la
   squadra è in fase d'attacco, `x = linea − 256·dir`; "linea più alta": `x += 1500·dir` per i ruoli difensivi;
 - `PES6_AI_TUNE=push=..,pull=..,margin=..,maxdepth=..,near=..,slide=..,width=..,log=N` (prove senza ricompilare; `log=N` stampa i primi N
-  punti `[aipos] id .. phase .. formation .. line .. margin .. -> x,z`).
+  punti `[aipos] id .. phase .. formation .. line .. margin .. -> x,z`). Prova (`aist_tune1`, `PES6_REWRITE=aipos
+  PES6_AI_TUNE=push=3500,margin=-300,slide=55`): la partita si separa dal riferimento al primo campione dopo il calcio
+  d'inizio (vb6.500) e prosegue senza errori fino a vb12.000 [F]; l'effetto in campo (linea più alta) non è ancora
+  misurato con una statistica [?].
 
 **Come si collega all'API (`AI_API.md`, agente API).** Le due vie sono complementari:
 - la `Policy` dell'API sostituisce **l'intera decisione** di un giocatore (l'`Intent`: `aimX/aimZ`, comandi, decisione);
