@@ -471,3 +471,160 @@ sono solo dopo un'immagine 2D e con la proiezione larga (`pes6WideSource`) il fa
 - **Non verificato**: testi sopra il 3D (pre-partita, risultati, Edit dopo il giocatore: passano dal presentatore,
   restano l'atlante ingrandito); l'HUD della partita non usa font (cifre da un atlante proprio, `GAME_HUD.md` §3):
   invariato; i font a 256 colori (se ce ne sono oltre alle icone) restano col filtro degli sprite.
+
+## 11. La logica dei menu: il menu di pausa e la schermata "Camera Type" (5/12)
+
+Finora (§1–§10) sapevamo come i menu sono **disegnati**; qui come **funzionano**: voci, cursore, valori, dove finisce
+un valore scelto e quando ha effetto. Partenza dalla camera (pausa → "Camera Type"), poi quello che vale per le altre
+schermate della pausa. Strumenti: script pad headless (`work/menus_cam/*.txt`), `PS2X_HEADLESS_FRAME_DIR` (il frame
+presentato del GS, che contiene anche il 2D sopra il 3D), `PES6_PROBE`, `PS2X_WATCH_CHANGES` + `PES6_WATCH_MEM`,
+`PS2X_STATE_DUMP_AT`, `ext/pes6decomp`.
+
+### 11.1 Come è fatto un menu della partita [F salvo dove indicato]
+- **L'overlay**: in partita a `0x8F6000` c'è `training_free.ovl` (caricato dopo `enter.ovl`; nonostante il nome è
+  l'interfaccia della partita: pausa, sotto-schermate, anteprime). Le schermate stanno in parte lì, in parte nel main
+  (unità `0x2684E0`: pausa e camera), e usano i widget di `game.ovl` (`0xC74xxx`).
+- **Le voci sono dati**: liste di coppie `{funzione che apre la voce, id della stringa}` chiuse da `{0, 0}`; una lista
+  di liste a `0x92DA00` sceglie la variante (partita, con "Game speed", Master League con "Stock This Formation",
+  "To Mode Select menu", allenamento). Partita (`0x92D620`): Resume Match `0xC000D` → `0x8FACC0`, Formation Settings
+  `0xC0004` → `0xC76360`, Set Piece Taker `0xC001C` → `0x8FE610`, Change Player `0xB002E` → `0x9029A0`, Player
+  Settings `0xC0019` → `0x8FF2C0`, Sound Settings `0xC001B` → `0x900F60`, **Camera Type `0xC0021` → `0x26A230`**,
+  Screen Settings `0xF0000` → `0x900930`, Button Configuration `0xC001A` → `0x8F9AF0`, Command List `0xC0053` →
+  `0x8F8D80`, Replay `0xC001D` → `0x8FF590`, Quit Match `0xC000F` → `0x92CAC0`. Una voce non disponibile resta in lista
+  in grigio (Set Piece Taker, Replay a inizio partita: foto). Dal vivo: `0x26A230` chiamata con ra `0x1BB040`.
+- **L'input sono callback**: `0x1BC3D0(pad, tasto logico, modo, funzione)` mette la funzione in uno slot della tabella
+  `0x524A50` (640 slot da 32 B: +0 a2, +2 occupato, +4 pad, +8 a1, +0xC funzione); `0x1BAFB0(slot)` chiama
+  `funzione(pad, a1, a2)`. Una sotto-schermata registra un array di gestori con `0x26B610(pad, slot[], gestori[], n)` e
+  la tabella dei tasti `0x3AB4C0` (8 B: tasto logico, modo): 5 CROSS, 6 TRIANGLE, 0 su, 1 giù, 3 sinistra, 2 destra,
+  7 L1, 8 R1; modo 0 alla pressione, 1 con ripetizione (dal vivo: RIGHT → il gestore 5).
+- **La schermata è un processo**: `Pes6PauseEvSet_Start` `0x26B4F0(poll, chiusura, valore)` [D] crea un processo che
+  chiama `poll` a ogni frame finché ritorna 1, poi `chiusura`. Tutte le sotto-schermate della pausa usano lo stesso
+  puntatore d'oggetto `*0x3AE9D0` (una sola aperta per volta) e lo stesso schema (`0x26B610`, `0x26B4F0`).
+- **Il disegno** (§2–§4): sprite della banca `0x1024D` (§6), testi con i widget di `game.ovl` (`0xC74FA0(widget,
+  stringa)` → `0x1DF820`, che **copia** la stringa nel `TextFull`; `0xC74BF0` acceso/grigio; `0xC74CC0` posizione),
+  `PrimList` (il ventaglio dell'angolo, `0x268ED0`). Le stringhe da `0x1F08B0(id)` (§3.5): quelle della camera sono la
+  tabella `0xE` (`E_TEXT` voce `0x9A`, sotto-tabella 2), quelle della pausa le `0xC`/`0xD`, i dialoghi la `0x6C`.
+
+### 11.2 La schermata "Camera Type" (main `0x26A230`, unità `0x2684E0`) [F codice + run]
+- **Stato** (una copia di lavoro, non il valore vivo): tipo `0x3AE97A`, telecamera che segue `0x3AE97B` (8 = "Ball",
+  0..7 = "P%d"), angolo di panoramica `0x3AE97C` (0 = "Default", 1..9), sporco `0x3AE97D`, anteprima `0x3AE978`.
+  Oggetto (208 B): +0x20 riga del cursore (0 tipo, 1 segue), +0xC0..+0xC5 flag (+0xC5 = 2: ridisegna), +0xCC dialogo.
+- **Gestori** (`0x3AB420`, nell'ordine dei tasti): CROSS `0x269840` conferma, TRIANGLE `0x269720` annulla, su/giù
+  `0x2694C0` (riga ±1 con `0xC99C50`), sinistra `0x269480` / destra `0x269440` → `0x2691E0(∓1)`, L1 `0x269140` / R1
+  `0x2690A0` angolo −/+1 (0..9), solo se il tipo ha il flag `0x3AB410[tipo]` = 1 (tipi 0–3 e 8; per gli altri il
+  riquadro "Camera angle" è grigio: foto).
+- **Sinistra/destra** `0x2691E0(dir)`, riga 0: `tipo = (tipo + dir + 13) % 13`, saltando 12 (Player) se `0x246550(169)` = 0,
+  `0x26AD80()` ≠ 1 o l'oggetto +0xC0 ≠ 0, 4 (Bird's-eye) se `0x246550(168)` = 0 o `*0x3AE970` ≥ 11, 7 (Broadcasting 3) se `*0x3AE970` ≥
+  11 [F codice; `0x246550(n)` = oggetto n sbloccato nel PES Shop [I], la card di prova non ha Bird's-eye: foto];
+  riga 1: `segue = (segue + dir + 9) % 9` saltando i pad senza giocatore (`0x592800`, 8 × 40 B). Poi suono
+  `0x26E840(0x8400F803)`, +0xC5 = 2, sporco = 1, ridisegno `0x269DF0`.
+- **Il valore a schermo** `0x269DF0`: etichetta da `0x3AB440[tipo]` = {id, id secondo} → `"%s%s%s"` (`0x3D9A58`) con
+  `" "` in mezzo se c'è il secondo ("Normal" + "Long"), altrimenti solo il primo ("Wide"); "Ball" `0xE0017` o "P%d"
+  `0x6C0067`; angolo "Default" `0x6C0038` o "%d". Le frecce ai lati con `0xC74BF0`.
+- **Da dove viene, dove va**:
+  - apertura `0x26A230`: la copia = la telecamera **viva** (`0x592743` tipo, `0x592744` angolo, `0x592750` segue);
+  - CROSS `0x269840`: la copia nel **blocco opzioni** (`Pes6OptionData` `*0x530C40` + `0x304`: +5 tipo, +6 angolo, +7
+    segue; è il file opzioni salvato sulla memory card) e chiude;
+  - TRIANGLE `0x269720`: se la copia è diversa dal blocco, dialogo "Settings will not be applied. Continue?"
+    (`0x6C0084`, Yes/No `0x6C0006/7`, `0xC99E60`, cursore su No): Yes → `0x269680` ricarica la copia dal blocco,
+    poi `0x269590` chiude; No → `0x269600`, resta [F sonde];
+  - `0x269900(tipo)` scrive tipo nel blocco e nella copia (dall'overlay: la camera Player tornata a 2 quando i giocatori
+    cambiano, `0x8FEEB0`).
+- **Quando ha effetto**: **subito, come anteprima**. A ogni frame della pausa, se anteprima e sporco, l'overlay
+  (`training_free.ovl` `0x8F9EBC`) copia la copia di lavoro nella telecamera viva (`0x592743/44/50`), chiama
+  `0x272370(3)` e azzera lo sporco: il fondale della pausa cambia camera mentre si sfoglia [F: `PS2X_WATCH_CHANGES`
+  `0x592743` 2 → 3 a vb4724 dopo RIGHT, → 5 a vb4784, foto]. Annullare ricarica dal blocco e rifà l'anteprima. A
+  inizio partita `0x26C310` (chiamata alla fine del pre-partita, vb3898, e all'avvio della partita, vb4189) copia il
+  blocco nella telecamera viva e nella copia (`GAME_CAMERA.md` §7).
+
+### 11.3 Etichetta → tipo della camera [F tabella `0x3AB440` + run]
+| Tipo (`0x592743`) | Etichetta | Funzione (`0x1FDF00`, tabella `0x3D3F60`) |
+|---|---|---|
+| 0 / 1 / 2 | Normal Close / Medium / Long | `0x1FE124` laterale |
+| 3 | Wide | `0x1FE124` |
+| 4 | Bird's-eye (da sbloccare) | `0x1FE124` |
+| 5 | Broadcasting 1 | `0x1FE124` |
+| 6 / 7 | Broadcasting 2 / 3 | `0x200120` |
+| 8 | Zoom | `0x1FE124` |
+| 9 / 10 / 11 | Vertical Close / Medium / Long | `0x1FF444` (il radar e lo schermo girati: `0xC99810` & co.) |
+| 12 | Player (da sbloccare) | `0x1FD160` |
+
+- Card di prova: tipo 2 = "Normal Long" (foto), angolo 0 = "Default", segue 8 = "Ball". RIGHT → "Wide" (3), RIGHT →
+  "Broadcasting 1" (5, Bird's-eye saltato), e `0x592743` = 5 dopo CROSS (dump della RAM a vb4860).
+- "Camera angle" (il menu lo chiama "Camera Panning Angle") è N = `0x592744`, che nella camera laterale divide quanto
+  l'occhio segue la x della palla (`occhio.x = 128·X/(P8 + 16·N)`, `GAME_INTERNALS.md` §4.2c) [I]: non c'è uno zoom né
+  un'altezza a parte; distanza e altezza dipendono dal tipo (righe `0x3A89F0`).
+
+### 11.4 Le altre schermate [F schema, I dettagli]
+Le sotto-schermate della pausa nell'overlay usano gli stessi pezzi (`0x26B610`, `0x26B4F0`, `*0x3AE9D0`) e lo stesso
+blocco opzioni: Screen Settings (`0x900930`) blocco +8 (u16) ↔ `0x591DEE` (radar e indicatori; i bit `0x40`/`0x80`
+letti da `0xC999D0` secondo che la camera sia verticale), Game speed (`0x901400`) blocco +3 ↔ `0x591BCE`. Il menu
+principale e le opzioni fuori dalla partita (`select.ovl`, `Pes6SelectMenu_Update` `0x931A70`) hanno liste di soli id
+di stringa (es. le voci del PES Shop `0x2D00xx`, fra cui "Camera angle") e non sono stati studiati qui [?].
+
+### 11.5 "Super wide" come voce del menu del gioco (`PES6_CAM_MENU=1`, `pes6_camera.cpp`)
+- **Dove**: riga "Camera Type", fra "Wide" e "Bird's-eye" (RIGHT da Wide; LEFT da Bird's-eye o, se è bloccato, da
+  Broadcasting 1). È il valore **13** della sola copia di lavoro `0x3AE97A` (uno oltre le 13 righe del gioco).
+- **Mai nei dati del gioco**: nella telecamera viva e nel blocco opzioni (quindi nel file opzioni della memory card)
+  è **2 "Normal Long"** (la camera su cui superwide è stata tarata, `GAME_CAMERA.md` §7): CROSS (`0x269840`) scrive 2;
+  l'anteprima che copia 13 in `0x592743` è corretta all'ingresso di `0x272370` (e di `0x200080`; `0x1FDF00` salterebbe
+  fuori dalla sua tabella di 13). Che la scelta confermata sia "Super wide" è un flag nostro nel file
+  `PES6_CAM_MENU_FILE` (`superwide=0|1`; di default `pes6_camera.txt` accanto alla cartella della memory card, cioè
+  accanto a `settings.txt` nell'app; mai in `settings.txt` né nella card). Il flag vale solo se il blocco dice 2: un
+  file opzioni con un'altra camera vince. Scelta: il salvataggio del gioco resta byte per byte quello di "Normal Long".
+- **Il testo**: la riga 13 della tabella delle etichette (`0x3AB440[13]`) sono altri dati (due "id" che non sono
+  stringhe, e un secondo id ≠ 0: il ramo "%s%s%s"). Le due ricerche di `0x269DF0` per la riga 13 (ra `0x269F18` e
+  `0x269F34`) chiedono invece "Wide" `0xE000A` (nella lingua del disco), e la copia nel testo del gioco
+  (`0xC74FA0` → `0x1DF820`, ra `0xC74FF8`) del buffer locale "Wide Wide" diventa "Super wide": è il testo del gioco,
+  col suo font, impaginazione e contorno, nel GS emulato e nel nostro renderer (stessi pacchetti). Solo inglese [?].
+  Il flag dell'angolo per la riga 13 è un byte di riempimento dopo la tabella `0x3AB410` (13 byte + 3 a zero, nessun
+  lettore): ci copiamo quello di 2, così L1/R1 e il riquadro "Camera angle" funzionano come per Normal Long.
+- **Una trappola**: una funzione del gioco avvolta può tornare al suo wrapper **non finita**: una chiamata al suo
+  interno che aspetta (es. il lock dello heap di `0x1DF820`, pc `0x14AE60`) torna allo scheduler e il resto gira dopo
+  [F: `ctx->pc` ≠ ra all'uscita di `0x26A230`, `0x2691E0`, `0x269DF0`, `0x1DF820`]. Un ripristino "dopo" la chiamata
+  originale gira quindi troppo presto (prima versione: riquadro dell'angolo grigio, apertura che perdeva la scelta).
+  I wrapper agiscono solo all'ingresso; ciò che va fatto "dopo" una funzione si fa all'ingresso della chiamata
+  successiva che essa fa, riconosciuta dal suo indirizzo di ritorno: il ridisegno da apertura (ra `0x26A854`), scarto
+  (`0x2696D8`), passo (`0x269430`) o annulla senza modifiche (`0x2697FC`), `0x272370` dal calcio d'inizio
+  (`0x26C488`), il "No" del dialogo `0x269600` o la fine della schermata `0x269960`. CROSS fa eccezione: legge e scrive
+  la copia prima di ogni chiamata che possa aspettare (solo foglie: `0x308400`, `0x2211C0`).
+- **I passaggi**: passo `0x2691E0` (da 13: il gioco fa il passo da Wide o da Bird's-eye, coi suoi salti; verso 13: il
+  passo del gioco da Wide a destra, o verso Wide da sopra a sinistra, diventa 13), apertura `0x26A230` (viva 2 con
+  superwide accesa → 13), annulla `0x269720` (13 con "Super wide" salvato non è una modifica, 2 lo è: il dialogo del
+  gioco chiede come per le sue voci), scarto `0x269680` e calcio d'inizio `0x26C310` (blocco 2 e flag → 13),
+  `0x269900` (13 resta 13 se il gioco rimette 2). Con `*0x5EFDB0` ≠ 0 (`0x308400`) i gestori del gioco non fanno nulla
+  e i nostri nemmeno.
+- **Quando**: superwide (`PES6_CAM=superwide`, stessi parametri) è accesa mentre la camera viva è 2 e la copia di
+  lavoro è 13: dal calcio d'inizio se la scelta salvata è "Super wide"; in pausa subito, come anteprima, come per le
+  camere del gioco. `PES6_CAM=superwide` la forza accesa, `PES6_CAM=off` spenta. Riga `[pes6:cammenu]` a ogni cambio,
+  all'apertura e al calcio d'inizio.
+
+### 11.6 Verifiche (5/12, build privata `work/harness-build-camenu`, worktree pulito di e46cdd1 + questa modifica)
+Run headless deterministiche (`work/menus_cam/run.sh`, card = copia di `work/optsave/cards/good`, GS emulato e
+`PS2X_HEADLESS_FRAME_DIR` ogni 20 vblank), script in `work/menus_cam/` (pausa a vb4400, 5 × DOWN, CROSS):
+- **v1** (`PES6_CAM_MENU=1`, nessuna scelta salvata): apertura "Normal Long" (2); RIGHT → "Wide"; RIGHT → **"Super
+  wide"** (foto: stessa riga, stesso font e contorno delle voci del gioco, riquadro dell'angolo attivo), superwide accesa
+  come anteprima (vb4783); RIGHT → "Broadcasting 1" (Bird's-eye bloccato), spenta; LEFT → "Super wide", accesa; CROSS →
+  `superwide=1` nel file; partita ripresa con la camera più lontana (foto); seconda pausa: la schermata si apre su
+  "Super wide"; LEFT → "Wide", spenta; CROSS → `superwide=0`; partita con Wide (foto).
+- **v2** (file `superwide=1`, card con tipo 2): `kick-off: camera type 2, menu 13` e `superwide on` a vb3898 (fine del
+  pre-partita), rampa della nostra camera dal calcio d'inizio (stato 2, vb4335).
+- **v3/v3b** (file `superwide=1`): apertura su "Super wide"; RIGHT → "Broadcasting 1"; TRIANGLE → il dialogo del
+  gioco (foto); No → resta su Broadcasting 1 (CROSS poi salva `superwide=0`); Yes → `0x269680`, la camera torna "Super
+  wide"; riaperta e chiusa con TRIANGLE senza modifiche: nessun dialogo, la scelta resta.
+- **Memory card** (v5, copia della card): "Super wide" confermato, Quit Match → To Mode Select menu → OPTIONS → PES
+  Data control → Option File → Save Option File → Overwrite: il file opzioni riscritto è **identico byte per byte**
+  all'originale (tipo 2); v6: avvio con quella card e il file `superwide=1`: stesse scene (partita a vb4179), superwide
+  accesa al calcio d'inizio.
+- `tools/port_check.sh check patch base menus menushd user` con questa build, interruttore spento: **IDENTICO** su
+  tutti.
+
+### 11.7 Aperti
+- Il menu principale e le opzioni fuori dalla partita (`select.ovl`, `0x931A70`): liste di id di stringa, logica non
+  studiata; le altre schermate della pausa solo nello schema (§11.4).
+- `0x246550(n)` (oggetti sbloccati, n = 168 Bird's-eye, 169 Player) e `*0x3AE970` (≥ 11 toglie Bird's-eye e
+  Broadcasting 3): [I].
+- Il ventaglio del riquadro "Camera angle" (`0x2699D0`, `0x268ED0`): cosa disegna esattamente.
+- "Super wide" solo in inglese (le altre lingue del disco: stessa parola); in pausa la nostra camera parte quando il
+  gioco ricalcola la vista (anteprima con `0x200080`), non è stata guardata dal nostro renderer (la pausa sopra il 3D
+  passa dal presentatore: foto solo dal GS emulato, stessi pacchetti).

@@ -509,13 +509,305 @@ namespace
     }
 }
 
+// =====================================================================================================================
+// "Super wide" in the game's own camera menu (PES6_CAM_MENU=1, docs/GAME_MENUS.md §11). The pause menu's "Camera Type"
+// screen (main 0x26A230, unit 0x2684E0) edits a working copy: type 0x3AE97A (row of the label table 0x3AB440, 13 rows),
+// tailing camera 0x3AE97B, panning angle 0x3AE97C, dirty 0x3AE97D; the screen object is *0x3AE9D0 (+0x20 the cursor
+// row). The copy is loaded from the live camera (0x592743/44/50) on open, from the option block on discard
+// (0x269680) and at kick-off (0x26C310); CROSS (0x269840) writes it into the option block (Pes6OptionData +0x304
+// +5/+6/+7, saved with the option file); while the screen is open the in-match overlay copies it into the live camera
+// at each change (preview, training_free.ovl 0x8F9EBC, then 0x272370(3)).
+// The extra entry is the value 13 in the working copy only, between "Wide" (3) and "Bird's-eye" (4): it is never left
+// in the option block or the live camera, where it is 2 "Normal Long" (the camera superwide was tuned on); whether the
+// confirmed choice is "Super wide" is a host flag in a small file of ours (PES6_CAM_MENU_FILE, default
+// <the card's folder>/../pes6_camera.txt), never in the game's save. The label is the game's own text, "Super wide"
+// instead of the game's words for row 13. Superwide is on while the live camera is 2 and the working copy is 13.
+// A guest function wrapped here can come back to its wrapper unfinished (a call inside it that waits, e.g. a heap
+// lock in 0x1DF820, unwinds to the scheduler and the rest runs later): so the wrappers only act on entry, and what has
+// to happen "after" a function is done on entry of the next call it makes, found by its return address.
+// =====================================================================================================================
+namespace
+{
+    constexpr uint32_t kCamType = 0x00592743u;    // the live camera type (copied at kick-off, preview in the pause)
+    constexpr uint32_t kMenuType = 0x003AE97Au;   // the camera screen's working copy of the type
+    constexpr uint32_t kMenuObj = 0x003AE9D0u;    // the camera screen's object, +0x20 cursor row
+    constexpr uint32_t kAngleFlags = 0x003AB410u; // per type: 1 = the panning angle applies (13 bytes + padding)
+    constexpr uint32_t kMenuBusy = 0x005EFDB0u;   // != 0: the screens' handlers do nothing (0x308400)
+    constexpr uint8_t kSwValue = 13;              // "Super wide" in the working copy (13 = one past the game's rows)
+    constexpr uint8_t kSwBase = 2;                // what the game stores for it: "Normal Long"
+    constexpr uint8_t kWide = 3, kBirdsEye = 4;   // the rows around it
+    constexpr uint32_t kWideId = 0x000E000Au;     // "Wide" (string table 0xE, the camera screen's)
+    // return addresses of the calls that mark "the function has got this far"
+    constexpr uint32_t kRaRedrawOpen = 0x0026A854u, kRaRedrawRestore = 0x002696D8u, kRaRedrawChange = 0x00269430u,
+                       kRaRedrawCancel = 0x002697FCu, kRaApplyKickoff = 0x0026C488u,
+                       kRaLabel = 0x00269F18u, kRaSubLabel = 0x00269F34u, kRaTextSet = 0x00C74FF8u;
+    int g_camForced = 0;      // PES6_CAM: 1 superwide, -1 off/game, 0 = the menu decides
+    bool g_swMenu = false;    // PES6_CAM_MENU=1
+    bool g_swStored = false;  // the confirmed choice is "Super wide" (with the option block's type = kSwBase)
+    std::string g_swFile;     // where it is kept
+    int g_swOpenAs = -1, g_swRestoreAs = -1; // armed by the open / the discard, used by their redraw
+    int g_swChange = 0;       // armed by a step on the type row: +1/-1
+    uint8_t g_swChangeFrom = 0;
+    int g_swCancelKeep = -1;  // armed by TRIANGLE: the working copy to put back once the game has compared
+    bool g_swText = false;    // armed by the label's lookup for row 13: the next text set of the label
+    int g_swLastOn = -1;
+
+    uint8_t &menuType(uint8_t *rdram) { return rdram[kMenuType]; }
+    bool menuBusy(uint8_t *rdram) { return game::guestRead<uint32_t>(rdram, kMenuBusy) != 0u; }
+    uint32_t optionBlock(uint8_t *rdram)
+    {
+        const uint32_t base = game::guestRead<uint32_t>(rdram, 0x00530C40u); // Pes6OptionData (0x223BE0), block +0x304
+        return (base & 0x01FFFFFFu) >= 0x00100000u ? ((base + 0x304u) & 0x01FFFFFFu) : 0u;
+    }
+    uint64_t vbOf(PS2Runtime *rt) { return rt->eeScheduler().currentVSyncTick(); }
+
+    bool superwideOn(uint8_t *rdram, PS2Runtime *rt)
+    {
+        const bool on = g_camForced == 1 || (g_camForced == 0 && g_swMenu && rdram[kCamType] == kSwBase && menuType(rdram) == kSwValue);
+        if (int(on) != g_swLastOn && g_swMenu)
+        {
+            std::fprintf(stderr, "[pes6:cammenu] vb%llu superwide %s (camera type %u, menu %u, match state %u, forced %d)\n",
+                         (unsigned long long)vbOf(rt), on ? "on" : "off", rdram[kCamType], menuType(rdram), rdram[0x00592730u], g_camForced);
+            g_swLastOn = int(on);
+        }
+        return on;
+    }
+
+    void swSave(PS2Runtime *rt, bool on)
+    {
+        if (on == g_swStored)
+            return;
+        g_swStored = on;
+        if (!g_swFile.empty())
+            if (FILE *f = std::fopen(g_swFile.c_str(), "w"))
+            {
+                std::fprintf(f, "superwide=%d\n", on ? 1 : 0);
+                std::fclose(f);
+            }
+        std::fprintf(stderr, "[pes6:cammenu] vb%llu choice saved: superwide=%d (%s)\n", (unsigned long long)vbOf(rt), on ? 1 : 0,
+                     g_swFile.empty() ? "no file" : g_swFile.c_str());
+    }
+
+    using Fn = PS2Runtime::RecompiledFunction;
+    Fn s_open, s_redraw, s_change, s_confirm, s_cancel, s_restore, s_setter, s_apply3, s_strGet, s_textSet, s_dialogPoll, s_close;
+
+    void installCameraMenu(PS2Runtime &runtime)
+    {
+        const uint32_t fns[] = {0x0026A230u, 0x00269DF0u, 0x002691E0u, 0x00269840u, 0x00269720u, 0x00269680u,
+                                0x00269900u, 0x00272370u, 0x001F08B0u, 0x001DF820u, 0x00269600u, 0x00269960u};
+        for (uint32_t a : fns)
+            if (!runtime.hasFunction(a))
+                return;
+        g_swMenu = true;
+        if (const char *f = std::getenv("PES6_CAM_MENU_FILE"); f && *f)
+            g_swFile = f;
+        else if (const char *mc = std::getenv("PS2X_MC_ROOT"); mc && *mc)
+        {
+            std::string d(mc);
+            while (d.size() > 1 && d.back() == '/')
+                d.pop_back();
+            const size_t slash = d.rfind('/');
+            g_swFile = (slash == std::string::npos ? std::string(".") : d.substr(0, slash)) + "/pes6_camera.txt";
+        }
+        if (!g_swFile.empty())
+            if (FILE *f = std::fopen(g_swFile.c_str(), "r"))
+            {
+                int v = 0;
+                if (std::fscanf(f, "superwide=%d", &v) == 1)
+                    g_swStored = v == 1;
+                std::fclose(f);
+            }
+        s_open = runtime.lookupFunction(0x0026A230u);
+        s_redraw = runtime.lookupFunction(0x00269DF0u);
+        s_change = runtime.lookupFunction(0x002691E0u);
+        s_confirm = runtime.lookupFunction(0x00269840u);
+        s_cancel = runtime.lookupFunction(0x00269720u);
+        s_restore = runtime.lookupFunction(0x00269680u);
+        s_setter = runtime.lookupFunction(0x00269900u);
+        s_apply3 = runtime.lookupFunction(0x00272370u);
+        s_strGet = runtime.lookupFunction(0x001F08B0u);
+        s_textSet = runtime.lookupFunction(0x001DF820u);
+        s_dialogPoll = runtime.lookupFunction(0x00269600u);
+        s_close = runtime.lookupFunction(0x00269960u);
+
+        // the screen opens: the working copy = the live camera (2 while superwide is on); row 13's panning-angle flag
+        // (a padding byte after the 13 of the game) = that of 2
+        runtime.replaceFunction(0x0026A230u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            g_swOpenAs = superwideOn(rdram, rt) ? 1 : 0;
+            rdram[kAngleFlags + kSwValue] = rdram[kAngleFlags + kSwBase];
+            s_open(rdram, ctx, rt);
+        });
+        // discard (the "Settings will not be applied" dialog's yes): the working copy = the option block
+        runtime.replaceFunction(0x00269680u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            g_swRestoreAs = g_swStored ? 1 : 0;
+            g_swCancelKeep = -1;
+            s_restore(rdram, ctx, rt);
+        });
+        // the value is drawn: after a load, 2 is "Super wide" again if it was; a step towards it lands on 13; TRIANGLE's
+        // copy goes back once compared
+        runtime.replaceFunction(0x00269DF0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            uint8_t &t = menuType(rdram);
+            const uint32_t ra = GPR_U32(ctx, 31);
+            if (ra == kRaRedrawOpen && g_swOpenAs >= 0)
+            {
+                if (g_swOpenAs == 1 && t == kSwBase)
+                    t = kSwValue;
+                std::fprintf(stderr, "[pes6:cammenu] vb%llu camera screen opened: %u%s\n", (unsigned long long)vbOf(rt), t,
+                             t == kSwValue ? " (Super wide)" : "");
+                g_swOpenAs = -1;
+            }
+            else if (ra == kRaRedrawRestore && g_swRestoreAs >= 0)
+            {
+                if (g_swRestoreAs == 1 && t == kSwBase)
+                    t = kSwValue;
+                g_swRestoreAs = -1;
+            }
+            else if (ra == kRaRedrawChange && g_swChange)
+            {
+                // the game stepped from g_swChangeFrom: "Super wide" sits between Wide and Bird's-eye
+                const uint8_t from = g_swChangeFrom;
+                if ((from == kWide && g_swChange > 0) || (from > kWide && from <= 12 && g_swChange < 0 && t == kWide))
+                    t = kSwValue;
+                g_swChange = 0;
+            }
+            else if (ra == kRaRedrawCancel && g_swCancelKeep >= 0)
+            {
+                t = uint8_t(g_swCancelKeep);
+                g_swCancelKeep = -1;
+            }
+            g_swText = false;
+            s_redraw(rdram, ctx, rt);
+        });
+        // row 13's words (0x3AB440[13] is other data: two ids that are no strings): "Wide" for the first and the
+        // second ("%s %s"), then the text set below writes "Super wide"
+        runtime.replaceFunction(0x001F08B0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            const uint32_t ra = GPR_U32(ctx, 31);
+            if ((ra == kRaLabel || ra == kRaSubLabel) && menuType(rdram) == kSwValue)
+            {
+                SET_GPR_U32(ctx, 4, kWideId);
+                if (ra == kRaLabel)
+                    g_swText = true;
+            }
+            s_strGet(rdram, ctx, rt);
+        });
+        // the label's text set (0xC74FA0 -> 0x1DF820, which copies it): the composed "Wide Wide" in the label buffer (a
+        // local of 0x269DF0) becomes "Super wide"
+        runtime.replaceFunction(0x001DF820u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            if (g_swText && GPR_U32(ctx, 31) == kRaTextSet)
+            {
+                g_swText = false;
+                const uint32_t a1 = GPR_U32(ctx, 5) & 0x01FFFFFFu, sp = GPR_U32(ctx, 29) & 0x01FFFFFFu;
+                static const char kText[] = "Super wide";
+                if (a1 >= sp && a1 + 64u < sp + 0x100u)
+                {
+                    const char *str = reinterpret_cast<const char *>(rdram + a1);
+                    const size_t n = strnlen(str, 63);
+                    const char *half = static_cast<const char *>(std::memchr(str, ' ', n));
+                    // (the two halves the same word: the lookups above were ours)
+                    if (half && size_t(half - str) * 2 + 1 == n && std::strncmp(str, half + 1, size_t(half - str)) == 0)
+                        std::memcpy(rdram + a1, kText, sizeof(kText));
+                }
+            }
+            s_textSet(rdram, ctx, rt);
+        });
+        // left/right on a row (a0 = -1/+1): from 13 the game steps from Wide (right) or from Bird's-eye (left, to Wide)
+        runtime.replaceFunction(0x002691E0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            uint8_t &t = menuType(rdram);
+            const int dir = GPR_S32(ctx, 4) > 0 ? 1 : -1;
+            const bool row0 = game::guestRead<int32_t>(rdram, game::guestRead<uint32_t>(rdram, kMenuObj) + 0x20u) == 0;
+            g_swChange = 0;
+            if (row0 && !menuBusy(rdram))
+            {
+                if (t == kSwValue)
+                    t = dir > 0 ? kWide : kBirdsEye;
+                else
+                    g_swChange = dir, g_swChangeFrom = t;
+            }
+            s_change(rdram, ctx, rt);
+        });
+        // CROSS: the working copy goes into the option block (13 as 2: the game reads and stores it before any call
+        // that could wait), the choice into our file
+        runtime.replaceFunction(0x00269840u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            uint8_t &t = menuType(rdram);
+            if (menuBusy(rdram))
+            {
+                s_confirm(rdram, ctx, rt);
+                return;
+            }
+            const bool sw = t == kSwValue;
+            if (sw)
+                t = kSwBase;
+            swSave(rt, sw);
+            s_confirm(rdram, ctx, rt);
+            if (sw && t == kSwBase)
+                t = kSwValue;
+        });
+        // TRIANGLE: the game asks before discarding only if the working copy differs from the option block; with
+        // "Super wide" stored as 2, 13 is no change and 2 is one. The copy goes back where the game has compared: at
+        // the dialog's CROSS (0x269600), the redraw before it closes or the screen's end
+        runtime.replaceFunction(0x00269720u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            uint8_t &t = menuType(rdram);
+            const uint32_t blk = optionBlock(rdram);
+            g_swCancelKeep = -1;
+            if (!menuBusy(rdram) && g_swStored && blk && rdram[blk + 5u] == kSwBase && (t == kSwValue || t == kSwBase))
+            {
+                g_swCancelKeep = t;
+                t = t == kSwValue ? kSwBase : kSwValue;
+            }
+            s_cancel(rdram, ctx, rt);
+        });
+        // the dialog's "No" (0x269600; "Yes" is 0x269680, the discard above) and, in any case, the screen's end
+        // (0x269960)
+        runtime.replaceFunction(0x00269600u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            if (g_swCancelKeep >= 0)
+                menuType(rdram) = uint8_t(g_swCancelKeep), g_swCancelKeep = -1;
+            s_dialogPoll(rdram, ctx, rt);
+        });
+        runtime.replaceFunction(0x00269960u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            if (g_swCancelKeep >= 0)
+                menuType(rdram) = uint8_t(g_swCancelKeep), g_swCancelKeep = -1;
+            s_close(rdram, ctx, rt);
+        });
+        // 0x269900(type): the option block and the working copy = type (in-match overlay: a reset to the live camera);
+        // a leaf but for 0x2211C0
+        runtime.replaceFunction(0x00269900u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            const bool sw = menuType(rdram) == kSwValue && (GPR_U32(ctx, 4) & 0xFFu) == kSwBase;
+            s_setter(rdram, ctx, rt);
+            if (sw && menuType(rdram) == kSwBase)
+                menuType(rdram) = kSwValue;
+        });
+        // 0x272370(3) after the preview's copy (13 is never a live type) and after the kick-off's (0x26C310: the option
+        // block's 2 is "Super wide" again if it was chosen)
+        runtime.replaceFunction(0x00272370u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            if (rdram[kCamType] == kSwValue)
+                rdram[kCamType] = kSwBase;
+            if (GPR_U32(ctx, 31) == kRaApplyKickoff)
+            {
+                const uint32_t blk = optionBlock(rdram);
+                if (g_swStored && blk && rdram[blk + 5u] == kSwBase && rdram[kCamType] == kSwBase && menuType(rdram) == kSwBase)
+                    menuType(rdram) = kSwValue;
+                std::fprintf(stderr, "[pes6:cammenu] vb%llu kick-off: camera type %u, menu %u, stored choice superwide=%d\n",
+                             (unsigned long long)vbOf(rt), rdram[kCamType], menuType(rdram), g_swStored ? 1 : 0);
+            }
+            s_apply3(rdram, ctx, rt);
+        });
+        std::fprintf(stderr, "[pes6] camera menu: \"Super wide\" entry (PES6_CAM_MENU; stored choice superwide=%d, file %s%s)\n",
+                     g_swStored ? 1 : 0, g_swFile.empty() ? "none" : g_swFile.c_str(),
+                     g_camForced == 1 ? "; PES6_CAM=superwide forces it on" : g_camForced == -1 ? "; PES6_CAM forces it off" : "");
+    }
+}
+
 namespace pes6
 {
     void installMatchCamera(PS2Runtime &runtime)
     {
         const char *mode = std::getenv("PES6_CAM");
-        if (!mode || std::strcmp(mode, "superwide") != 0 || !runtime.hasFunction(0x001A3940u) || !runtime.hasFunction(0x00200080u))
+        g_camForced = mode && std::strcmp(mode, "superwide") == 0 ? 1 : mode && (!std::strcmp(mode, "off") || !std::strcmp(mode, "game")) ? -1 : 0;
+        const bool menu = std::getenv("PES6_CAM_MENU") && std::string(std::getenv("PES6_CAM_MENU")) == "1";
+        if ((g_camForced != 1 && !menu) || !runtime.hasFunction(0x001A3940u) || !runtime.hasFunction(0x00200080u))
             return;
+        if (menu)
+            installCameraMenu(runtime); // the "Super wide" entry of the game's own camera menu (GAME_MENUS.md §11)
         // recommended values (docs/GAME_CAMERA.md §7); each 1 = the game's
         g_cam.dist = envF("PES6_CAM_DIST", 1.1f, 0.5f, 3.0f);
         g_cam.height = envF("PES6_CAM_HEIGHT", 1.25f, 0.5f, 4.0f);
@@ -525,6 +817,8 @@ namespace pes6
         static PS2Runtime::RecompiledFunction s_menuCam = runtime.lookupFunction(0x00200080u);
         runtime.replaceFunction(0x00200080u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
             g_camMenuSeen = 2;
+            if (rdram[kCamType] == kSwValue)
+                rdram[kCamType] = kSwBase; // (never a type of the game: 0x1FDF00 jumps through a table of 13)
             s_menuCam(rdram, ctx, rt);
         });
         static PS2Runtime::RecompiledFunction s_apply = runtime.lookupFunction(0x001A3940u);
@@ -547,7 +841,12 @@ namespace pes6
             }
             const bool frozen = std::memcmp(view, lastView, sizeof(view)) == 0;
             std::memcpy(lastView, view, sizeof(view));
-            if (!menu && !frozen)
+            if (g_swMenu)
+                if (const uint32_t blk = optionBlock(rdram); blk && rdram[blk + 5u] == kSwValue)
+                    rdram[blk + 5u] = kSwBase; // (never expected: 13 is not a type of the game's save)
+            if (!superwideOn(rdram, rt))
+                g_camBlend = 0.0f; // (the menu's choice is not "Super wide", or PES6_CAM=off)
+            else if (!menu && !frozen)
                 g_camBlend = 0.0f; // (the game cuts to another camera: cut with it)
             else if (menu)
                 g_camBlend = std::min(1.0f, g_camBlend + 1.0f / g_cam.ramp);

@@ -198,7 +198,10 @@ profilo nuovo `wide` (immagini del target + contatori, riferimento in `work/port
   0–5 e 8 → `0x1FE124` (camera laterale, focale 1430 fissa a ogni frame, cioè FOV orizzontale ~20°), 6–7 →
   `0x200120`, 9–11 → `0x1FF444`, 12 → `0x1FD160`. Parametri per tipo: 9 s16 a `0x3A89F0` (18 byte per riga), con
   P3 = altezza dell'occhio (−2432 … −23552), P4 = distanza in z (7417 … 16512). Tipo 2: occhio (x, −5800, 12426)
-  sopra un bersaglio (x, −100, 0): distanza 13.671, pitch 24,6°. Quale etichetta del menu sia quale tipo: [?].
+  sopra un bersaglio (x, −100, 0): distanza 13.671, pitch 24,6°. Etichette [F, `GAME_MENUS.md` §11.3]: 0–2 Normal
+  Close/Medium/Long, 3 Wide, 4 Bird's-eye, 5–7 Broadcasting 1–3, 8 Zoom, 9–11 Vertical Close/Medium/Long, 12 Player
+  (tipo 2 della card = "Normal Long"). Il menu della pausa cambia la camera subito (anteprima: la copia di lavoro
+  finisce in `0x592743/44/50` a ogni modifica, `GAME_MENUS.md` §11.2), non solo al calcio d'inizio.
 - Poi `0x1A4150` (angoli, matrice `sceVu0CameraMatrix`) → copia nel doppio buffer → `0x1A3940` → modulo camera
   (`SetMatrix`, `SetFocal`, `SetFar`) → `0x12A110` (§2).
 - **Unità** [F]: `CameraWork` è in unità di gioco, il modulo e la scena in unità di render = (−0,2x, 0,2y, 0,2z) (la

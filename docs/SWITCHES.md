@@ -12,13 +12,13 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 377: utente 59, prova 85, diagnostica 212, interno 10, da rimuovere 11.
+Totale 379: utente 59, prova 87, diagnostica 212, interno 10, da rimuovere 11.
 
 ## utente (59)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
-| `PES6_CAM` | spento | `=superwide`: telecamera della partita super larga: la camera del menu del gioco (segue la palla come sempre) più lontana/alta e con un campo visivo più ampio, solo mentre guida la vista (calcio d'inizio, gioco, palle ferme con la camera del menu; anche in pausa); replay, primi piani e scene restano del gioco (docs/GAME_CAMERA.md §7). | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_CAM` | spento | `=superwide`: telecamera della partita super larga: la camera del menu del gioco (segue la palla come sempre) più lontana/alta e con un campo visivo più ampio, solo mentre guida la vista (calcio d'inizio, gioco, palle ferme con la camera del menu; anche in pausa); replay, primi piani e scene restano del gioco (docs/GAME_CAMERA.md §7). Con PES6_CAM_MENU=1 forza la scelta del menu: `=superwide` sempre accesa, `=off` (o `=game`) sempre spenta. | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_CAM_DIST` | 1,1 | Con PES6_CAM=superwide: fattore sulla distanza orizzontale occhio-bersaglio (0,5–3). | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_CAM_FOV` | 1,4 | Con PES6_CAM=superwide: fattore sul campo visivo (la focale del gioco divisa per questo; 0,5–3). | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_CAM_HEIGHT` | 1,25 | Con PES6_CAM=superwide: fattore sull'altezza dell'occhio sopra il bersaglio (0,5–4). | `recomp/runtime/pes6_camera.cpp` (+1) |
@@ -65,7 +65,7 @@ Totale 377: utente 59, prova 85, diagnostica 212, interno 10, da rimuovere 11.
 | `PS2X_GS_SCALE` | 1 | Risoluzione interna N volte quella del GS (2..8; 2 il massimo per la partita su M3). | `rt/gs/hw/gs_hw_renderer.cpp` (+3) |
 | `PS2X_GS_THREAD` | spento (app: 1) | Renderer software su un thread a parte (vale solo per il renderer software). | `rt/gs/gs_frontend.cpp` (+3) |
 | `PS2X_KEYMAP` | standard (app: pes) | `pes`: Z/X/A/S = Croce/Cerchio/Quadrato/Triangolo, Q/W = L1/R1. | `rt/ps2_pad.cpp` (+3) |
-| `PS2X_MC_ROOT` | <cartella ELF>/mc0 (app: Application Support) | Cartella della memory card 1 (la 2 è la sorella mc1). | `rt/Kernel/Stubs/MemoryCard.cpp` (+5) |
+| `PS2X_MC_ROOT` | <cartella ELF>/mc0 (app: Application Support) | Cartella della memory card 1 (la 2 è la sorella mc1). | `rt/Kernel/Stubs/MemoryCard.cpp` (+6) |
 | `PS2X_MULTITAP` | both | Multitap emulati: `both`, `1`, `2`, `none`. | `rt/ps2_pad.cpp` (+2) |
 | `PS2X_PAD_DEADZONE` | 0.12 | Zona morta delle levette. | `rt/ps2_pad.cpp` (+2) |
 | `PS2X_PAD_KEYBOARD` | shared | Tastiera: `shared` (col controller 1), `<1-8>` controller a sé, `off`. | `rt/ps2_pad.cpp` (+2) |
@@ -78,7 +78,7 @@ Totale 377: utente 59, prova 85, diagnostica 212, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (85)
+## prova (87)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -90,6 +90,8 @@ Totale 377: utente 59, prova 85, diagnostica 212, interno 10, da rimuovere 11.
 | `PES6_AUDIO_CRI_LEAD` | 512 | Con PES6_AUDIO_CRI=native: quanti campioni a 48 kHz mescolare in anticipo sull'uscita (come la coda AutoDMA della SPU2). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_SYNC` | 3:0 | Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_VOL` | 0x7fff:0x7ffe | Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata). | `recomp/runtime/pes6_audio_cri.cpp` |
+| `PES6_CAM_MENU` | spento | `=1`: "Super wide" come voce in più del menu "Camera Type" del gioco (pausa), fra Wide e Bird's-eye, col font del gioco; sceglierla (CROSS) accende PES6_CAM=superwide dal calcio d'inizio (e subito, come anteprima, nella pausa), un'altra voce la spegne. Nel salvataggio del gioco resta "Normal Long"; la scelta sta in un file nostro (PES6_CAM_MENU_FILE) (docs/GAME_MENUS.md §11). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_MENU_FILE` | <cartella della memory card>/../pes6_camera.txt | Con PES6_CAM_MENU=1: file in cui resta la scelta "Super wide" (`superwide=0|1`); senza PS2X_MC_ROOT né questo nessun file (la scelta vale fino all'uscita). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_RAMP` | 12 | Con PES6_CAM: immagini per passare dalla camera del gioco alla nostra dopo un taglio (1 = subito). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_STADIUM` | 1 | Con PES6_CAM: mentre la nostra camera è accesa le parti dello stadio che il gioco nasconde secondo dove guarda la sua camera (0x20E3A0) restano visibili; `=0` come il gioco (docs/GAME_CAMERA.md §7). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_DISPLAY_FILL` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | `=0`: la copia al display torna a essere disegnata dal GS (un frame vuoto) invece di ricevere la nostra immagine; con 0 il fermo immagine dopo l'ingresso è nero (docs/GS_OFF.md §4). | `rt/gs/hw/gs_fast_own_class.inl` |
