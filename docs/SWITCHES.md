@@ -12,12 +12,16 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 367: utente 55, prova 81, diagnostica 210, interno 10, da rimuovere 11.
+Totale 374: utente 59, prova 83, diagnostica 211, interno 10, da rimuovere 11.
 
-## utente (55)
+## utente (59)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
+| `PES6_CAM` | spento | `=superwide`: telecamera della partita super larga: la camera del menu del gioco (segue la palla come sempre) più lontana/alta e con un campo visivo più ampio, solo mentre guida la vista (calcio d'inizio, gioco, palle ferme con la camera del menu; anche in pausa); replay, primi piani e scene restano del gioco (docs/GAME_CAMERA.md §7). | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_CAM_DIST` | 1,1 | Con PES6_CAM=superwide: fattore sulla distanza orizzontale occhio-bersaglio (0,5–3). | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_CAM_FOV` | 1,4 | Con PES6_CAM=superwide: fattore sul campo visivo (la focale del gioco divisa per questo; 0,5–3). | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_CAM_HEIGHT` | 1,25 | Con PES6_CAM=superwide: fattore sull'altezza dell'occhio sopra il bersaglio (0,5–4). | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_CONFIG_PANEL` | acceso | In settings.txt: `=0` non mostra il pannello delle impostazioni all'avvio (Option lo riapre). | `recomp/app/launcher.sh` (+1) |
 | `PES6_FINAL` | spento | HUD della partita disegnato da noi alla risoluzione della finestra, immagine ingrandita con bicubico. | `rt/gs/hw/gs_fast_interp.inl` (+1) |
 | `PES6_FLIGHTREC` | spento | Registratore dei difetti: tiene le ultime ~3 s di immagini, F9 le salva come PNG con un estratto del log. | `rt/ps2_pad.cpp` (+2) |
@@ -74,7 +78,7 @@ Totale 367: utente 55, prova 81, diagnostica 210, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (81)
+## prova (83)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -84,6 +88,8 @@ Totale 367: utente 55, prova 81, diagnostica 210, interno 10, da rimuovere 11.
 | `PES6_AUDIO_CRI_LEAD` | 512 | Con PES6_AUDIO_CRI=native: quanti campioni a 48 kHz mescolare in anticipo sull'uscita (come la coda AutoDMA della SPU2). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_SYNC` | 3:0 | Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_VOL` | 0x7fff:0x7ffe | Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata). | `recomp/runtime/pes6_audio_cri.cpp` |
+| `PES6_CAM_RAMP` | 12 | Con PES6_CAM: immagini per passare dalla camera del gioco alla nostra dopo un taglio (1 = subito). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_STADIUM` | 1 | Con PES6_CAM: mentre la nostra camera è accesa le parti dello stadio che il gioco nasconde secondo dove guarda la sua camera (0x20E3A0) restano visibili; `=0` come il gioco (docs/GAME_CAMERA.md §7). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_DISPLAY_FILL` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | `=0`: la copia al display torna a essere disegnata dal GS (un frame vuoto) invece di ricevere la nostra immagine; con 0 il fermo immagine dopo l'ingresso è nero (docs/GS_OFF.md §4). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_GS_NORASTER` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | Fase 2e: mentre l'immagine più recente viene dal nostro target, il GS emulato non rasterizza la copia al display, il secondo disegno dei frame 2D (menu) né i draw a solo alfa; caricamenti, CLUT e trasferimenti restano; una lettura di pagine non disegnate (righe [gs:stale]) fa disegnare al GS le immagini dopo. `=0`: il GS li disegna come prima (docs/GS_OFF.md). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_HARNESS_BUILD` | work/harness-build | play.sh: cartella di build dell'harness da usare (es. una build di prova). | `recomp/play.sh` |
@@ -160,7 +166,7 @@ Totale 367: utente 55, prova 81, diagnostica 210, interno 10, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (210)
+## diagnostica (211)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -178,6 +184,7 @@ Totale 367: utente 55, prova 81, diagnostica 210, interno 10, da rimuovere 11.
 | `PES6_ATTRIB_VBLANKS` | 250 | Con PES6_ATTRIB: quanti vblank registrare. | `recomp/runtime/pes6_native.cpp` |
 | `PES6_AUDIO_CLIPS` | spento | Fase 3: righe [pes6:clip] con il vblank di ogni ADXT_StartAfs, ADXT_Stop e cambio di stato dei quattro talk ADX (musica, folla, telecronaca); con il renderer CRI emulato o nostro (docs/IOP_AUDIO.md §8). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_DUMP` | spento | Con PES6_AUDIO_CRI=native: `=<file>` il nostro flusso CRI a 48 kHz nel formato dell'AutoDMA (256 campioni sinistri e 256 destri), da confrontare con PS2X_SPU2_ADMA_DUMP della via emulata (tools/audio_compare.py stream). | `recomp/runtime/pes6_audio_cri.cpp` |
+| `PES6_CAM_LOG` | spento | Con PES6_CAM: una riga [pes6:matchcam] a ogni cambio di stato della camera (camera del menu sì/no, ferma, stato 0x592730, sotto-stato 0x592742, modo 0x592743); `=2` anche, a ogni immagine, occhio e bersaglio nel modulo (verifica della conversione delle unità). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_EDGE_WATCH` | spento | `=<dir>`: cerca picchi di sfarfallio sui bordi laterali dell'immagine, li logga e salva i primi come PNG. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_THR` | 6 | Con PES6_EDGE_WATCH: soglia di blocchi cambiati per dichiarare un picco. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_VB` | 0 | Con PES6_EDGE_WATCH: vblank da cui iniziare a guardare. | `rt/gs/hw/gs_fast_interp.inl` |

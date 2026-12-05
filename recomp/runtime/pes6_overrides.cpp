@@ -17,6 +17,7 @@ namespace pes6
         installFrameInterval(runtime); // pes6_pacing.cpp: 0x14AAA0
         installWideCulling(runtime);   // pes6_camera.cpp: 0x142B80, 0x143040, 0x1420F0, 0x142090
         installWideSource(runtime);    // pes6_camera.cpp: 0x12A110 (PES6_WIDE: projection widened at the source)
+        installMatchCamera(runtime);   // pes6_camera.cpp: 0x1A3940, 0x200080 (PES6_CAM=superwide)
         installGameProbe(runtime);     // pes6_gameprobe.cpp: wraps 0x12A110, clip readers, 0x1EC140, 2D submitters
         installHud(runtime);           // pes6_hud.cpp: 0x1ECAA0, the other 2D draw functions, 0x1F5040 (PES6_HUD)
         installMenus(runtime);         // pes6_menus.cpp: the 2D draw functions, 0x1F5040 (PES6_MENUS)

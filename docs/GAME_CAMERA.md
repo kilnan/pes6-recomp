@@ -183,3 +183,72 @@ pacchetti VIF/GS spostano il vblank di un frame.
 profilo nuovo `wide` (immagini del target + contatori, riferimento in `work/portcheck/ref/wide`). Dettagli e misure in
 `NATIVE_PORT.md` §3.10d.
 
+
+## 7. La camera della partita e la camera "super larga" (5/12)
+
+**Chi calcola la camera in partita** [F codice + `PES6_CAM_LOG`, salvo dove indicato]:
+- Opzione del menu: blocco opzioni `*0x530C40` +5/+6/+7 → copiato a inizio partita (`0x26C440`) in `0x592743` (tipo),
+  `0x592744` (zoom N) e `0x592750` (GAME_INTERNALS §4.2c). Card di prova: tipo 2, zoom 0.
+- Ogni frame il dispatcher `0x204D90` sullo stato `0x592730` chiama **`0x200080`** (la camera del menu) negli stati
+  2 (calcio d'inizio), 3 (gioco, anche la pausa), 4 (palle ferme, salvo una camera propria se `*0x5E19A0` ≠ 0 →
+  `0x2A6B20`), più `0x2049D0`; gli altri stati (replay, primi piani, esultanze, intervallo) hanno camere proprie.
+  Visti dal vivo con la camera del menu: stati 2, 3, 8, 12, 31 (sotto-stato `0x592742` 0/1/3); senza: 1, 5, 6, 23, 31
+  (focale 497–3000).
+- `0x200080` legge occhio/bersaglio di `CameraWork`, chiama `0x1FDF00` → salto per tipo (tabella `0x3D3F60`): tipi
+  0–5 e 8 → `0x1FE124` (camera laterale, focale 1430 fissa a ogni frame, cioè FOV orizzontale ~20°), 6–7 →
+  `0x200120`, 9–11 → `0x1FF444`, 12 → `0x1FD160`. Parametri per tipo: 9 s16 a `0x3A89F0` (18 byte per riga), con
+  P3 = altezza dell'occhio (−2432 … −23552), P4 = distanza in z (7417 … 16512). Tipo 2: occhio (x, −5800, 12426)
+  sopra un bersaglio (x, −100, 0): distanza 13.671, pitch 24,6°. Quale etichetta del menu sia quale tipo: [?].
+- Poi `0x1A4150` (angoli, matrice `sceVu0CameraMatrix`) → copia nel doppio buffer → `0x1A3940` → modulo camera
+  (`SetMatrix`, `SetFocal`, `SetFar`) → `0x12A110` (§2).
+- **Unità** [F]: `CameraWork` è in unità di gioco, il modulo e la scena in unità di render = (−0,2x, 0,2y, 0,2z) (la
+  stessa conversione di `0x1AFDD0` per i nodi). L'asse verticale è y, in alto = y negativa.
+- **LOD** [F codice]: `0x1AADC0` sceglie il livello del modello da `n+0x1D4` = z a schermo / focale di `CameraWork`
+  contro `pitchDepth` e la tabella del modello; il mip delle texture (`0x17B1B0`, K = −16·log2(focale·c)) dalla focale
+  del modulo. Il modulo vede la nostra focale, quindi il mip segue; il LOD dei modelli segue la profondità.
+
+**`PES6_CAM=superwide`** (`pes6_camera.cpp`, `installMatchCamera`; anche nel pannello, «Telecamera della partita»).
+- Il tracciamento del gioco resta (segue la palla, smorzamento, cambio di inquadratura vicino alle porte): si scala
+  solo la sua uscita. Dopo `0x1A3940` l'occhio del modulo si sposta rispetto al bersaglio (distanza orizzontale ×
+  `PES6_CAM_DIST`, altezza × `PES6_CAM_HEIGHT`), la camera ruota per guardare lo stesso bersaglio (rotazione minima,
+  rollio conservato), la focale si divide per `PES6_CAM_FOV` e il far si allunga di quanto l'occhio arretra.
+  `CameraWork` non si tocca: niente ritorno nello smorzamento del gioco, né nel "quarto di camera" `0x59274A` che
+  orienta la levetta (GAME_PLAYERS §4).
+- Culling e clipping (`0x142B80`, clip `0x3FB330`, pre-test dei giocatori, `PES6_WIDE_CULL_MARGIN`), il layer nativo
+  (legge `0x3FB230`/`0x4FDFD0`), le posizioni a schermo dei nodi (segnalino, nomi) e il mip seguono da soli, perché
+  derivano tutti dal modulo. Il radar non dipende dalla camera. Vale anche in 4:3; con `PES6_WIDE` le due cose si
+  sommano (k sulla x dopo `0x12A110`).
+- **Le parti dello stadio** [F]: `0x20E3A0` (registrata con `0x1A58D0`, chiamata da `0x1A3C90` a ogni frame; salto
+  per stadio `0x3D42D0`) dopo `0x181C90` (tutti i 27 gruppi `*0x51FF38`, 96 byte, +81 visibile) nasconde gruppi
+  (`0x181FE0(g, 0)`) e parti (`0x181F20(g, parte, 0)`, es. `0x210C10` con una maschera di 8 bit: 4 lati × 2) secondo i
+  segni della direzione di vista (`0x1A5100`/`0x1A4F00`, dal `CameraWork` di lavoro) e della x dell'occhio
+  (`0x1A55B0`): tribune, pubblico e pista che la camera stretta del gioco non vede. Con la nostra camera: vicino alle
+  porte il lato lontano restava nero sopra il campo, e le tribune ai lati vuote (seggiolini senza pubblico). Spostare
+  l'occhio di lavoro non basta (le decisioni seguono la direzione, che resta quella del gioco). Quindi, mentre la nostra
+  camera è accesa, dentro `0x20E3A0` quelle chiamate "nascondi" si saltano (`PES6_CAM_STADIUM=0`: come il gioco).
+  Nessuna tribuna vicina davanti all'occhio nelle immagini guardate (la camera resta dietro il bordo del campo).
+- **Quando**: solo se- **Quando**: solo se `0x200080` ha girato per questo frame (calcio d'inizio, gioco, palle ferme con la camera del
+  menu). In pausa `0x200080` non gira ma la camera è ferma (occhio/bersaglio/focale invariati): resta la nostra.
+  Quando il gioco passa a un'altra camera (replay, primi piani, scene, camere proprie delle palle ferme) si taglia con
+  lui; al ritorno sulla camera del menu (sempre dopo un taglio) si passa alla nostra in `PES6_CAM_RAMP` immagini (12).
+  Scelta: i replay e i primi piani restano del gioco (sono inquadrature d'autore, vicine; allargarle non serve).
+- Valori consigliati (predefiniti): `DIST=1.1`, `HEIGHT=1.25`, `FOV=1.4` → pitch ~27°, circa il doppio del campo
+  inquadrato, tribuna di fronte e cartelloni visibili. Più "dall'alto": `HEIGHT=1.5 FOV=1.3 DIST=1`.
+
+**Verifica** (5/12, build privata `work/harness-build-cam`).
+- `tools/port_check.sh check patch base wide user` con la build, interruttore spento: **IDENTICO** su tutti e quattro.
+- Run nostre (tutte deterministiche, CPU contro CPU `cpu_vs_cpu_full.txt`, target nostro, 16:9, x2, 50 fps
+  `PES6_FRAME_INTERVAL_MAX=1`), immagini `PES6_OT_DUMP_VB` ogni 250 vblank da vb6.800 a vb16.550 (40 per run), stessa
+  run con e senza: calcio d'inizio, gioco nelle due metà, vicino alle linee laterali e di fondo, palle ferme, pausa
+  (tiene la nostra camera), replay/primi piani (restano del gioco). Le due partite divergono dopo ~vb7.300 (il disegno
+  sposta il tempo emulato, §4): il confronto è per situazione, non frame per frame.
+- Guardato: nessun oggetto che compare ai bordi, giocatori interi fino ai lati, segnalino e nomi al loro posto,
+  LOD dei giocatori lontani più basso ma leggibile (scende con la profondità/focale come nel gioco); tribune e pubblico
+  completi dopo la correzione delle parti dello stadio.
+- **Costo** [F, contatori `PES6_GAME_PROBE=cam`, vb6.600–16.800, partite diverse quindi statistico]: nodi visibili
+  +34%, modelli disegnati +54%, parti disegnate +63% (2,81 → 4,59 M), parti testate ×2,9 (3,8 → 11,0 M); senza la
+  correzione dello stadio +26% modelli, +45% parti. Tempo della run headless (x2, renderer compreso) 337 → 406 s
+  (+20%; con macchina condivisa, indicativo). La GPU sul Mac non è misurata qui: si stima nello stesso ordine delle
+  parti disegnate (stadio e pubblico in più).
+- [?] Altri stadi (la run usa quello della card) e meteo; le camere 6–12 (verticali/giocatore) non provate; la
+  camera automatica del replay non è toccata.

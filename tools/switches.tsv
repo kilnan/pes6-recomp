@@ -21,6 +21,13 @@ PES6_AUDIO_CRI_DUMP	diagnostica	spento	Con PES6_AUDIO_CRI=native: `=<file>` il n
 PES6_AUDIO_CRI_LEAD	prova	512	Con PES6_AUDIO_CRI=native: quanti campioni a 48 kHz mescolare in anticipo sull'uscita (come la coda AutoDMA della SPU2).
 PES6_AUDIO_CRI_SYNC	prova	3:0	Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata.
 PES6_AUDIO_CRI_VOL	prova	0x7fff:0x7ffe	Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata).
+PES6_CAM	utente	spento	`=superwide`: telecamera della partita super larga: la camera del menu del gioco (segue la palla come sempre) più lontana/alta e con un campo visivo più ampio, solo mentre guida la vista (calcio d'inizio, gioco, palle ferme con la camera del menu; anche in pausa); replay, primi piani e scene restano del gioco (docs/GAME_CAMERA.md §7).
+PES6_CAM_DIST	utente	1,1	Con PES6_CAM=superwide: fattore sulla distanza orizzontale occhio-bersaglio (0,5–3).
+PES6_CAM_FOV	utente	1,4	Con PES6_CAM=superwide: fattore sul campo visivo (la focale del gioco divisa per questo; 0,5–3).
+PES6_CAM_HEIGHT	utente	1,25	Con PES6_CAM=superwide: fattore sull'altezza dell'occhio sopra il bersaglio (0,5–4).
+PES6_CAM_LOG	diagnostica	spento	Con PES6_CAM: una riga [pes6:matchcam] a ogni cambio di stato della camera (camera del menu sì/no, ferma, stato 0x592730, sotto-stato 0x592742, modo 0x592743); `=2` anche, a ogni immagine, occhio e bersaglio nel modulo (verifica della conversione delle unità).
+PES6_CAM_RAMP	prova	12	Con PES6_CAM: immagini per passare dalla camera del gioco alla nostra dopo un taglio (1 = subito).
+PES6_CAM_STADIUM	prova	1	Con PES6_CAM: mentre la nostra camera è accesa le parti dello stadio che il gioco nasconde secondo dove guarda la sua camera (0x20E3A0) restano visibili; `=0` come il gioco (docs/GAME_CAMERA.md §7).
 PES6_CONFIG_PANEL	utente	acceso	In settings.txt: `=0` non mostra il pannello delle impostazioni all'avvio (Option lo riapre).
 PES6_DISPLAY_FILL	prova	acceso (con PES6_OWN_TARGET e PES6_WIDE)	`=0`: la copia al display torna a essere disegnata dal GS (un frame vuoto) invece di ricevere la nostra immagine; con 0 il fermo immagine dopo l'ingresso è nero (docs/GS_OFF.md §4).
 PES6_EDGE_WATCH	diagnostica	spento	`=<dir>`: cerca picchi di sfarfallio sui bordi laterali dell'immagine, li logga e salva i primi come PNG.

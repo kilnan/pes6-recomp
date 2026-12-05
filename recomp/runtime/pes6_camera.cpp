@@ -12,6 +12,7 @@
 #include "runtime/ee_scheduler.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -386,5 +387,226 @@ namespace pes6
             gsHwSetWideSource(on ? wideFactor() : 0.0f);
             std::fprintf(stderr, "[pes6] vb%llu wide projection %s (scene %u)\n", (unsigned long long)t.vb, on ? "on" : "off", t.st[0]);
         };
+    }
+}
+
+// =====================================================================================================================
+// The extra-wide match camera (PES6_CAM=superwide, docs/GAME_CAMERA.md §7). The game's own camera keeps tracking the
+// ball (0x204D90 -> 0x200080 -> the mode of the camera menu 0x592743 writes eye and target into CameraWork 0x520570,
+// smoothed); only its output is scaled where it reaches the camera module: after 0x1A3940 has handed the newest
+// CameraWork copy to the module (matrix 0x3FB230, focal 0x3FB0F0, far 0x3FB110), the eye is moved away from the target
+// (horizontal distance x PES6_CAM_DIST, height above it x PES6_CAM_HEIGHT), the camera turned to look at the same
+// target, and the focal divided by PES6_CAM_FOV (a wider field of view). CameraWork, and so the game's tracking, is
+// never written: no feedback into the game's smoothing. Everything drawn and culled follows from the module (0x12A110,
+// 0x142B80, the native layer reads 0x3FB230 / 0x4FDFD0), so culling, clipping, node screen positions (player marker,
+// names) and the texture mip K follow by themselves.
+// Only while the game's menu camera drives the view (0x200080 ran for this frame: kick-off, open play, the set pieces
+// that keep the menu camera, and the pause, where the camera is frozen); replays, close-ups, cutscenes and the
+// set-piece cameras of their own stay the game's. The stadium parts the game hides by its camera's direction stay
+// shown meanwhile (0x20E3A0, PES6_CAM_STADIUM).
+// =====================================================================================================================
+namespace
+{
+    namespace game = pes6::game;
+    struct V3
+    {
+        float x, y, z;
+    };
+    V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+    V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+    V3 operator*(V3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+    float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+    V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+    float len(V3 a) { return std::sqrt(dot(a, a)); }
+
+    struct MatchCam
+    {
+        float dist = 1.0f, height = 1.0f, fov = 1.0f, ramp = 0.0f;
+        int log = 0;
+    };
+    MatchCam g_cam;
+    uint32_t g_camMenuSeen = 0; // ApplyWork calls left for which the menu camera (0x200080) counts as driving the view
+    float g_camBlend = 0.0f;    // 0 = the game's camera, 1 = ours
+    int g_camStadium = 1;       // PES6_CAM_STADIUM
+    bool g_inStadium = false;   // inside 0x20E3A0 with our camera on
+    uint64_t g_stadiumSkipped = 0;
+
+    float envF(const char *name, float def, float lo, float hi)
+    {
+        const char *e = std::getenv(name);
+        if (!e || !*e)
+            return def;
+        const float v = float(std::atof(e));
+        return v > 0.0f ? std::min(std::max(v, lo), hi) : def;
+    }
+
+    // the module's camera (world -> view, row vectors: v = p * M, M = [R 0; t 1], the columns of R the camera's axes in
+    // world coordinates) re-made from a moved eye: rotation that takes the old view direction onto the new, applied to
+    // the axes (keeps the roll), then t = -eye * R'
+    void scaleModuleCamera(uint8_t *rdram, float s)
+    {
+        using game::CameraModule;
+        using game::CameraWork;
+        using game::Mat4;
+        const uint32_t work = game::guestRead<uint32_t>(rdram, game::kCameraCurrent);
+        if ((work & 0x01FFFFFFu) < 0x00100000u)
+            return;
+        const game::Vec4 te = game::guestRead<game::Vec4>(rdram, work + offsetof(CameraWork, target));
+        const uint32_t camAddr = game::kCameraModule + offsetof(CameraModule, camera);
+        Mat4 M = game::guestRead<Mat4>(rdram, camAddr);
+        V3 ax[3]; // the camera's axes in world coordinates (columns of R)
+        for (int c = 0; c < 3; ++c)
+            ax[c] = {M.m[0][c], M.m[1][c], M.m[2][c]};
+        const V3 t{M.m[3][0], M.m[3][1], M.m[3][2]};
+        // eye = -t * R^T: eye_k = -sum_c t_c * ax[c]_k
+        const V3 e{-(t.x * ax[0].x + t.y * ax[1].x + t.z * ax[2].x), -(t.x * ax[0].y + t.y * ax[1].y + t.z * ax[2].y),
+                   -(t.x * ax[0].z + t.y * ax[1].z + t.z * ax[2].z)};
+        // CameraWork is in game units; the module (and the scene) in render units = (-0.2 x, 0.2 y, 0.2 z), as
+        // 0x1AFDD0 converts the node positions [F: module eye = this of the work eye, PES6_CAM_LOG=3]
+        const V3 T{-0.2f * te.x, 0.2f * te.y, 0.2f * te.z};
+        if (g_cam.log > 1)
+        {
+            const game::Vec4 we = game::guestRead<game::Vec4>(rdram, work + offsetof(CameraWork, eye));
+            const V3 tv{dot(T, ax[0]) + t.x, dot(T, ax[1]) + t.y, dot(T, ax[2]) + t.z};
+            std::fprintf(stderr, "[pes6:matchcam] M eye %.0f %.0f %.0f (work %.0f %.0f %.0f) target in view %.1f %.1f %.1f axes x %.2f %.2f %.2f y %.2f %.2f %.2f z %.2f %.2f %.2f\n",
+                         e.x, e.y, e.z, we.x, we.y, we.z, tv.x, tv.y, tv.z, ax[0].x, ax[0].y, ax[0].z, ax[1].x, ax[1].y, ax[1].z, ax[2].x, ax[2].y, ax[2].z);
+        }
+        const V3 d = e - T;
+        const float dl = len(d);
+        if (!(dl > 1.0f) || !std::isfinite(dl))
+            return;
+        const float kd = 1.0f + (g_cam.dist - 1.0f) * s, kh = 1.0f + (g_cam.height - 1.0f) * s; // (y is the vertical)
+        const V3 d2{d.x * kd, d.y * kh, d.z * kd};
+        const V3 e2 = T + d2;
+        // rotation taking f = -d/|d| onto f2 = -d2/|d2| (Rodrigues)
+        const V3 f = d * (-1.0f / dl), f2 = d2 * (-1.0f / len(d2));
+        const V3 k = cross(f, f2);
+        const float sn = len(k), cs = dot(f, f2);
+        V3 nax[3] = {ax[0], ax[1], ax[2]};
+        if (sn > 1e-6f)
+        {
+            const V3 u = k * (1.0f / sn);
+            for (int c = 0; c < 3; ++c)
+            {
+                const V3 v = ax[c];
+                nax[c] = v * cs + cross(u, v) * sn + u * (dot(u, v) * (1.0f - cs));
+            }
+        }
+        for (int c = 0; c < 3; ++c)
+        {
+            M.m[0][c] = nax[c].x, M.m[1][c] = nax[c].y, M.m[2][c] = nax[c].z;
+            M.m[3][c] = -dot(e2, nax[c]);
+        }
+        game::guestWrite(rdram, camAddr, M);
+        // the far plane: as much farther as the eye moved back (the far stand stays inside)
+        const uint32_t farAddr = game::kCameraModule + offsetof(CameraModule, zFar);
+        const float zf = game::guestRead<float>(rdram, farAddr);
+        game::guestWrite(rdram, farAddr, zf + std::max(0.0f, len(d2) - dl));
+        const uint32_t focAddr = game::kCameraModule + offsetof(CameraModule, focal);
+        const float foc = game::guestRead<float>(rdram, focAddr);
+        game::guestWrite(rdram, focAddr, foc / (1.0f + (g_cam.fov - 1.0f) * s));
+        rdram[game::kCameraModule + offsetof(CameraModule, dirty)] = 1;
+    }
+}
+
+namespace pes6
+{
+    void installMatchCamera(PS2Runtime &runtime)
+    {
+        const char *mode = std::getenv("PES6_CAM");
+        if (!mode || std::strcmp(mode, "superwide") != 0 || !runtime.hasFunction(0x001A3940u) || !runtime.hasFunction(0x00200080u))
+            return;
+        // recommended values (docs/GAME_CAMERA.md §7); each 1 = the game's
+        g_cam.dist = envF("PES6_CAM_DIST", 1.1f, 0.5f, 3.0f);
+        g_cam.height = envF("PES6_CAM_HEIGHT", 1.25f, 0.5f, 4.0f);
+        g_cam.fov = envF("PES6_CAM_FOV", 1.4f, 0.5f, 3.0f);
+        g_cam.ramp = envF("PES6_CAM_RAMP", 12.0f, 1.0f, 500.0f);
+        g_cam.log = std::getenv("PES6_CAM_LOG") ? std::atoi(std::getenv("PES6_CAM_LOG")) : 0;
+        static PS2Runtime::RecompiledFunction s_menuCam = runtime.lookupFunction(0x00200080u);
+        runtime.replaceFunction(0x00200080u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            g_camMenuSeen = 2;
+            s_menuCam(rdram, ctx, rt);
+        });
+        static PS2Runtime::RecompiledFunction s_apply = runtime.lookupFunction(0x001A3940u);
+        runtime.replaceFunction(0x001A3940u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            s_apply(rdram, ctx, rt);
+            if (game::guestRead<uint32_t>(rdram, game::kCameraEnabled) == 0u)
+                return;
+            const bool menu = g_camMenuSeen > 0;
+            if (g_camMenuSeen)
+                --g_camMenuSeen;
+            // the newest CameraWork copy: eye, target, focal; unchanged since the last call = the camera is frozen (the
+            // pause menu: 0x200080 does not run but the view is still the menu camera's)
+            static float lastView[7] = {};
+            float view[7];
+            {
+                const uint32_t w = game::guestRead<uint32_t>(rdram, game::kCameraCurrent);
+                std::memcpy(view, rdram + ((w + offsetof(game::CameraWork, eye)) & 0x01FFFFFFu), 12);
+                std::memcpy(view + 3, rdram + ((w + offsetof(game::CameraWork, target)) & 0x01FFFFFFu), 12);
+                std::memcpy(view + 6, rdram + ((w + offsetof(game::CameraWork, focal)) & 0x01FFFFFFu), 4);
+            }
+            const bool frozen = std::memcmp(view, lastView, sizeof(view)) == 0;
+            std::memcpy(lastView, view, sizeof(view));
+            if (!menu && !frozen)
+                g_camBlend = 0.0f; // (the game cuts to another camera: cut with it)
+            else if (menu)
+                g_camBlend = std::min(1.0f, g_camBlend + 1.0f / g_cam.ramp);
+            if (g_cam.log)
+            {
+                static int lastKey = -1;
+                const uint64_t vb = rt->eeScheduler().currentVSyncTick();
+                const int key = int(menu) | int(frozen) << 25 | rdram[0x00592730u] << 1 | rdram[0x00592742u] << 9 | rdram[0x00592743u] << 17;
+                if (key != lastKey)
+                {
+                    const uint32_t work = game::guestRead<uint32_t>(rdram, game::kCameraCurrent);
+                    const auto eye = game::guestRead<game::Vec4>(rdram, work + offsetof(game::CameraWork, eye));
+                    const auto tgt = game::guestRead<game::Vec4>(rdram, work + offsetof(game::CameraWork, target));
+                    std::fprintf(stderr, "[pes6:matchcam] vb%llu menu camera %d frozen %d state %u sub %u mode %u zoom %u blend %.2f focal %.1f eye %.0f %.0f %.0f target %.0f %.0f %.0f stadium hides skipped %llu\n",
+                                 (unsigned long long)vb, int(menu), int(frozen), rdram[0x00592730u], rdram[0x00592742u], rdram[0x00592743u],
+                                 rdram[0x00592744u], g_camBlend, game::guestRead<float>(rdram, work + 8u), eye.x, eye.y, eye.z, tgt.x, tgt.y, tgt.z, (unsigned long long)g_stadiumSkipped);
+                    lastKey = key;
+                }
+            }
+            if (g_camBlend > 0.0f)
+                scaleModuleCamera(rdram, g_camBlend);
+        });
+        // The stadium's parts are switched on and off per frame by where the game's camera looks (0x20E3A0, registered
+        // with 0x1A58D0 and called by 0x1A3C90; per stadium): after 0x181C90 has made all 27 groups visible
+        // (*0x51FF38, 96 bytes each, +81 visible), 0x181FE0(group, 0) hides groups and 0x181F20(group, part, 0) parts,
+        // by the signs of the view direction (0x1A5100, 0x1A4F00) and the eye's x (0x1A55B0): the stands the game's
+        // narrow camera cannot see [F: missing far side at the goal ends with our camera]. PES6_CAM_STADIUM: 0 = as
+        // the game, 1 (default) = while our camera is on those hides are skipped.
+        g_camStadium = std::getenv("PES6_CAM_STADIUM") ? std::atoi(std::getenv("PES6_CAM_STADIUM")) : 1;
+        if (g_camStadium && runtime.hasFunction(0x0020E3A0u) && runtime.hasFunction(0x00181FE0u) && runtime.hasFunction(0x00181F20u))
+        {
+            static PS2Runtime::RecompiledFunction s_stadium = runtime.lookupFunction(0x0020E3A0u);
+            static PS2Runtime::RecompiledFunction s_group = runtime.lookupFunction(0x00181FE0u);
+            static PS2Runtime::RecompiledFunction s_part = runtime.lookupFunction(0x00181F20u);
+            runtime.replaceFunction(0x0020E3A0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                g_inStadium = g_camBlend > 0.0f;
+                s_stadium(rdram, ctx, rt);
+                g_inStadium = false;
+            });
+            runtime.replaceFunction(0x00181FE0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                if (g_inStadium && GPR_U32(ctx, 5) == 0u)
+                {
+                    ++g_stadiumSkipped;
+                    ctx->pc = GPR_U32(ctx, 31);
+                    return;
+                }
+                s_group(rdram, ctx, rt);
+            });
+            runtime.replaceFunction(0x00181F20u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                if (g_inStadium && GPR_U32(ctx, 6) == 0u)
+                {
+                    ++g_stadiumSkipped;
+                    ctx->pc = GPR_U32(ctx, 31);
+                    return;
+                }
+                s_part(rdram, ctx, rt);
+            });
+        }
+        std::cerr << "[pes6] override 0x1A3940: match camera superwide (PES6_CAM; distance x" << g_cam.dist << ", height x"
+                  << g_cam.height << ", field of view x" << g_cam.fov << ", ramp " << g_cam.ramp << " frames)" << std::endl;
     }
 }
