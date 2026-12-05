@@ -1,0 +1,1035 @@
+// The AI API (docs/AI_API.md), part 1: the measured boundary. Opt-in: PES6_AIAPI=<mode>.
+//
+//   PES6_AIAPI=map   every call of the watched functions (PES6_AIAPI_FNS, default 96f290) is bracketed by snapshots of
+//                    the whole EE RAM and the scratchpad: the bytes it changes (its call tree's, the stack below its
+//                    entry sp excepted) are counted per player-record offset / global address and reported at the end
+//                    ([aiapi:map] lines). The game runs unchanged (only host memory is read).
+//
+// A call can stop half-way (a checkpoint: the scheduler runs events, other threads, the IOP) and resume later. The
+// bytes changed while it is stopped are not its own ("foreign"): at every return to the scheduler during a watched call
+// the RAM is snapshot and the resume label's table entry hooked (one shot, checked by pc and sp), so the RAM changed
+// between the stop and the resume is known and kept apart. The call ends when the scheduler dispatches its return
+// address with its entry sp (that table entry is hooked too).
+#include "ai_api.h"
+#include "ai_api_policy.h"
+
+#include "ps2_runtime_macros.h"
+#include "runtime/ee_scheduler.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace pes6::aiapi
+{
+    namespace
+    {
+        using Fn = PS2Runtime::RecompiledFunction;
+        constexpr uint32_t kRam = PS2_RAM_SIZE, kSpr = PS2_SCRATCHPAD_SIZE;
+        constexpr uint32_t kStackWindow = 0x10000u; // below the entry sp: the call tree's frames (dead after the return)
+        constexpr uint32_t kPlayers = 0x0058E5B0u, kPlayerSize = 0x240u, kPlayerCount = 23u;
+
+        bool inTable(uint32_t a)
+        {
+            return (a & 3u) == 0u && a >= g_ps2RecompiledFunctionTableBase && a < g_ps2RecompiledFunctionTableEnd &&
+                   ((a - g_ps2RecompiledFunctionTableBase) >> 2) < g_ps2RecompiledFunctionTableSlotCount;
+        }
+        Fn &slotOf(uint32_t a) { return g_ps2RecompiledFunctionTable[(a - g_ps2RecompiledFunctionTableBase) >> 2]; }
+        uint32_t spOf(const R5900Context *c) { return GPR_U32(c, 29); }
+
+        enum class Mode
+        {
+            Off,
+            Map, // measure the boundary
+            Ref, // the game's AI as the reference policy, routed through the API (the no-shortcut proof)
+            Reads, // the trace build (ai_api_trace.h): every load/store in the watched RAM per guest function
+        };
+        Mode g_mode = Mode::Off;
+        PS2Runtime *g_rt = nullptr;
+
+        // ------------------------------------------------------------------------------------------- statistics
+        struct Stats
+        {
+            uint64_t calls = 0, direct = 0, afterStops = 0, stops = 0, nested = 0, foreignBytes = 0, conflicts = 0;
+            uint32_t minStack = 0xFFFFFFFFu; // the deepest stack byte changed, as an offset below the entry sp (max)
+            uint64_t stackDeepest = 0;
+            std::array<uint64_t, kPlayerSize> own{}, other{}; // calls that changed this byte of their own record / another's
+            std::unordered_map<uint32_t, uint64_t> ram;       // other RAM: address -> calls that changed it
+            std::unordered_map<uint32_t, uint64_t> spr;
+            std::array<uint64_t, 256> setPiece{}, cls{}, decision{}, mode{};
+        };
+        struct Watched
+        {
+            uint32_t addr = 0;
+            Fn orig = nullptr;
+            Stats st;
+        };
+        constexpr int kMaxWatch = 16;
+        std::array<Watched, kMaxWatch> g_w;
+        int g_nw = 0;
+
+        // ------------------------------------------------------------------------------------------- one watched call
+        struct Call
+        {
+            bool active = false, stopped = false;
+            int w = -1;
+            uint32_t ra = 0, sp = 0, a0 = 0;
+            uint32_t stopPc = 0, stopSp = 0;
+            Fn stopOrig = nullptr, raOrig = nullptr;
+            bool raHooked = false, stopHooked = false;
+            bool light = false; // no snapshots (only the end of the call is wanted)
+        };
+        Call g_call;
+        std::unique_ptr<uint8_t[]> g_base, g_stop; // the RAM when the current segment began / at the last stop
+        std::unique_ptr<uint8_t[]> g_sprBase, g_sprStop;
+        std::unique_ptr<uint8_t[]> g_mark; // 1 = changed by the call, 2 = changed by others while it was stopped
+        std::array<uint8_t, kSpr> g_sprMark{};
+        struct Byte
+        {
+            uint32_t addr; // RAM offset, or 0x70000000 | scratchpad offset
+            uint8_t undo;  // its value before the call changed it
+        };
+        std::vector<Byte> g_written;
+        std::vector<uint32_t> g_foreign;
+
+        template <class F>
+        void diffRange(const uint8_t *a, const uint8_t *b, uint32_t lo, uint32_t hi, F &&f)
+        {
+            uint32_t o = lo;
+            while (o < hi)
+            {
+                const uint32_t n = std::min<uint32_t>(4096u - (o & 4095u), hi - o);
+                if (std::memcmp(a + o, b + o, n) != 0)
+                    for (uint32_t i = o; i < o + n; ++i)
+                        if (a[i] != b[i])
+                            f(i);
+                o += n;
+            }
+        }
+
+        // the bytes changed since the segment's start: the call's own
+        void endSegment(const uint8_t *rdram, const uint8_t *spr)
+        {
+            if (g_mode == Mode::Reads || g_call.light)
+                return;
+            Stats &st = g_w[g_call.w].st;
+            const uint32_t spPhys = g_call.sp & (kRam - 1u);
+            const uint32_t stackLo = spPhys > kStackWindow ? spPhys - kStackWindow : 0u;
+            auto own = [&](uint32_t i) {
+                uint8_t &m = g_mark[i];
+                if (m == 0u)
+                {
+                    m = 1u;
+                    g_written.push_back({i, g_base[i]});
+                }
+                else if (m & 2u) // changed by others while stopped, then by the call again
+                    m |= 4u, ++st.conflicts;
+            };
+            diffRange(g_base.get(), rdram, 0u, stackLo, own);
+            diffRange(g_base.get(), rdram, spPhys, kRam, own);
+            diffRange(g_base.get(), rdram, stackLo, spPhys, [&](uint32_t i) {
+                st.minStack = std::min(st.minStack, i);
+            });
+            for (uint32_t i = 0; i < kSpr; ++i)
+                if (g_sprBase[i] != spr[i] && g_sprMark[i] == 0u)
+                {
+                    g_sprMark[i] = 1u;
+                    g_written.push_back({0x70000000u | i, g_sprBase[i]});
+                }
+        }
+        // the bytes changed while it was stopped: not its own
+        void foreignSince(const uint8_t *rdram, const uint8_t *spr)
+        {
+            if (g_mode == Mode::Reads || g_call.light)
+                return;
+            Stats &st = g_w[g_call.w].st;
+            diffRange(g_stop.get(), rdram, 0u, kRam, [&](uint32_t i) {
+                uint8_t &m = g_mark[i];
+                if (m & 1u)
+                    m |= 4u, ++st.conflicts; // the call's byte, changed by others: not undone
+                if (!(m & 2u))
+                {
+                    m |= 2u;
+                    g_foreign.push_back(i);
+                    ++st.foreignBytes;
+                }
+            });
+            for (uint32_t i = 0; i < kSpr; ++i)
+                if (g_sprStop[i] != spr[i])
+                    g_sprMark[i] |= 2u, ++st.foreignBytes;
+        }
+
+        void resumeThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt);
+        void returnThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt);
+
+        // the call went back to the scheduler (stopped, or returned from a resumed callee): snapshot, hook the resume
+        void onSchedulerReturn(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+        {
+            const uint8_t *spr = rt->memory().getScratchpad();
+            endSegment(rdram, spr);
+            if (g_mode != Mode::Reads && !g_call.light)
+            {
+                std::memcpy(g_stop.get(), rdram, kRam);
+                std::memcpy(g_sprStop.get(), spr, kSpr);
+            }
+            g_call.stopped = true;
+            g_call.stopPc = ctx->pc;
+            g_call.stopSp = spOf(ctx);
+            ++g_w[g_call.w].st.stops;
+            if (!g_call.raHooked && inTable(g_call.ra))
+            {
+                g_call.raOrig = slotOf(g_call.ra);
+                slotOf(g_call.ra) = &returnThunk;
+                g_call.raHooked = true;
+            }
+            if (g_call.stopPc != g_call.ra && inTable(g_call.stopPc) && slotOf(g_call.stopPc) != &returnThunk)
+            {
+                g_call.stopOrig = slotOf(g_call.stopPc);
+                slotOf(g_call.stopPc) = &resumeThunk;
+                g_call.stopHooked = true;
+            }
+        }
+        void beginSegmentAfterStop(uint8_t *rdram, PS2Runtime *rt)
+        {
+            const uint8_t *spr = rt->memory().getScratchpad();
+            foreignSince(rdram, spr);
+            if (g_mode != Mode::Reads && !g_call.light)
+            {
+                std::memcpy(g_base.get(), rdram, kRam);
+                std::memcpy(g_sprBase.get(), spr, kSpr);
+            }
+            g_call.stopped = false;
+        }
+
+        void finishCall(uint8_t *rdram, PS2Runtime *rt);
+
+        void resumeThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+        {
+            if (!g_call.active || !g_call.stopped || ctx->pc != g_call.stopPc || spOf(ctx) != g_call.stopSp)
+            {
+                // (another thread through the same entry while the call is stopped)
+                Fn f = g_call.stopHooked && ctx->pc == g_call.stopPc ? g_call.stopOrig : nullptr;
+                if (f)
+                    f(rdram, ctx, rt);
+                return;
+            }
+            Fn f = g_call.stopOrig;
+            slotOf(g_call.stopPc) = f;
+            g_call.stopHooked = false;
+            beginSegmentAfterStop(rdram, rt);
+            f(rdram, ctx, rt);
+            if (g_call.active)
+                onSchedulerReturn(rdram, ctx, rt);
+        }
+        void returnThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+        {
+            Fn f = g_call.raOrig;
+            if (g_call.active && g_call.stopped && ctx->pc == g_call.ra && spOf(ctx) == g_call.sp)
+            {
+                slotOf(g_call.ra) = f;
+                g_call.raHooked = false;
+                beginSegmentAfterStop(rdram, rt); // (the scheduler ran between the return and this dispatch)
+                ++g_w[g_call.w].st.afterStops;
+                finishCall(rdram, rt);
+            }
+            f(rdram, ctx, rt);
+        }
+
+        // ------------------------------------------------------------------------------------------- map mode
+        void recordMap(const uint8_t *rdram)
+        {
+            Stats &st = g_w[g_call.w].st;
+            const uint32_t self = g_call.a0 & (kRam - 1u);
+            const bool selfIsPlayer = self >= kPlayers && self < kPlayers + kPlayerSize * kPlayerCount && (self - kPlayers) % kPlayerSize == 0u;
+            (void)rdram;
+            std::vector<uint32_t> seenOwn, seenOther;
+            static std::array<uint8_t, kPlayerSize> ownSeen, otherSeen;
+            ownSeen.fill(0);
+            otherSeen.fill(0);
+            for (const Byte &b : g_written)
+            {
+                if (b.addr & 0x70000000u)
+                {
+                    if (!(g_sprMark[b.addr & (kSpr - 1u)] & 4u))
+                        ++st.spr[b.addr];
+                    continue;
+                }
+                if (g_mark[b.addr] & 4u)
+                    continue;
+                if (b.addr >= kPlayers && b.addr < kPlayers + kPlayerSize * kPlayerCount)
+                {
+                    const uint32_t rec = kPlayers + (b.addr - kPlayers) / kPlayerSize * kPlayerSize, off = b.addr - rec;
+                    if (selfIsPlayer && rec == self)
+                        ownSeen[off] = 1;
+                    else
+                        otherSeen[off] = 1;
+                    if (!(selfIsPlayer && rec == self))
+                        ++st.ram[b.addr];
+                    continue;
+                }
+                ++st.ram[b.addr];
+            }
+            for (uint32_t o = 0; o < kPlayerSize; ++o)
+                st.own[o] += ownSeen[o], st.other[o] += otherSeen[o];
+        }
+
+
+        // ------------------------------------------------------------------------------------------- the boundary
+        enum Kind : uint8_t
+        {
+            Memory,
+            Shared,
+            World,
+        };
+        struct GlobalDecl
+        {
+            uint32_t addr, size;
+            Kind kind;
+            const char *what;
+        };
+        const GlobalDecl kGlobals[] = {
+#define AIAPI_GLOBAL(a, n, k, w) {a, n, k, w},
+#include "ai_api_fields.h"
+        };
+        // the same bytes of every squad record / of the ball object (addr = the offset)
+        constexpr uint32_t kSquads = 0x00592980u, kSquadSize = 0x348u, kSquadCount = 64u;
+        const GlobalDecl kSquadDecl[] = {
+#define AIAPI_SQUAD(o, n, k, w) {o, n, k, w},
+#include "ai_api_fields.h"
+        };
+        const GlobalDecl kBallDecl[] = {
+#define AIAPI_BALL(o, n, k, w) {o, n, k, w},
+#include "ai_api_fields.h"
+        };
+        uint32_t ballBase(const uint8_t *rdram)
+        {
+            uint32_t b = 0;
+            std::memcpy(&b, rdram + 0x003E7574u, 4);
+            return b & (kRam - 1u);
+        }
+        // a record byte: bit 0 = Intent, bit 1 = memory
+        std::array<uint8_t, kPlayerSize> g_recCls{};
+        void buildBoundary()
+        {
+#define AIAPI_INTENT(t, n, o, w)                                                                                       \
+    for (uint32_t i = 0; i < sizeof(t); ++i)                                                                           \
+        g_recCls[(o) + i] |= 1u;
+#define AIAPI_MEMORY(o, sz, w)                                                                                         \
+    for (uint32_t i = 0; i < (sz); ++i)                                                                                \
+        g_recCls[(o) + i] |= 2u;
+#include "ai_api_fields.h"
+        }
+        bool isRecord(uint32_t a) { return a >= kPlayers && a < kPlayers + kPlayerSize * kPlayerCount; }
+        // is a byte the call changed inside the declared boundary?
+        bool covered(const uint8_t *rdram, uint32_t a, uint32_t self)
+        {
+            if (a & 0x70000000u)
+                return false; // (the scratchpad: never seen written)
+            if (isRecord(a))
+            {
+                const uint32_t rec = kPlayers + (a - kPlayers) / kPlayerSize * kPlayerSize;
+                const uint8_t c = g_recCls[a - rec];
+                return rec == self ? c != 0u : (c & 2u) != 0u;
+            }
+            for (const GlobalDecl &g : kGlobals)
+                if (a >= g.addr && a < g.addr + g.size)
+                    return true;
+            if (a >= kSquads && a < kSquads + kSquadSize * kSquadCount)
+                for (const GlobalDecl &g : kSquadDecl)
+                    if ((a - kSquads) % kSquadSize - g.addr < g.size)
+                        return true;
+            if (const uint32_t b = ballBase(rdram))
+                for (const GlobalDecl &g : kBallDecl)
+                    if (a - (b + g.addr) < g.size)
+                        return true;
+            return false;
+        }
+
+        void captureIntent(const uint8_t *rdram, uint32_t rec, Intent &in)
+        {
+#define AIAPI_INTENT(t, n, o, w) std::memcpy(&in.n, rdram + rec + (o), sizeof(t));
+#include "ai_api_fields.h"
+        }
+        // the API's only write path for a decision (any policy)
+        void applyIntent(uint8_t *rdram, uint32_t rec, const Intent &in)
+        {
+#define AIAPI_INTENT(t, n, o, w) std::memcpy(rdram + rec + (o), &in.n, sizeof(t));
+#include "ai_api_fields.h"
+        }
+
+        // the observation, from the RAM
+        uint64_t g_ticks = 0;
+        void observe(const uint8_t *rdram, Observation &o)
+        {
+            auto rd = [&](uint32_t a, auto &v) { std::memcpy(&v, rdram + (a & (kRam - 1u)), sizeof(v)); };
+            o.tick = g_ticks;
+            rd(0x00591F24u, o.match.setPiece);
+            rd(0x00591E18u, o.match.owner);
+            rd(0x00591E4Cu, o.match.feetOwner);
+            rd(0x00591E57u, o.match.lastTouch);
+            rd(0x00591DCDu, o.match.period);
+            rd(0x00CCBD04u, o.match.goals[0]);
+            rd(0x00CCBD08u, o.match.goals[1]);
+            rd(0x00CCBD0Cu, o.match.minutes);
+            rd(0x00CCBD10u, o.match.seconds);
+            uint32_t b = 0;
+            rd(0x003E7574u, b);
+            if (b & (kRam - 1u))
+            {
+                rd(b + 0x10u, o.ball.pos);
+                rd(b + 0x30u, o.ball.vy);
+                rd(b + 0x50u, o.ball.speed);
+                rd(b + 0x58u, o.ball.dir);
+                rd(b + 0x62u, o.ball.state);
+            }
+            for (uint32_t id = 1; id <= 22u; ++id)
+            {
+                const uint32_t p = kPlayers + id * kPlayerSize;
+                PlayerObs &q = o.player[id];
+                q.id = uint8_t(id);
+                rd(p + 0x12u, q.team);
+                rd(p + 0x11u, q.slot);
+                uint32_t info = 0;
+                rd(p + 4u, info);
+                uint32_t act = 0;
+                if (info & (kRam - 1u))
+                    rd(info + 0x2Cu, act);
+                q.active = act != 0u;
+                rd(p + 0x47u, q.controller);
+                rd(p + 0x16u, q.actionClass);
+                rd(p + 0x18u, q.action);
+                rd(p + 0x14u, q.goalDir);
+                rd(p + 0xE0u, q.pos);
+                rd(p + 0x1Cu, q.speed);
+                rd(p + 0x26u, q.heading);
+                rd(p + 0x28u, q.moveDir);
+                rd(p + 0x1DDu, q.decision);
+            }
+        }
+
+        // ------------------------------------------------------------------------------------------- ref mode
+        ReferencePolicy g_reference;
+        Policy *g_policy[2] = {&g_reference, &g_reference};
+        struct RefStats
+        {
+            uint64_t calls = 0, routed = 0, bytesUndone = 0, conflicts = 0, uncoveredCalls = 0, uncoveredBytes = 0;
+            uint64_t intentChanged = 0;
+            std::map<uint32_t, uint64_t> uncovered; // address -> calls (a player record's: 0x80000000 | offset)
+            std::map<uint32_t, uint64_t> buttons, pressed; // the commands the game's AI gives (+0xB0, +0xB4)
+        } g_ref;
+        std::vector<uint8_t> g_memBytes; // the reference policy's memory, captured after the original ran
+
+        // everything the reference policy outputs besides the Intent: its memory in the records, and the declared
+        // other RAM (its memory, the shared services it advances, the world outputs)
+        template <class F>
+        void forMemory(const uint8_t *rdram, F &&f)
+        {
+            for (uint32_t r = 0; r < kPlayerCount; ++r)
+                for (uint32_t o = 0; o < kPlayerSize; ++o)
+                    if (g_recCls[o] & 2u)
+                        f(kPlayers + r * kPlayerSize + o);
+            for (const GlobalDecl &g : kGlobals)
+                for (uint32_t i = 0; i < g.size; ++i)
+                    f(g.addr + i);
+            for (uint32_t r = 0; r < kSquadCount; ++r)
+                for (const GlobalDecl &g : kSquadDecl)
+                    for (uint32_t i = 0; i < g.size; ++i)
+                        f(kSquads + r * kSquadSize + g.addr + i);
+            if (const uint32_t b = ballBase(rdram))
+                for (const GlobalDecl &g : kBallDecl)
+                    for (uint32_t i = 0; i < g.size; ++i)
+                        f(b + g.addr + i);
+        }
+
+        void routeThroughApi(uint8_t *rdram, PS2Runtime *rt)
+        {
+            const uint32_t self = g_call.a0 & (kRam - 1u);
+            if (!isRecord(self) || (self - kPlayers) % kPlayerSize != 0u)
+                return;
+            ++g_ref.calls;
+            const uint32_t id = rdram[self];
+            const uint8_t team = rdram[self + 0x12u];
+            // 1. the original ran (the reference policy's decision): capture its outputs
+            Intent decided{};
+            captureIntent(rdram, self, decided);
+            g_memBytes.clear();
+            forMemory(rdram, [&](uint32_t a) { g_memBytes.push_back(rdram[a]); });
+            // 2. every byte it changed is undone (the stack below its entry sp excepted: dead frames)
+            bool unc = false;
+            uint8_t *spr = rt->memory().getScratchpad();
+            for (const Byte &b : g_written)
+            {
+                const bool spad = (b.addr & 0x70000000u) != 0u;
+                const uint8_t m = spad ? g_sprMark[b.addr & (kSpr - 1u)] : g_mark[b.addr];
+                if (m & 4u)
+                {
+                    ++g_ref.conflicts;
+                    continue;
+                }
+                if (!covered(rdram, b.addr, self))
+                {
+                    unc = true;
+                    ++g_ref.uncoveredBytes;
+                    const uint32_t key = isRecord(b.addr) ? 0x80000000u | ((b.addr - kPlayers) % kPlayerSize) : b.addr;
+                    ++g_ref.uncovered[key];
+                }
+                (spad ? spr[b.addr & (kSpr - 1u)] : rdram[b.addr]) = b.undo;
+                ++g_ref.bytesUndone;
+            }
+            g_ref.uncoveredCalls += unc;
+            // 3. the policy decides through the API, and the API applies the Intent
+            Observation obs;
+            observe(rdram, obs);
+            Intent out[11];
+            const uint32_t idx = id >= 1u && id <= 22u ? (id - 1u) % 11u : 0u;
+            for (uint32_t i = 0; i < 11u; ++i)
+                captureIntent(rdram, kPlayers + (1u + 11u * team + i) * kPlayerSize, out[i]);
+            g_reference.setCaptured(decided);
+            if (decided.buttons)
+                ++g_ref.buttons[decided.buttons];
+            if (decided.pressed)
+                ++g_ref.pressed[decided.pressed];
+            g_policy[team & 1u]->decide(obs, team & 1, 1u << idx, out);
+            Intent before{};
+            captureIntent(rdram, self, before);
+            if (std::memcmp(&before, &out[idx], sizeof(Intent)) != 0)
+                ++g_ref.intentChanged;
+            applyIntent(rdram, self, out[idx]);
+            // 4. the reference policy's own memory (its state between ticks, kept in the guest RAM)
+            size_t k = 0;
+            forMemory(rdram, [&](uint32_t a) { rdram[a] = g_memBytes[k++]; });
+            ++g_ref.routed;
+        }
+
+
+        // ------------------------------------------------------------------------------------------- the teams' policies
+        // PES6_AIAPI_TEAMS=<home>:<away> (ref mode), each: ref (the game's AI through the API, the default), game (the
+        // game's AI untouched, no capture), simple (SimplePolicy: the original decision code does not run at all)
+        enum class TeamKind
+        {
+            Ref,
+            Game,
+            Alt,
+        };
+        TeamKind g_teamKind[2] = {TeamKind::Ref, TeamKind::Ref};
+        std::unique_ptr<Policy> g_alt[2];
+        struct AltStats
+        {
+            uint64_t asked[23] = {}, decides = 0, applied = 0, touches[2] = {}, kept[2] = {};
+            uint8_t lastTouch = 0;
+        } g_altSt;
+        uint32_t g_lastAsk[2] = {0, 0};
+        uint64_t g_lastVb[2] = {~0ull, ~0ull};
+        Intent g_altOut[2][11];
+        uint64_t g_traceEvery = 0, g_nextTrace = 0;
+
+        void altTrace(const uint8_t *rdram, int team, uint64_t vb)
+        {
+            std::string line;
+            char b[96];
+            for (uint32_t i = 0; i < 11u; ++i)
+            {
+                const uint32_t rec = kPlayers + (1u + 11u * uint32_t(team) + i) * kPlayerSize;
+                float x, z;
+                std::memcpy(&x, rdram + rec + 0xE0u, 4);
+                std::memcpy(&z, rdram + rec + 0xE8u, 4);
+                std::snprintf(b, sizeof(b), " %u:(%.0f,%.0f)->(%.0f,%.0f)c%u", 1u + 11u * team + i, x, z, g_altOut[team][i].aimX,
+                              g_altOut[team][i].aimZ, rdram[rec + 0x16u]);
+                line += b;
+            }
+            uint32_t ball = 0;
+            float bp[3] = {};
+            std::memcpy(&ball, rdram + 0x003E7574u, 4);
+            ball &= kRam - 1u;
+            if (ball)
+                std::memcpy(bp, rdram + ball + 0x10u, sizeof(bp));
+            std::fprintf(stderr, "[aiapi:alt] vb%llu team %d ball (%.0f,%.0f,%.0f) st%u feet %u goals %d-%d%s\n", (unsigned long long)vb, team,
+                         bp[0], bp[1], bp[2], ball ? rdram[ball + 0x62u] : 0u, rdram[0x00591E4Cu],
+                         int(int16_t(rdram[0x00CCBD04u] | rdram[0x00CCBD05u] << 8)), int(int16_t(rdram[0x00CCBD08u] | rdram[0x00CCBD09u] << 8)),
+                         line.c_str());
+        }
+
+        // a call of 0x96F290 for a team that is not routed through the reference policy: true = handled here
+        bool routeOutside(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, Watched &W)
+        {
+            const uint32_t p = GPR_U32(ctx, 4) & (kRam - 1u);
+            if (!isRecord(p) || (p - kPlayers) % kPlayerSize != 0u)
+                return false;
+            const int team = rdram[p + 0x12u] & 1;
+            if (g_teamKind[team] == TeamKind::Ref)
+                return false;
+            if (g_teamKind[team] == TeamKind::Game)
+            {
+                W.orig(rdram, ctx, rt);
+                return true;
+            }
+            // an alternative policy: the original decision code does not run
+            const uint32_t id = rdram[p];
+            if (id < 1u || id > 22u)
+                return false;
+            const uint32_t idx = (id - 1u) % 11u;
+            const uint64_t vb = rt->eeScheduler().currentVSyncTick();
+            if (vb != g_lastVb[team] || id <= g_lastAsk[team]) // the first ask of the team in this tick: decide all 11
+            {
+                Observation obs;
+                observe(rdram, obs);
+                for (uint32_t i = 0; i < 11u; ++i)
+                    captureIntent(rdram, kPlayers + (1u + 11u * uint32_t(team) + i) * kPlayerSize, g_altOut[team][i]);
+                g_alt[team]->decide(obs, team, 0x7FFu, g_altOut[team]);
+                if (obs.match.lastTouch != g_altSt.lastTouch && obs.match.lastTouch >= 1u && obs.match.lastTouch <= 22u)
+                {
+                    const uint32_t t = (obs.match.lastTouch - 1u) / 11u;
+                    ++g_altSt.touches[t];
+                    if (g_altSt.lastTouch >= 1u && g_altSt.lastTouch <= 22u && (g_altSt.lastTouch - 1u) / 11u == t)
+                        ++g_altSt.kept[t]; // the ball went from one team-mate to another (a pass, or a loose ball won back)
+                }
+                g_altSt.lastTouch = obs.match.lastTouch;
+                ++g_altSt.decides;
+                if (g_traceEvery && vb >= g_nextTrace)
+                {
+                    altTrace(rdram, team, vb);
+                    g_nextTrace = vb + g_traceEvery;
+                }
+            }
+            g_lastVb[team] = vb;
+            g_lastAsk[team] = id;
+            applyIntent(rdram, p, g_altOut[team][idx]);
+            ++g_altSt.asked[id];
+            ++g_altSt.applied;
+            ctx->pc = GPR_U32(ctx, 31); // (returns at once: no cycles, no calls)
+            return true;
+        }
+        bool keeperOfAltTeam(const uint8_t *rdram, uint32_t p)
+        {
+            if (!isRecord(p) || (p - kPlayers) % kPlayerSize != 0u)
+                return false;
+            const uint32_t id = rdram[p];
+            return (id == 1u || id == 12u) && g_teamKind[(id - 1u) / 11u] == TeamKind::Alt;
+        }
+        // after 0x9E02F0 for an alternative team's keeper, in open play: the policy's aim and commands replace what
+        // the keeper's own code (0xC567F0) wrote, before the class handler reads them
+        uint64_t g_keeperOverrides = 0;
+        void keeperAfterRestartStep(uint8_t *rdram)
+        {
+            const uint32_t p = g_call.a0 & (kRam - 1u);
+            if (!keeperOfAltTeam(rdram, p) || rdram[0x00591F24u] != 0u)
+                return;
+            const int team = (rdram[p] - 1) / 11;
+            const Intent &in = g_altOut[team][0];
+            std::memcpy(rdram + p + 0x6Cu, &in.aimX, 4);
+            std::memcpy(rdram + p + 0x70u, &in.aimZ, 4);
+            std::memcpy(rdram + p + 0xB0u, &in.buttons, 4);
+            std::memcpy(rdram + p + 0xB4u, &in.pressed, 4);
+            ++g_keeperOverrides;
+            ++g_altSt.asked[rdram[p]];
+        }
+        void altReport()
+        {
+            std::fprintf(stderr, "[aiapi:alt] keeper overrides after 0x9E02F0: %llu\n", (unsigned long long)g_keeperOverrides);
+            std::string s;
+            char b[32];
+            for (int id = 1; id <= 22; ++id)
+                if (g_altSt.asked[id])
+                    std::snprintf(b, sizeof(b), " %d:%llu", id, (unsigned long long)g_altSt.asked[id]), s += b;
+            std::fprintf(stderr, "[aiapi:alt] decides %llu, intents applied %llu; per player%s\n", (unsigned long long)g_altSt.decides,
+                         (unsigned long long)g_altSt.applied, s.c_str());
+            std::fprintf(stderr, "[aiapi:alt] new last-touch players seen at the policy's decisions: home %llu, away %llu; "
+                                 "of which after a team-mate's touch: home %llu, away %llu\n",
+                         (unsigned long long)g_altSt.touches[0], (unsigned long long)g_altSt.touches[1],
+                         (unsigned long long)g_altSt.kept[0], (unsigned long long)g_altSt.kept[1]);
+            for (int t = 0; t < 2; ++t)
+                if (g_alt[t])
+                {
+                    char b[256];
+                    g_alt[t]->report(b, sizeof(b));
+                    std::fprintf(stderr, "[aiapi:alt] team %d policy %s: %s\n", t, g_alt[t]->name(), b);
+                }
+        }
+
+        void refReport()
+        {
+            altReport();
+            std::fprintf(stderr,
+                         "[aiapi:ref] calls %llu routed %llu, bytes undone %llu, intents that changed the record %llu, conflicts %llu, "
+                         "calls with bytes outside the boundary %llu (bytes %llu)\n",
+                         (unsigned long long)g_ref.calls, (unsigned long long)g_ref.routed, (unsigned long long)g_ref.bytesUndone,
+                         (unsigned long long)g_ref.intentChanged, (unsigned long long)g_ref.conflicts,
+                         (unsigned long long)g_ref.uncoveredCalls, (unsigned long long)g_ref.uncoveredBytes);
+            for (const auto &[v, n] : g_ref.buttons)
+                std::fprintf(stderr, "[aiapi:ref] buttons 0x%08X calls %llu\n", v, (unsigned long long)n);
+            for (const auto &[v, n] : g_ref.pressed)
+                std::fprintf(stderr, "[aiapi:ref] pressed 0x%08X calls %llu\n", v, (unsigned long long)n);
+            for (const auto &[a, n] : g_ref.uncovered)
+                if (a & 0x80000000u)
+                    std::fprintf(stderr, "[aiapi:ref] outside the boundary: record +0x%03X calls %llu\n", a & 0xFFFu, (unsigned long long)n);
+                else
+                    std::fprintf(stderr, "[aiapi:ref] outside the boundary: 0x%08X calls %llu\n", a, (unsigned long long)n);
+        }
+
+        void clearCall()
+        {
+            for (const Byte &b : g_written)
+                if (b.addr & 0x70000000u)
+                    g_sprMark[b.addr & (kSpr - 1u)] = 0;
+                else
+                    g_mark[b.addr] = 0;
+            for (uint32_t a : g_foreign)
+                g_mark[a] = 0;
+            g_sprMark.fill(0);
+            g_written.clear();
+            g_foreign.clear();
+            g_call = Call{};
+        }
+
+        void finishCall(uint8_t *rdram, PS2Runtime *rt)
+        {
+            endSegment(rdram, rt->memory().getScratchpad());
+            Stats &st = g_w[g_call.w].st;
+            if (st.minStack != 0xFFFFFFFFu)
+                st.stackDeepest = std::max<uint64_t>(st.stackDeepest, (g_call.sp & (kRam - 1u)) - st.minStack), st.minStack = 0xFFFFFFFFu;
+            if (g_mode == Mode::Map)
+                recordMap(rdram);
+            else if (g_mode == Mode::Ref && g_w[g_call.w].addr == 0x0096F290u)
+                routeThroughApi(rdram, rt);
+            else if (g_mode == Mode::Ref && g_w[g_call.w].addr == 0x009E02F0u)
+                keeperAfterRestartStep(rdram);
+            clearCall();
+        }
+
+        // the wrapper of a watched function
+        void enter(int w, uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+        {
+            Watched &W = g_w[w];
+            if (g_call.active)
+            {
+                ++W.st.nested;
+                W.orig(rdram, ctx, rt);
+                return;
+            }
+            if (W.addr == 0x0096F290u && g_mode == Mode::Ref && routeOutside(rdram, ctx, rt, W))
+                return;
+            bool light = false;
+            if (W.addr == 0x009E02F0u && g_mode == Mode::Ref)
+            {
+                // the keeper (and a restart's taker) decide inside 0x9E02F0, the restart step (mixed: it also moves
+                // them): only an alternative team's keeper is followed, to override its outputs when it returns
+                const uint32_t p = GPR_U32(ctx, 4) & (kRam - 1u);
+                if (!keeperOfAltTeam(rdram, p))
+                {
+                    W.orig(rdram, ctx, rt);
+                    return;
+                }
+                light = true;
+            }
+            Stats &st = W.st;
+            ++st.calls;
+            g_call.active = true;
+            g_call.light = light;
+            g_call.w = w;
+            g_call.ra = GPR_U32(ctx, 31);
+            g_call.sp = spOf(ctx);
+            g_call.a0 = GPR_U32(ctx, 4);
+            const uint32_t p = g_call.a0 & (kRam - 1u);
+            ++st.setPiece[rdram[0x00591F24u]];
+            if (p >= kPlayers && p < kPlayers + kPlayerSize * kPlayerCount)
+            {
+                ++st.cls[rdram[p + 0x16u]];
+                ++st.decision[rdram[p + 0x1DDu]];
+                ++st.mode[rdram[p + 0x47u]];
+            }
+            if (g_mode != Mode::Reads && !g_call.light)
+            {
+                const uint8_t *spr = rt->memory().getScratchpad();
+                std::memcpy(g_base.get(), rdram, kRam);
+                std::memcpy(g_sprBase.get(), spr, kSpr);
+            }
+            W.orig(rdram, ctx, rt);
+            if (ctx->pc == g_call.ra && spOf(ctx) == g_call.sp)
+            {
+                ++st.direct;
+                finishCall(rdram, rt);
+            }
+            else
+                onSchedulerReturn(rdram, ctx, rt);
+        }
+        template <int I>
+        void slot(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+        {
+            enter(I, rdram, ctx, rt);
+        }
+        template <int... I>
+        constexpr std::array<Fn, sizeof...(I)> slots(std::integer_sequence<int, I...>)
+        {
+            return {&slot<I>...};
+        }
+        constexpr auto kSlots = slots(std::make_integer_sequence<int, kMaxWatch>{});
+
+        // ------------------------------------------------------------------------------------------- report
+        void printRanges(const char *fn, const char *kind, const std::unordered_map<uint32_t, uint64_t> &m)
+        {
+            std::map<uint32_t, uint64_t> s(m.begin(), m.end());
+            auto it = s.begin();
+            while (it != s.end())
+            {
+                const uint32_t lo = it->first;
+                uint32_t hi = lo;
+                uint64_t mx = it->second, mn = it->second;
+                auto jt = std::next(it);
+                while (jt != s.end() && jt->first <= hi + 4u) // (gaps of up to 3 bytes joined)
+                {
+                    hi = jt->first;
+                    mx = std::max(mx, jt->second), mn = std::min(mn, jt->second);
+                    ++jt;
+                }
+                std::fprintf(stderr, "[aiapi:map] %s %s 0x%08X..0x%08X (%u bytes) calls %llu..%llu\n", fn, kind, lo, hi,
+                             hi - lo + 1u, (unsigned long long)mn, (unsigned long long)mx);
+                it = jt;
+            }
+        }
+        void printHist(const char *fn, const char *name, const std::array<uint64_t, 256> &h)
+        {
+            std::string s;
+            char b[32];
+            for (int i = 0; i < 256; ++i)
+                if (h[i])
+                    std::snprintf(b, sizeof(b), " %d:%llu", i, (unsigned long long)h[i]), s += b;
+            std::fprintf(stderr, "[aiapi:map] %s %s%s\n", fn, name, s.c_str());
+        }
+
+        // ------------------------------------------------------------------------------------------- reads mode
+        std::unordered_map<uint64_t, uint64_t> g_access; // guest pc<<40 | context<<32 | store<<31 | size code<<28 | addr
+        int sizeCode(uint32_t n) { return n == 1 ? 0 : n == 2 ? 1 : n == 4 ? 2 : n == 8 ? 3 : 4; }
+        void readsReport()
+        {
+            const char *path = std::getenv("PES6_AIAPI_OUT");
+            FILE *f = path && *path ? std::fopen(path, "w") : stderr;
+            if (!f)
+                f = stderr;
+            // a player record's bytes are reported by offset (all 23 records together): R+0xOFF
+            std::map<std::tuple<uint32_t, int, int, int, uint32_t>, uint64_t> agg;
+            for (const auto &[k, n] : g_access)
+            {
+                const uint32_t pc = uint32_t(k >> 40);
+                const int ctxw = int((k >> 32) & 0xFFu), st = int((k >> 31) & 1u), sz = int((k >> 28) & 7u);
+                uint32_t a = uint32_t(k & 0x0FFFFFFFu);
+                if (isRecord(a))
+                    a = 0x80000000u | ((a - kPlayers) % kPlayerSize);
+                agg[{pc, ctxw, st, sz, a}] += n;
+            }
+            for (const auto &[k, n] : agg)
+            {
+                const auto &[pc, ctxw, st, sz, a] = k;
+                const char *where = ctxw == 255 ? "out" : ctxw == 254 ? "stopped" : nullptr;
+                char wb[16];
+                if (!where)
+                    std::snprintf(wb, sizeof(wb), "%X", g_w[ctxw].addr), where = wb;
+                if (a & 0x80000000u)
+                    std::fprintf(f, "[aiapi:reads] %X %s %s %d R+0x%03X %llu\n", pc, where, st ? "W" : "R", 1 << sz,
+                                 a & 0xFFFu, (unsigned long long)n);
+                else
+                    std::fprintf(f, "[aiapi:reads] %X %s %s %d 0x%08X %llu\n", pc, where, st ? "W" : "R", 1 << sz, a,
+                                 (unsigned long long)n);
+            }
+            if (f != stderr)
+                std::fclose(f);
+        }
+
+        void censusReport();
+        void finalReport()
+        {
+            if (g_mode == Mode::Ref)
+                refReport();
+            if (g_mode == Mode::Reads)
+                readsReport();
+            if (g_mode != Mode::Map)
+                return;
+            censusReport();
+            for (int w = 0; w < g_nw; ++w)
+            {
+                const Watched &W = g_w[w];
+                const Stats &st = W.st;
+                char fn[16];
+                std::snprintf(fn, sizeof(fn), "%X", W.addr);
+                std::fprintf(stderr,
+                             "[aiapi:map] %s calls %llu (whole %llu, after stops %llu; stops %llu), nested %llu, foreign bytes %llu, "
+                             "conflicts %llu, deepest stack byte %llu below the entry sp%s\n",
+                             fn, (unsigned long long)st.calls, (unsigned long long)st.direct, (unsigned long long)st.afterStops,
+                             (unsigned long long)st.stops, (unsigned long long)st.nested, (unsigned long long)st.foreignBytes,
+                             (unsigned long long)st.conflicts, (unsigned long long)st.stackDeepest, g_call.active ? " (one call still open)" : "");
+                for (uint32_t o = 0; o < kPlayerSize; ++o)
+                    if (st.own[o] || st.other[o])
+                        std::fprintf(stderr, "[aiapi:map] %s player +0x%03X own %llu other %llu\n", fn, o,
+                                     (unsigned long long)st.own[o], (unsigned long long)st.other[o]);
+                printRanges(fn, "ram", st.ram);
+                printRanges(fn, "spr", st.spr);
+                printHist(fn, "setpiece", st.setPiece);
+                printHist(fn, "class", st.cls);
+                printHist(fn, "decision", st.decision);
+                printHist(fn, "controller", st.mode);
+            }
+        }
+
+        // ------------------------------------------------------------------------------------------- call census
+        // PES6_AIAPI_CENSUS=<lo>-<hi> (map mode): every table entry in [lo, hi) counts its dispatches inside a watched
+        // call and outside (the dynamic call tree of the decision layer vs the rest)
+        uint32_t g_censusLo = 0, g_censusHi = 0;
+        std::unordered_map<uint32_t, Fn> g_censusOrig;
+        std::unordered_map<uint32_t, std::array<uint64_t, 2>> g_census;
+        void censusThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+        {
+            const uint32_t a = ctx->pc;
+            const auto it = g_censusOrig.find(a);
+            if (it == g_censusOrig.end())
+            {
+                rt->requestStop();
+                return;
+            }
+            ++g_census[a][g_call.active ? 0 : 1];
+            it->second(rdram, ctx, rt);
+        }
+        void censusWrap()
+        {
+            if (!g_censusHi)
+                return;
+            for (uint32_t a = g_censusLo & ~3u; a < g_censusHi; a += 4u)
+            {
+                if (!inTable(a))
+                    continue;
+                Fn &e = slotOf(a);
+                if (e != nullptr && e != &censusThunk)
+                {
+                    g_censusOrig[a] = e;
+                    e = &censusThunk;
+                }
+            }
+        }
+        void censusReport()
+        {
+            std::map<uint32_t, std::array<uint64_t, 2>> s(g_census.begin(), g_census.end());
+            for (const auto &[a, n] : s)
+                std::fprintf(stderr, "[aiapi:census] %X in %llu out %llu\n", a, (unsigned long long)n[0], (unsigned long long)n[1]);
+        }
+
+        void hookAll()
+        {
+            censusWrap();
+            for (int w = 0; w < g_nw; ++w)
+            {
+                Watched &W = g_w[w];
+                if (!inTable(W.addr))
+                    continue;
+                Fn cur = slotOf(W.addr);
+                if (cur && cur != kSlots[w])
+                {
+                    W.orig = cur;
+                    slotOf(W.addr) = kSlots[w];
+                }
+            }
+        }
+    }
+
+    // the trace build's entry points (ai_api_trace.h); in the normal build nobody calls them
+    uint8_t g_traceBlocks[(32u << 20) / 256u / 8u];
+    void traceAccess(uint32_t pc, uint32_t addr, uint32_t size, bool store)
+    {
+        if (g_mode != Mode::Reads)
+            return;
+        const uint64_t ctxw = g_call.active ? (g_call.stopped ? 254u : uint64_t(g_call.w)) : 255u;
+        ++g_access[(uint64_t(pc & 0x00FFFFFFu) << 40) | (ctxw << 32) | (uint64_t(store) << 31) | (uint64_t(sizeCode(size)) << 28) | (addr & 0x01FFFFFFu)];
+    }
+
+    void install(PS2Runtime &runtime)
+    {
+        const char *m = std::getenv("PES6_AIAPI");
+        if (!m || !*m || std::strcmp(m, "0") == 0)
+            return;
+        if (std::strcmp(m, "map") == 0)
+            g_mode = Mode::Map;
+        else if (std::strcmp(m, "ref") == 0)
+        {
+            g_mode = Mode::Ref;
+            const char *t = std::getenv("PES6_AIAPI_TEAMS");
+            std::string list = t && *t ? t : "ref:ref";
+            for (int team = 0; team < 2; ++team)
+            {
+                const size_t c = list.find(':');
+                const std::string k = team == 0 ? list.substr(0, c) : (c == std::string::npos ? list : list.substr(c + 1));
+                if (k == "game")
+                    g_teamKind[team] = TeamKind::Game;
+                else if (k != "ref")
+                {
+                    g_alt[team] = makePolicy(k.c_str());
+                    if (g_alt[team])
+                        g_teamKind[team] = TeamKind::Alt;
+                    else
+                        std::fprintf(stderr, "[aiapi] unknown policy %s: the reference policy drives team %d\n", k.c_str(), team);
+                }
+            }
+            if (const char *e = std::getenv("PES6_AIAPI_LOG"))
+                g_traceEvery = std::strtoull(e, nullptr, 10);
+        }
+        else if (std::strcmp(m, "reads") == 0)
+        {
+            g_mode = Mode::Reads;
+            const char *r = std::getenv("PES6_AIAPI_RANGES");
+            std::string list = r && *r ? r : "58e5b0-591a30,591b00-592980,592980-59fb80,5a0b90-5a2000,cb5200-cb5c00,ccbd00-ccbd20,390e00-397000,376a98-376aa8,3ea770-3ea780";
+            size_t pos = 0;
+            while (pos < list.size())
+            {
+                const size_t c = list.find(',', pos);
+                unsigned lo = 0, hi = 0;
+                if (std::sscanf(list.substr(pos, c == std::string::npos ? std::string::npos : c - pos).c_str(), "%x-%x", &lo, &hi) == 2)
+                    for (uint32_t a = lo & ~0xFFu; a < hi && a < kRam; a += 256u)
+                        g_traceBlocks[a >> 11] |= uint8_t(1u << ((a >> 8) & 7u));
+                if (c == std::string::npos)
+                    break;
+                pos = c + 1;
+            }
+        }
+        else
+        {
+            std::fprintf(stderr, "[aiapi] unknown PES6_AIAPI=%s (map, ref, reads)\n", m);
+            return;
+        }
+        g_rt = &runtime;
+        const char *f = std::getenv("PES6_AIAPI_FNS");
+        std::string list = f && *f ? f : (g_mode == Mode::Ref ? "96f290,9e02f0" : "96f290");
+        size_t pos = 0;
+        while (pos <= list.size() && g_nw < kMaxWatch)
+        {
+            const size_t c = list.find(',', pos);
+            const std::string item = list.substr(pos, c == std::string::npos ? std::string::npos : c - pos);
+            const uint32_t a = uint32_t(std::strtoul(item.c_str(), nullptr, 16));
+            if (a)
+                g_w[g_nw++].addr = a;
+            if (c == std::string::npos)
+                break;
+            pos = c + 1;
+        }
+        if (const char *c = std::getenv("PES6_AIAPI_CENSUS"))
+            std::sscanf(c, "%x-%x", &g_censusLo, &g_censusHi);
+        buildBoundary();
+        g_base.reset(new uint8_t[kRam]);
+        g_stop.reset(new uint8_t[kRam]);
+        g_sprBase.reset(new uint8_t[kSpr]);
+        g_sprStop.reset(new uint8_t[kSpr]);
+        g_mark.reset(new uint8_t[kRam]());
+        std::fprintf(stderr, "[aiapi] mode %s, %d watched functions\n", m, g_nw);
+        std::atexit(finalReport);
+    }
+
+    void onImageActivated(PS2Runtime &runtime, const char *image)
+    {
+        (void)runtime;
+        if (g_mode == Mode::Off || std::strcmp(image, "game") != 0)
+            return;
+        hookAll();
+    }
+}

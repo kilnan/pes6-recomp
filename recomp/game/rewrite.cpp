@@ -1,6 +1,8 @@
 // Phase 4 rewrites: registry, switches, the replacement wrapper and the differential check (docs/REWRITE.md).
 #include "rewrite.h"
 
+#include "ai_api.h"
+
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
 
@@ -878,6 +880,7 @@ namespace pes6::rewrite
 
     void installRewrites(PS2Runtime &runtime)
     {
+        aiapi::install(runtime); // the AI API (docs/AI_API.md): its own switch, PES6_AIAPI
         const Selection run = parse("PES6_REWRITE"), check = parse("PES6_REWRITE_VERIFY");
         if (!run.any() && !check.any())
             return;
@@ -940,5 +943,6 @@ namespace pes6::rewrite
             e.orig = runtime.lookupFunction(e.r.addr); // the overlay's function just written into the table
             runtime.replaceFunction(e.r.addr, kSlotFns[i]);
         }
+        aiapi::onImageActivated(runtime, image); // on top of the rewrites
     }
 }

@@ -6,6 +6,10 @@ Risposta alla domanda "quanto manca per mettere le mani sull'AI e avere un'AI al
 `recomp/game/mod_ai.cpp` (**non** nella build normale, §5). [F] = misurato/verificato, [I] = dedotto dal codice,
 [?] = aperto. (Doc in italiano su richiesta esplicita del brief.)
 
+**Seguito (5/12): `docs/AI_API.md`** — il confine fra decidere ed eseguire misurato su una partita intera, un'API vera
+(`Observation`/`Intent`/`Policy`, `PES6_AIAPI`) con l'AI del gioco come policy di riferimento (`[statehash]` identico) e
+una policy alternativa che muove tutti gli 11. Il pad virtuale qui sotto resta un prototipo.
+
 **In breve.** Un'AI alternativa che gioca *attraverso un pad virtuale* è fattibile **subito**: il prototipo di questa
 sessione guida un giocatore con una policy C++ banale in una partita headless deterministica (§5). Sostituire
 *l'intelligenza* del gioco dentro l'AI originale (decisioni, posizionamento, tattica) invece **non** è vicino: abbiamo
