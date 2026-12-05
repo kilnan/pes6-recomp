@@ -78,7 +78,7 @@ namespace pes6::aiapi
             Fn orig = nullptr;
             Stats st;
         };
-        constexpr int kMaxWatch = 16;
+        constexpr int kMaxWatch = 24;
         std::array<Watched, kMaxWatch> g_w;
         int g_nw = 0;
 
@@ -431,7 +431,7 @@ namespace pes6::aiapi
         void observe(const uint8_t *rdram, Observation &o)
         {
             auto rd = [&](uint32_t a, auto &v) { std::memcpy(&v, rdram + (a & (kRam - 1u)), sizeof(v)); };
-            o.tick = g_ticks;
+            o.tick = g_rt ? g_rt->eeScheduler().currentVSyncTick() : g_ticks; // (the vblank)
             rd(0x00591F24u, o.match.setPiece);
             rd(0x00591E18u, o.match.owner);
             rd(0x00591E4Cu, o.match.feetOwner);
@@ -612,6 +612,11 @@ namespace pes6::aiapi
             uint8_t last = 0, prevSp = 0;
             float prevBallX = 0;
             uint64_t goals[2] = {};
+            // shots on target faced (by the defending team, AI_API.md §13): the ball heading between the posts and under
+            // the bar within ~1.4 s; outcome: a save (the defending keeper touches it), a goal, or something else
+            uint64_t shotsFaced[2] = {}, saves[2] = {}, conceded[2] = {}, shotOther[2] = {};
+            int shotTeam = -1;
+            uint64_t shotUntil = 0;
         } g_ms;
         uint64_t g_msVb = ~0ull;
         void matchStats(const uint8_t *rdram, uint64_t vb)
@@ -644,6 +649,50 @@ namespace pes6::aiapi
                 return;
             ++g_ms.inPlay;
             const uint8_t f = rdram[0x00591E4Cu], l = rdram[0x00591E57u];
+            if (ball)
+            {
+                float bp[3], vy;
+                int32_t spd;
+                uint16_t dir;
+                std::memcpy(bp, rdram + ball + 0x10u, 12);
+                std::memcpy(&vy, rdram + ball + 0x30u, 4);
+                std::memcpy(&spd, rdram + ball + 0x50u, 4);
+                std::memcpy(&dir, rdram + ball + 0x58u, 2);
+                if (g_ms.shotTeam >= 0)
+                {
+                    const uint32_t k = memberRec(rdram, g_ms.shotTeam, 0);
+                    if (k && (l == rdram[k] || f == rdram[k]))
+                        ++g_ms.saves[g_ms.shotTeam], g_ms.shotTeam = -1;
+                    else if (std::fabs(bp[0]) > 13465.0f && std::fabs(bp[2]) < 930.0f)
+                        ++g_ms.conceded[g_ms.shotTeam], g_ms.shotTeam = -1;
+                    else if (vb > g_ms.shotUntil || (f >= 1u && f <= 22u))
+                        ++g_ms.shotOther[g_ms.shotTeam], g_ms.shotTeam = -1;
+                }
+                if (g_ms.shotTeam < 0 && spd > 1500 && (f < 1u || f > 22u))
+                {
+                    const float a = float(dir) * (6.2831853f / 65536.0f), v = float(spd) / 216.0f;
+                    const float vx = std::cos(a) * v, vz = -std::sin(a) * v;
+                    const float line = vx > 0 ? 13465.0f : -13465.0f;
+                    const float t = std::fabs(vx) > 1.0f ? (line - bp[0]) / vx : -1.0f;
+                    if (t > 0.0f && t < 70.0f)
+                    {
+                        const float z = bp[2] + vz * t, y = bp[1] + vy / 216.0f * t + 0.5f * (225.0f / 216.0f) * t * t;
+                        if (std::fabs(z) < 1000.0f && y > -650.0f)
+                            for (int team = 0; team < 2; ++team)
+                                if (const uint32_t k = memberRec(rdram, team, 0))
+                                {
+                                    int16_t gd = 0;
+                                    std::memcpy(&gd, rdram + k + 0x14u, 2);
+                                    if (gd != 0 && (gd > 0) != (line > 0)) // (this team defends that goal)
+                                    {
+                                        ++g_ms.shotsFaced[team], g_ms.shotTeam = team, g_ms.shotUntil = vb + 90u;
+                                        if (l == rdram[k])
+                                            g_ms.shotTeam = -1, --g_ms.shotsFaced[team]; // (its own keeper's kick)
+                                    }
+                                }
+                    }
+                }
+            }
             if (f >= 1u && f <= 22u)
                 ++g_ms.poss[teamOfId(rdram, f)];
             if (l != g_ms.last && l >= 1u && l <= 22u)
@@ -669,6 +718,13 @@ namespace pes6::aiapi
                          (unsigned long long)g_ms.poss[1], (unsigned long long)g_ms.mates[0], (unsigned long long)g_ms.mates[1],
                          (unsigned long long)g_ms.lost[0], (unsigned long long)g_ms.lost[1], (unsigned long long)g_ms.goals[0],
                          (unsigned long long)g_ms.goals[1]);
+            std::fprintf(stderr,
+                         "[aiapi:match] keepers (team 0 / team 1): shots on target faced %llu / %llu, saved (keeper touch) %llu / %llu, "
+                         "crossed the line during the shot %llu / %llu, other (deflected, wide after all, a goal later) %llu / %llu; goals against %llu / %llu\n",
+                         (unsigned long long)g_ms.shotsFaced[0], (unsigned long long)g_ms.shotsFaced[1], (unsigned long long)g_ms.saves[0],
+                         (unsigned long long)g_ms.saves[1], (unsigned long long)g_ms.conceded[0], (unsigned long long)g_ms.conceded[1],
+                         (unsigned long long)g_ms.shotOther[0], (unsigned long long)g_ms.shotOther[1], (unsigned long long)g_ms.goals[1],
+                         (unsigned long long)g_ms.goals[0]);
         }
 
         // ------------------------------------------------------------------------------------------- the verbs' proof
@@ -810,6 +866,10 @@ namespace pes6::aiapi
             case 0x009DFC70u: return KeeperAsk::React;
             case 0x00C567F0u: return KeeperAsk::Point;
             case 0x009DFF20u: return KeeperAsk::Action;
+            case 0x00C51660u: return KeeperAsk::Hands;
+            case 0x00C3C0D0u: return KeeperAsk::Dive;
+            case 0x00C443E0u: return KeeperAsk::Claim;
+            case 0x00C4E110u: return KeeperAsk::Save;
             default: return KeeperAsk::Count;
             }
         }
@@ -894,9 +954,12 @@ namespace pes6::aiapi
             float x, z;
             std::memcpy(&x, rdram + self + 0xE0u, 4);
             std::memcpy(&z, rdram + self + 0xE8u, 4);
-            std::fprintf(g_cat, "K %llu id%u ask%d fn%X q%u c%u a%d sp%u pos%.0f,%.0f%s\n", (unsigned long long)vb, rdram[self], int(ask), g_w[g_call.w].addr,
-                         rdram[self + 0x4Au], rdram[self + 0x16u], int(int16_t(rdram[self + 0x18u] | rdram[self + 0x19u] << 8)), rdram[0x00591F24u], x, z,
-                         s.c_str());
+            uint16_t hd, h10c;
+            std::memcpy(&hd, rdram + self + 0x26u, 2);
+            std::memcpy(&h10c, rdram + self + 0x10Cu, 2);
+            std::fprintf(g_cat, "K %llu id%u ask%d fn%X q%u c%u a%d sp%u pos%.0f,%.0f hd%u f%u%s\n", (unsigned long long)vb, rdram[self], int(ask),
+                         g_w[g_call.w].addr, rdram[self + 0x4Au], rdram[self + 0x16u], int(int16_t(rdram[self + 0x18u] | rdram[self + 0x19u] << 8)),
+                         rdram[0x00591F24u], x, z, hd, h10c, s.c_str());
         }
         // one routed call of a decision layer other than 0x96F290 (the keeper's, the restart takers'): the original ran;
         // its outputs are captured, every byte it changed is undone, the policy answers through the API and the API
@@ -1002,6 +1065,10 @@ namespace pes6::aiapi
         void keeperReport()
         {
             std::fprintf(stderr,
+                         "[aiapi:keeper] action choosers (0x9DFF20 executed, AI_API.md §13): hands %llu dive %llu claim %llu save %llu\n",
+                         (unsigned long long)g_kst.calls[int(KeeperAsk::Hands)], (unsigned long long)g_kst.calls[int(KeeperAsk::Dive)],
+                         (unsigned long long)g_kst.calls[int(KeeperAsk::Claim)], (unsigned long long)g_kst.calls[int(KeeperAsk::Save)]);
+            std::fprintf(stderr,
                          "[aiapi:keeper] calls stance %llu react %llu point %llu action %llu, routed %llu, bytes undone %llu, intents that changed "
                          "the record %llu, conflicts %llu, calls with bytes outside the boundary %llu (bytes %llu); alternative-policy answers %llu\n",
                          (unsigned long long)g_kst.calls[0], (unsigned long long)g_kst.calls[1], (unsigned long long)g_kst.calls[2],
@@ -1026,12 +1093,53 @@ namespace pes6::aiapi
         };
         TeamKind g_teamKind[2] = {TeamKind::Ref, TeamKind::Ref};
         std::unique_ptr<Policy> g_alt[2];
+
         struct AltStats
         {
             uint64_t asked[23] = {}, decides = 0, applied = 0, touches[2] = {}, kept[2] = {}, restartCalls = 0, holderAsked = 0, holderTicks = 0, padAsked = 0, padHolder = 0;
             uint8_t lastTouch = 0;
         } g_altSt;
         uint32_t g_lastAsk[2] = {0, 0};
+
+        // PES6_AIAPI_VS=<policy> (AI_API.md §15): "the CPU opponent is our policy". Every tick the teams with a human pad
+        // (a pad cursor 0x592800 in use whose team +1 is the team, GAME_PLAYERS.md; or the pad path 0x99E470 asked for
+        // one of its players in the last 50 ticks) are left to the game untouched; the others are driven by the policy.
+        bool g_vs = false;
+        uint64_t g_vsVb = ~0ull, g_padSeenVb[2] = {0, 0};
+        bool g_padSeen[2] = {false, false};
+        uint64_t g_vsTicks[2][2] = {}; // [team][0 = the game (human), 1 = the policy]
+        uint64_t g_vsSwitches = 0;
+        void vsRefresh(const uint8_t *rdram, uint64_t vb)
+        {
+            if (!g_vs || vb == g_vsVb)
+                return;
+            g_vsVb = vb;
+            bool human[2] = {false, false};
+            for (uint32_t c = 0; c < 8u; ++c)
+            {
+                const uint32_t e = 0x00592800u + c * 0x28u;
+                if (rdram[e] != 0xFFu)
+                    human[rdram[e + 1u] & 1u] = true;
+            }
+            for (int t = 0; t < 2; ++t)
+            {
+                if (g_padSeen[t] && vb <= g_padSeenVb[t] + 50u)
+                    human[t] = true;
+                const TeamKind k = human[t] ? TeamKind::Game : TeamKind::Alt;
+                if (k != g_teamKind[t])
+                {
+                    g_teamKind[t] = k;
+                    if (++g_vsSwitches <= 64u)
+                        std::fprintf(stderr, "[aiapi:vs] vb %llu: team %d (+0x12) %s\n", (unsigned long long)vb, t,
+                                     human[t] ? "has a human pad: the game's own control" : "has no human pad: driven by the policy");
+                }
+                ++g_vsTicks[t][human[t] ? 0 : 1];
+            }
+            if (vb % 3000u == 0u) // (a progress line for the app's log)
+                std::fprintf(stderr, "[aiapi:vs] vb %llu: policy ticks team 0 %llu team 1 %llu; team decisions %llu, keeper answers %llu, restart answers %llu\n",
+                             (unsigned long long)vb, (unsigned long long)g_vsTicks[0][1], (unsigned long long)g_vsTicks[1][1],
+                             (unsigned long long)g_altSt.decides, (unsigned long long)g_kst.alt, (unsigned long long)g_rst.alt);
+        }
         uint64_t g_lastVb[2] = {~0ull, ~0ull};
         Intent g_altOut[2][11];
         uint64_t g_traceEvery = 0, g_nextTrace = 0;
@@ -1193,6 +1301,10 @@ namespace pes6::aiapi
         }
         void altReport()
         {
+            if (g_vs)
+                std::fprintf(stderr, "[aiapi:vs] ticks team 0: game %llu policy %llu; team 1: game %llu policy %llu; switches %llu\n",
+                             (unsigned long long)g_vsTicks[0][0], (unsigned long long)g_vsTicks[0][1], (unsigned long long)g_vsTicks[1][0],
+                             (unsigned long long)g_vsTicks[1][1], (unsigned long long)g_vsSwitches);
             std::fprintf(stderr, "[aiapi:alt] pad path answered by the policy %llu (with the ball %llu)\n", (unsigned long long)g_altSt.padAsked,
                          (unsigned long long)g_altSt.padHolder);
             std::fprintf(stderr, "[aiapi:alt] policy calls during restarts: %llu; "
@@ -1213,7 +1325,7 @@ namespace pes6::aiapi
             for (int t = 0; t < 2; ++t)
                 if (g_alt[t])
                 {
-                    char b[256];
+                    char b[1024];
                     g_alt[t]->report(b, sizeof(b));
                     std::fprintf(stderr, "[aiapi:alt] team %d policy %s: %s\n", t, g_alt[t]->name(), b);
                 }
@@ -1262,7 +1374,11 @@ namespace pes6::aiapi
             case KeeperAsk::Stance: AIAPI_KVERB_STANCE(X) break;
             case KeeperAsk::React: AIAPI_KVERB_REACT(X) break;
             case KeeperAsk::Point: AIAPI_KVERB_POINT(X) break;
-            case KeeperAsk::Action: AIAPI_KVERB_ACTION(X) break;
+            case KeeperAsk::Action:
+            case KeeperAsk::Hands:
+            case KeeperAsk::Dive:
+            case KeeperAsk::Claim:
+            case KeeperAsk::Save: AIAPI_KVERB_ACTION(X) break;
             default: break;
             }
 #undef X
@@ -1353,9 +1469,9 @@ namespace pes6::aiapi
             restartReport();
             if (g_keeperVerbs)
             {
-                static const char *const kn[] = {"hold", "stance", "act", "react", "point", "no-action", "start-action"};
+                static const char *const kn[] = {"hold", "stance", "act", "react", "point", "no-action", "start-action", "stop-chain"};
                 static const char *const rn[] = {"hold", "throw-in", "goal-kick", "placed-aim", "first-time", "set-piece"};
-                layerVerbsReport("keeper-verbs", g_kvst, kn, 7);
+                layerVerbsReport("keeper-verbs", g_kvst, kn, 8);
                 layerVerbsReport("restart-verbs", g_rvst, rn, 6);
             }
             altReport();
@@ -1438,8 +1554,29 @@ namespace pes6::aiapi
                 W.orig(rdram, ctx, rt);
                 return;
             }
+            if (g_vs)
+                vsRefresh(rdram, rt->eeScheduler().currentVSyncTick());
             if (W.addr == 0x0096F290u && g_mode == Mode::Ref && routeOutside(rdram, ctx, rt, W))
                 return;
+            if (W.addr == 0x0099E470u && g_mode == Mode::Ref && g_vs)
+            {
+                // a human pad drives one of this team's players: the team is the game's (never answered by the policy)
+                const uint32_t p = GPR_U32(ctx, 4) & (kRam - 1u);
+                if (isRecord(p) && (p - kPlayers) % kPlayerSize == 0u)
+                {
+                    const int t = rdram[p + 0x12u] & 1;
+                    g_padSeen[t] = true, g_padSeenVb[t] = rt->eeScheduler().currentVSyncTick();
+                    if (g_teamKind[t] != TeamKind::Game)
+                    {
+                        g_teamKind[t] = TeamKind::Game;
+                        if (++g_vsSwitches <= 64u)
+                            std::fprintf(stderr, "[aiapi:vs] vb %llu: team %d (+0x12) pad path asked: the game's own control\n",
+                                         (unsigned long long)g_padSeenVb[t], t);
+                    }
+                }
+                W.orig(rdram, ctx, rt);
+                return;
+            }
             if (W.addr == 0x0099E470u && g_mode == Mode::Ref)
             {
                 if (!routeOutside(rdram, ctx, rt, W, true))
@@ -1453,7 +1590,10 @@ namespace pes6::aiapi
                 // 0x9DFC70, nested); the set-piece code only outside 0x96F290 (inside, it passes through above)
                 const uint32_t p = GPR_U32(ctx, 4) & (kRam - 1u), ra = GPR_U32(ctx, 31);
                 const bool keeperFn = keeperAskOf(W.addr) != KeeperAsk::Count;
-                const bool ok = isRecord(p) && (p - kPlayers) % kPlayerSize == 0u && (!keeperFn || (ra >= 0x009E02F0u && ra < 0x009E1BD0u));
+                // (the action choosers, §13: only from 0x9DFF20, which is then executed as it is)
+                const bool chooser = keeperFn && keeperAskOf(W.addr) > KeeperAsk::Action;
+                const bool fromStep = chooser ? (ra >= 0x009DFF20u && ra < 0x009E0200u) : (ra >= 0x009E02F0u && ra < 0x009E1BD0u);
+                const bool ok = isRecord(p) && (p - kPlayers) % kPlayerSize == 0u && (!keeperFn || fromStep);
                 const int team = ok ? rdram[p + 0x12u] & 1 : 0;
                 if (!ok || g_teamKind[team] == TeamKind::Game)
                 {
@@ -1693,9 +1833,29 @@ namespace pes6::aiapi
     void install(PS2Runtime &runtime)
     {
         const char *m = std::getenv("PES6_AIAPI");
-        if (!m || !*m || std::strcmp(m, "0") == 0)
+        const char *vs = std::getenv("PES6_AIAPI_VS");
+        if ((!m || !*m || std::strcmp(m, "0") == 0) && vs && *vs && std::strcmp(vs, "0") != 0 && std::strcmp(vs, "game") != 0)
+        {
+            // the opponent switch (AI_API.md §15): the policy on every team without a human pad, decided each tick
+            for (int team = 0; team < 2; ++team)
+                if (!(g_alt[team] = makePolicy(vs)))
+                {
+                    std::fprintf(stderr, "[aiapi] PES6_AIAPI_VS=%s: unknown policy, the game's AI plays\n", vs);
+                    return;
+                }
+            g_vs = true;
+            g_mode = Mode::Ref;
+            g_teamKind[0] = g_teamKind[1] = TeamKind::Game; // (until the first tick says otherwise)
+            m = "ref";
+            std::fprintf(stderr, "[aiapi] PES6_AIAPI_VS=%s: the teams without a human pad are driven by the policy\n", vs);
+        }
+        else if (!m || !*m || std::strcmp(m, "0") == 0)
             return;
-        if (std::strcmp(m, "map") == 0)
+        if (g_vs)
+        {
+            // (the opponent switch: ref mode with the teams set above; no reference team, nothing measured)
+        }
+        else if (std::strcmp(m, "map") == 0)
             g_mode = Mode::Map;
         else if (std::strcmp(m, "ref") == 0)
         {
@@ -1749,7 +1909,7 @@ namespace pes6::aiapi
         }
         g_rt = &runtime;
         const char *f = std::getenv("PES6_AIAPI_FNS");
-        std::string list = f && *f ? f : (g_mode == Mode::Ref ? "96f290,9bfeb0,9ddcf0,9df1f0,9dfc70,c567f0,9dff20,bef810,bf14f0,bf1590,961ab0,953400,944a50,949160,99e470" : "96f290");
+        std::string list = f && *f ? f : (g_mode == Mode::Ref ? "96f290,9bfeb0,9ddcf0,9df1f0,9dfc70,c567f0,c51660,c3c0d0,c443e0,c4e110,bef810,bf14f0,bf1590,961ab0,953400,944a50,949160,99e470" : "96f290");
         size_t pos = 0;
         while (pos <= list.size() && g_nw < kMaxWatch)
         {

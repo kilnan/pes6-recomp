@@ -1,4 +1,4 @@
-# L'API dell'AI: il confine misurato fra "decidere" ed "eseguire" (5/12; portiere e riprese §9-§10)
+# L'API dell'AI: il confine misurato fra "decidere" ed "eseguire" (5/12; portiere e riprese §9-§10; azioni del portiere §13, `basic` §14, nell'app §15, «Come provarla» in fondo)
 
 Obiettivo (brief del capo progetto): un'AI alternativa che controlla **tutti gli 11 giocatori** di una squadra (o entrambe)
 attraverso un'API vera, **senza pad virtuale e senza scorciatoie**. Il prototipo col pad (`docs/MOD_AI.md`) resta com'è.
@@ -502,9 +502,8 @@ Percorso di default: `tools/port_check.sh check base patch` con `work/harness-bu
 spento): **IDENTICO** (base: statehash e scene; patch: 376 = 376).
 
 Aperti:
-- il portiere della policy non fa azioni (tuffi, uscite, prese): il pacchetto `ActionStart` è catalogato e provato, ma
-  la presa (`0x9DFF20` → `0x284E60`) aggancia la palla dentro la domanda (mondo); da dividere ancora (decisione =
-  quale selettore e con che parametri, esecuzione = l'avvio e l'aggancio);
+- ~~il portiere della policy non fa azioni~~: fatto al §13 (`0x9DFF20` diviso: i quattro selettori sono la decisione,
+  l'aggancio e il 130→157 esecuzione; prova `ks_proof1` identica); aperto: il tuffo 137 scelto dalla policy (i moti);
 - il significato dei casi +0x4A, di `engaged`, di +0x228/+0x22E; calcio d'angolo e rigori non visti (§10.2);
 - §8 punti 2, 3, 5; punto 4 (il cursore del pad): primo passo in §12.
 
@@ -541,3 +540,144 @@ Aperti [?]: `0xA06F90` scrive +0xB0 dei giocatori col pad (52.064 scritture in `
 aiuto automatico dell'esecuzione che modifica i comandi dopo di noi, da misurare; il cambio del cursore resta del gioco
 (sceglie lui chi è nel modo pad); la strada (a) non è stata provata; determinismo della run col pad non ripetuto (quello
 della policy lo è, §10.4).
+
+## 13. Le azioni del portiere attraverso l'API: `0x9DFF20` diviso (5/12)
+
+**Cosa c'è dentro `0x9DFF20` [F: codice, `work/dis/game.dis`].** È uno smistatore di 0x2E0 byte: (a) se la classe è 130,
+un portiere CPU (`0x997EB0` = nessun cursore su di lui, `0xA07B40` = stato della partita) con `buttons` = 0x10000
+esatto (la risposta `act` di `Stance`) passa alla classe 157 ("pronto"); (b) se `+0x114` < 3072, la catena dei
+**quattro selettori**, in un ordine che dipende da chi ha la palla (`0x591E4C`) e dall'angolo fra il portiere e la
+palla (`0x9B30B0`); (c) se il portiere è il proprietario della palla (`0x591E18`, deciso dal contatto =
+esecuzione) **la palla gli viene attaccata** (`0x284E60`, `0x591E4C` = lui, `0x994560`, `0x284EA0`). (a) e (c) leggono
+risposte già date o lo stato del mondo: sono **esecuzione**. La decisione sono i selettori:
+
+| Domanda (`KeeperAsk`) | Funzione | Chiamate da `0x9DFF20` [F `ks_proof1`] | Classi che fa partire [F] |
+|---|---|---|---|
+| `Hands` | `0xC51660` (sempre il primo; ritorno 255 = ferma la catena senza azione) | 9.451 | 145 (il rilascio della palla dalle mani), 137, 173 |
+| `Dive` | `0xC3C0D0` (solo con l'angolo palla ≥ 104) | 1.067 | 137 (tuffo, il moto +0xA4 scelto qui; 147 nel codice) |
+| `Claim` | `0xC443E0` | 1.145 | 135/136 (passo, corsa sulla palla) |
+| `Save` | `0xC4E110` | 925 | **150** (tiri e palle alte: solo classe e azione 0, il resto lo fa il gestore della classe in `0x9E02F0`), 143, 140 |
+
+Prima la policy alternativa rispondeva a `Action` intera senza far girare `0x9DFF20`: anche l'aggancio (c) e il
+passaggio 130→157 (a) non giravano, quindi il suo portiere non poteva né prepararsi né tenere una palla presa.
+
+**Il nuovo confine.** Con `PES6_AIAPI=ref` la lista di default instrada i quattro selettori (solo se chiamati da
+`0x9DFF20`: ra in `0x9DFF20..0x9E0200`) al posto di `0x9DFF20`, che gira come esecuzione. Stesso `KeeperIntent`
+(il pacchetto `ActionStart` + il ritorno), stesso `routeLayer`; `9dff20` in `PES6_AIAPI_FNS` = il confine vecchio. I
+verbi delle azioni valgono per tutti e quattro (`kverbs::isActionAsk`) più `stopChain()` (il ritorno 255 di `Hands`).
+
+**La prova [F]** (`ks_proof1`, `PES6_AIAPI=ref PES6_AIAPI_VERBS=1 PES6_AIAPI_CAT`, la partita intera, 48 min):
+```
+[aiapi:keeper] action choosers (0x9DFF20 executed): hands 9451 dive 1067 claim 1145 save 925
+[aiapi:keeper] calls stance 28332 react 28332 point 60813 action 0, routed 130065, bytes undone 822793,
+               intents that changed the record 72309, conflicts 0, calls with bytes outside the boundary 0 (bytes 0)
+[aiapi:keeper-verbs] calls re-expressed through the verbs 130065: stance 28332 react 28332 point 60813 no-action 12236
+               start-action 108 stop-chain 244; re-encoded different 0
+[aiapi:ref] calls 167415 routed 167415, ..., calls with bytes outside the boundary 0 (bytes 0)
+```
+**`[statehash]` identico al riferimento su tutti i 1.257 campioni** (e i verbi con la palla 9.255 / delle riprese 536,
+0 diversi). Quindi l'aggancio della palla e il 130→157 sono esecuzione (girano fuori dall'API e lo stato resta
+identico) e i selettori sono tutta la decisione delle azioni.
+
+**I verbi del portiere ora** (`ai_api_keeper_verbs.h`): `stance(act)` (= "pronto": col bit 0x10000 esatto
+l'esecuzione porta il portiere CPU nella classe 157), `position(x, z)` (anche uscire: il punto sulla palla),
+`save()` (classe 150, azione 0, il resto del pacchetto com'è: il gestore della classe sceglie tuffo/presa/respinta),
+`startAction(ActionStart)` per qualunque altra classe catalogata (137 tuffo con il suo moto, 135/136, 145 rilascio),
+`noAction()`, `stopChain()`.
+
+**Il portiere della policy con le azioni** (`simple` e `basic` hanno lo stesso portiere, `decideKeeper`): la
+traiettoria della palla verso la propria linea (per vblank: velocità/216 lungo la direzione +0x58, y con +0x30/216 e
+gravità 225/216 [F: confrontata con le posizioni della palla tick per tick nel catalogo]); se attraversa la porta
+(|z| < 1.150, sotto la traversa) entro 45 tick è un **tiro**: `Point` sul punto di attraversamento, `stance(act)`
+entro 30 tick (pronto, 157), `save()` a uno dei selettori entro 18 tick (una volta per tiro); palla libera nella sua
+area più vicina a lui che a ogni avversario: `position` sulla palla (esce e la prende: l'aggancio è di `0x9DFF20`);
+un avversario solo con la palla nell'area (nessun compagno entro ~2,3 m dalla palla): esce sulla linea della palla
+fino a ~5 m (chiude lo specchio). Il tuffo 137 con il suo moto non è usato (i moti andrebbero scelti dalla policy: aperto).
+
+Stesso script, la squadra di casa (quella che la squadra 1 attacca: 52 tiri dell'AI del gioco), statistiche dell'host
+`[aiapi:match]` (tiro in porta = la palla diretta fra i pali entro ~1,4 s; parata = il portiere la tocca) [F]:
+
+| Portiere della squadra 0 | Tiri in porta subiti | Toccati dal portiere | Gol subiti |
+|---|---|---|---|
+| AI del gioco (`ks_proof1`, `ref:ref`) | 20 | 11 | 7 |
+| `simple` senza azioni (`kp_pad1`, §12) | – | – | 17 |
+| `basic` con le azioni (`bs_home1`: 14 `save()`, 466 tick di tiro, 948 di uscita) | 17 | 5 | 9 |
+
+Il portiere ora si prepara, para e trattiene (l'aggancio gira), esce sulle palle libere; para meno di quello del
+gioco (5 su 17 contro 11 su 20) [F]. Perché [I]: il gioco sceglie il tuffo 137 col suo moto (`Dive`) e reagisce prima
+(`Save` è chiesto solo in certe posizioni della catena), la policy affida tutto alla classe 150.
+
+## 14. Una policy da giocarci contro: `basic` (5/12)
+
+`recomp/game/ai_api_policy_basic.h` (portiere e riprese come `simple`, §10.4/§13). Tutto attraverso l'API: il punto
+di corsa dell'`Intent` senza la palla, i verbi con la palla, i verbi del portiere e delle riprese. Deterministica.
+- **Forma**: 4-4-2 in coordinate d'attacco; il blocco segue la palla in profondità (0,42 senza palla, 0,55 con) e
+  verso il suo lato; senza palla stretto (larghezza 0,68) e basso, con la palla largo e alto (+0,12); **una linea
+  difensiva** (i quattro alla stessa profondità, mai oltre la palla); le punte in linea col penultimo avversario.
+- **Pressing**: il più vicino va sulla palla (un po' dal lato della porta se è tenuta); il secondo copre ~7 m davanti
+  alla porta; vicino al portatore (< 2,5 m) **contrasto** = classe 67, azione 0 nell'`Intent` [F: è come l'AI del
+  gioco la fa partire senza palla, catalogo `ks_proof1`: 7→67 con solo classe e azione; scritture dirette di
+  classe = campi dell'`Intent`, ma la prova dei verbi senza palla non c'è ancora, §8 punto 2].
+- **Marcature**: senza palla gli altri si mettono fra l'avversario libero più vicino nella loro zona e la palla, dal
+  lato della porta (la linea di passaggio), un marcatore per avversario.
+- **Appoggio**: con la palla i due più vicini al portatore si offrono ~12 m avanti e di lato, lontano dagli avversari.
+- **Con la palla**: tiro se vede la porta (entro ~17 m e |z| < 12 m, o entro ~31 m con l'angolo e nessun difensore a
+  meno di ~0,8 m dalla linea di tiro; mira il lato lontano dal portiere); **rinvio** sotto pressione nella propria
+  area (lancio a nessuno, largo); **passaggio** al compagno migliore: linea libera (nessun avversario a meno di
+  260 + 7% della lunghezza dalla linea), spazio al ricevitore, progresso, bonus nell'ultimo terzo; filtrante nello
+  spazio davanti a una punta, lancio oltre ~16 m; passa se pressato, se bloccato, dopo ~45 tick di possesso o se il
+  passaggio è molto buono; altrimenti **dribbling** nella direzione (delle 8 della levetta) con più spazio e progresso,
+  scatto se c'è spazio.
+
+**Misura [F]** (stesso script `cpu_vs_cpu_full.txt`, partita intera, binario privato `s6`; squadra 1 = quella tutta CPU,
+ospite nel primo tempo; statistiche dell'host, uguali in tutte le run della riga):
+
+| Squadra 1 guidata da | Possesso (tick) | Ordini con la palla | Palla a un compagno | Persa | Tiri | Gol (contro) |
+|---|---|---|---|---|---|---|
+| AI del gioco (`ks_proof1`) | 6.844 su 32.222 in gioco | 32 passaggi, 5 filtranti, 10 lanci | 32 | 62 | 52 chiamate con bit di tiro | 7 (0) |
+| `simple` (`kp_alt2`, §10.4) | 4.693 su 37.245 | 54 passaggi | 37 | 54 | 15 | 2 (0) |
+| **`basic`** (`bs_away3`) | 5.891 su 40.909 | 101 passaggi (33 filtranti, 20 lanci), 19 rinvii, 53 contrasti | 56 | 70 | 11 | **2 (0)** |
+
+`basic` tira 12 volte in porta (11 toccate dal portiere del gioco); la squadra 0 non tira mai in porta contro
+`basic` (il suo portiere non viene messo alla prova). Sulla squadra 0 (quella col cursore del pad 0, la policy risponde al ramo del
+pad, §12) contro la squadra forte: `bs_home1` (binario `s5`) 0-9, 17 tiri in porta subiti, 5 toccati dal portiere;
+l'AI del gioco sulla stessa squadra perde 0-7, `simple` 0-17.
+- **Deterministica**: `bs_away3b` = `bs_away3` su tutti i 1.257 campioni `[statehash]`, righe `[aiapi:alt]`/`[aiapi:match]` identiche.
+- Battibile ma non banale [I]: possesso vicino a quello dell'AI del gioco, più passaggi riusciti (56 contro 32), segna
+  2 gol ma tira molto meno (11 contro 52); in difesa regge contro la squadra 0 di questa partita (0 gol subiti) ma
+  non contro la squadra forte (0-9).
+
+## 15. Giocarci contro nell'app: `PES6_AIAPI_VS` (5/12)
+
+**L'interruttore.** `PES6_AIAPI_VS=basic` (o `simple`), senza `PES6_AIAPI`: modo `ref` senza squadre di
+riferimento (niente istantanee, niente misura) e la policy su **ogni squadra senza un pad umano**, deciso a ogni tick:
+una squadra è umana se un cursore dei pad `0x592800` in uso (+0 ≠ 0xFF) ha la sua squadra in +1 (lo stesso valore di
++0x12 che `0xAD0720` confronta, `GAME_PLAYERS.md`) o se il ramo del pad `0x99E470` è stato chiesto per uno dei suoi
+giocatori negli ultimi 50 tick; la squadra umana resta del gioco, intatta (il pad non viene mai risposto dalla policy
+in questo modo). Righe `[aiapi:vs]` nel log: i cambi di squadra e una riga ogni 3.000 vblank.
+
+**Verifica headless [F]:**
+- `vs_mc1` (`mc_to_match_noentrance.txt`, il profilo base: il pad 0 gioca la squadra 0 contro la CPU): dal calcio
+  d'inizio (vb4221) la squadra 1 è della policy, la 0 resta del gioco; 861 tick su 861.
+- `vs_full1` (`cpu_vs_cpu_full.txt`, il pad 0 ha il cursore sulla squadra 0): la squadra 1 guidata dalla policy per
+  **46.999 tick su 46.999** (tutta la partita, i due tempi, un solo cambio a vb6434), la 0 dal gioco per 46.999;
+  `[statehash]` **identico a `bs_away3`** (`PES6_AIAPI_TEAMS=game:basic`) su tutti i 1.257 campioni: l'interruttore
+  sceglie da solo la squadra giusta e fa esattamente quello che fa la policy messa a mano.
+- Percorso di default: senza la variabile non si installa niente (port_check e partita dal vivo: PORT_STATUS.md §7.11).
+
+**Nel pannello** (`recomp/app/config_panel.swift`, sezione Controlli): «AI avversaria / Opponent AI»: «Originale»
+(niente) / «Nostra (basic)» (`PES6_AIAPI_VS=basic` in `settings.txt`).
+
+## Come provarla (per il capo progetto)
+
+1. Avviare `PES 6.app`; nel pannello (se nascosto: tenere Option all'avvio, o `open "PES 6.app" --args --config`)
+   sezione **Controlli → «AI avversaria» → «Nostra (basic)»** → Gioca. (Da terminale: `PES6_AIAPI_VS=basic`.)
+2. Una partita normale (amichevole) col proprio pad contro la CPU: la squadra della CPU è guidata dalla nostra AI,
+   tutti e 11, portiere e calci piazzati compresi; la propria squadra è quella di sempre. Vale in tutti e due i tempi.
+3. Cosa aspettarsi: la squadra tiene la forma 4-4-2 e la linea, pressa col più vicino e copre col secondo, marca le
+   linee di passaggio, gioca palla a terra sulle linee libere, filtranti alle punte, tira quando vede la porta, rinvia
+   sotto pressione in area. Il portiere si piazza, si prepara e para sui tiri, esce sulle palle libere e sull'uomo solo.
+4. Punti deboli noti: tira poco e da lontano; i contrasti sono pochi e semplici (si ruba palla soprattutto
+   sulle linee di passaggio); il portiere para meno di quello del gioco (non sceglie lui il tuffo); niente
+   pressing alto organizzato, niente cross mirati, niente tattiche dal menu (la formazione del menu non conta); con
+   «Originale» tutto torna come prima. Per tornare indietro basta rimettere «Originale».

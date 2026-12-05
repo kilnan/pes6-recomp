@@ -52,7 +52,7 @@ namespace pes6::aiapi
     };
     struct Observation
     {
-        uint64_t tick = 0; // match ticks seen by the API (one per 0xAD0A20 call)
+        uint64_t tick = 0; // the vblank counter (the game's tick)
         MatchObs match;
         BallObs ball;
         PlayerObs player[23]; // [0] the referee (unused)
@@ -80,7 +80,11 @@ namespace pes6::aiapi
         Stance,  // 0x9BFEB0: act now (+0xB0 bit 0x10000) or not
         React,   // 0x9DDCF0 / 0x9DF1F0 / 0x9DFC70: which situation (+0x4A, the point question's case) and reaction
         Point,   // 0xC567F0: the point to go to (by the case +0x4A)
-        Action,  // 0x9DFF20: start a keeper action (dive, catch, punch, come out) or not
+        Action,  // 0x9DFF20 as a whole (the first boundary, §9); since §13 it is execution and its four choosers are asked:
+        Hands,   // 0xC51660, first in every chain (255 = stop the chain): the ball in the hands, the release 145, 137, 173 [F §13]
+        Dive,    // 0xC3C0D0: the dives, class 137 (147 in the code) [F §13]
+        Claim,   // 0xC443E0: steps and runs to the ball, classes 135/136 [F §13]
+        Save,    // 0xC4E110: class 150 for shots and high balls (the handler works out the save), 143, 140 [F §13]
         Count,
     };
     // What the keeper's decision layer hands to the execution: generated from ai_api_keeper_fields.h (record fields and

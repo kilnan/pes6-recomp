@@ -1,6 +1,7 @@
 // The alternative policies of the AI API (docs/AI_API.md §5). Deterministic: functions of the observation only.
 #include "ai_api_policy.h"
 #include "ai_api_keeper_verbs.h"
+#include "ai_api_policy_basic.h"
 #include "ai_api_restart_verbs.h"
 #include "ai_api_verbs.h"
 
@@ -20,7 +21,7 @@ namespace pes6::aiapi
         // nobody of the team has presses it. The one with the ball acts only through the on-ball verbs
         // (ai_api_verbs.h): shoot inside ~29 m, pass to a free team-mate ahead when pressed (or now and then), otherwise
         // dribble into space (away from the nearest opponent, towards the goal), sprinting when nobody is close.
-        class SimplePolicy final : public Policy
+        class SimplePolicy : public Policy
         {
         public:
             const char *name() const override { return "simple"; }
@@ -234,59 +235,150 @@ namespace pes6::aiapi
                 rverbs::encode(v, out);
             }
 
-            // the keeper (docs/AI_API.md §9.4): only the keeper verbs. It stands on the line between the ball and the
-            // middle of its goal, ~1.6 m off the goal line and at most ~2.4 m across; it never "acts" (bit 0x10000), it
-            // answers the reaction question with the measured tracking case and starts no action of its own
+            // the keeper (docs/AI_API.md §9.4, §13): only the keeper verbs. Positioning: on the line between the ball and
+            // the middle of its goal, ~1.6 m off the goal line and at most ~2.4 m across; on a shot (the ball heading
+            // between the posts) it goes to the predicted crossing point, gets set (stance act) and starts the save
+            // (class 150, the execution works out dive/catch/parry) when the ball is close; it comes out to a loose
+            // ball in its area it is nearer to than any opponent, and towards a lone attacker on the ball in the area
             void decideKeeper(const Observation &o, int team, KeeperAsk ask, KeeperIntent &out) override
             {
                 const PlayerObs &k = o.player[o.member[team][0]];
                 const float g = k.goalDir >= 0 ? 1.0f : -1.0f; // the goal it attacks is at +g: its own at -g
                 const float ownX = -g * kGoalX;
-                kverbs::KeeperVerb v;
+                const float bx = o.ball.pos[0], bz = o.ball.pos[2], by = o.ball.pos[1];
+                // the ball's flight towards our goal line (per vblank: speed / 216; y down positive, gravity +225/216)
+                const float a = float(o.ball.dir) * (6.2831853f / 65536.0f), v = float(o.ball.speed) / 216.0f;
+                const float vx = std::cos(a) * v, vz = -std::sin(a) * v, vy = o.ball.vy / 216.0f;
+                float t = -1.0f, cz = 0.0f, cy = 0.0f;
+                if (vx * -g > 2.0f)
+                {
+                    t = (ownX - bx) / vx;
+                    cz = bz + vz * t, cy = by + vy * t + 0.5f * (225.0f / 216.0f) * t * t;
+                }
+                const uint8_t holder = o.match.feetOwner;
+                const bool free = holder < 1 || holder > 22;
+                const bool shot = free && o.match.setPiece == 0 && t > 0.0f && t < 45.0f && std::fabs(cz) < 1150.0f && cy > -700.0f && v > 7.0f;
+                // the keeper's distance to the ball vs the nearest opponent's
+                const float kd = std::hypot(k.pos[0] - bx, k.pos[2] - bz);
+                float od = 1e30f, dd = 1e30f; // nearest opponent, nearest team-mate (not the keeper)
+                for (int j = 0; j < 11; ++j)
+                {
+                    const PlayerObs &q = o.player[o.member[1 - team][j]];
+                    if (q.active)
+                        od = std::fmin(od, std::hypot(q.pos[0] - bx, q.pos[2] - bz));
+                    const PlayerObs &m = o.player[o.member[team][j]];
+                    if (j && m.active)
+                        dd = std::fmin(dd, std::hypot(m.pos[0] - bx, m.pos[2] - bz));
+                }
+                const bool inBox = (bx - ownX) * g < 4200.0f && std::fabs(bz) < 5150.0f;
+                const bool theirs = !free && (o.player[holder].team & 1) != team;
+                const bool loose = free && inBox && o.match.setPiece == 0 && by > -150.0f && kd + 200.0f < od && kd < dd + 400.0f;
+                const bool oneOnOne = theirs && inBox && o.match.setPiece == 0 && dd > 600.0f;
+                const uint64_t tk = o.tick;
+                kverbs::KeeperVerb vb;
                 switch (ask)
                 {
-                case KeeperAsk::Stance: v = kverbs::stance(false); break;
-                case KeeperAsk::React: v = kverbs::react(kTrackCase); break;
+                case KeeperAsk::Stance: vb = kverbs::stance(shot && t < 30.0f); break;
+                case KeeperAsk::React: vb = kverbs::react(kTrackCase); break;
                 case KeeperAsk::Point:
                 {
-                    const float bx = o.ball.pos[0], bz = o.ball.pos[2];
                     const float dx = bx - ownX, dz = bz;
-                    const float l = std::hypot(dx, dz);
                     float px = ownX + g * 400.0f, pz = 0.0f;
-                    if (l > 1.0f)
+                    if (std::hypot(dx, dz) > 1.0f)
                         pz = std::fmax(-600.0f, std::fmin(600.0f, dz / std::fabs(dx > 1.0f ? dx : 1.0f) * 400.0f + 0.15f * bz));
-                    v = kverbs::position(px, pz);
+                    if (shot)
+                        pz = std::fmax(-900.0f, std::fmin(900.0f, cz)), px = ownX + g * 200.0f, ++kShotTicks_[team];
+                    else if (loose)
+                        px = bx, pz = bz, ++kOutTicks_[team]; // come out and take it
+                    else if (oneOnOne)
+                    {
+                        // narrow the angle: out along the line to the ball, at most ~5 m
+                        const float l = std::hypot(dx, dz), go = std::fmin(1300.0f, 0.45f * l);
+                        px = ownX + dx / l * go, pz = dz / l * go, ++kOutTicks_[team];
+                    }
+                    vb = kverbs::position(px, pz);
                     ++keeperPoints_[team];
                     break;
                 }
-                case KeeperAsk::Action: v = kverbs::noAction(); break;
+                case KeeperAsk::Action:
+                case KeeperAsk::Hands:
+                case KeeperAsk::Dive:
+                case KeeperAsk::Claim:
+                case KeeperAsk::Save:
+                    // the save when the ball is about to arrive (once per shot: the class runs its course)
+                    if (shot && t < 18.0f && out.actionClass != 150 && tk > lastSave_[team] + 30u)
+                    {
+                        vb = kverbs::save(out, ask);
+                        lastSave_[team] = tk, ++kSaves_[team];
+                    }
+                    else
+                        vb = kverbs::noAction(ask);
+                    break;
                 default: return;
                 }
-                kverbs::encode(v, out);
+                kverbs::encode(vb, out);
             }
             void report(char *buf, size_t n) const override
             {
                 std::snprintf(buf, n,
                               "verbs: shots %llu/%llu, passes %llu/%llu, dribble ticks %llu/%llu, keeper points %llu/%llu, restart kicks/throws %llu/%llu, "
-                              "restart answers %llu/%llu (team 0/1)",
+                              "restart answers %llu/%llu, keeper: shot ticks %llu/%llu, saves started %llu/%llu, coming-out ticks %llu/%llu (team 0/1)",
                               (unsigned long long)shots_[0], (unsigned long long)shots_[1], (unsigned long long)passes_[0],
                               (unsigned long long)passes_[1], (unsigned long long)dribbles_[0], (unsigned long long)dribbles_[1],
                               (unsigned long long)keeperPoints_[0], (unsigned long long)keeperPoints_[1], (unsigned long long)restartKicks_[0],
-                              (unsigned long long)restartKicks_[1], (unsigned long long)restartAnswers_[0], (unsigned long long)restartAnswers_[1]);
+                              (unsigned long long)restartKicks_[1], (unsigned long long)restartAnswers_[0], (unsigned long long)restartAnswers_[1],
+                              (unsigned long long)kShotTicks_[0], (unsigned long long)kShotTicks_[1], (unsigned long long)kSaves_[0], (unsigned long long)kSaves_[1],
+                              (unsigned long long)kOutTicks_[0], (unsigned long long)kOutTicks_[1]);
             }
 
-        private:
+        protected:
             static constexpr float kShootRange = 7500.0f;
             static constexpr int kTrackCase = 8; // +0x4A: the case of most of the game's point questions in play (32.312 of 60.813)
             static constexpr int kRestartWait = 60; // ticks a restart taker waits before kicking / throwing
             uint64_t shots_[2] = {}, passes_[2] = {}, dribbles_[2] = {}, tick_[2] = {}, keeperPoints_[2] = {}, restartKicks_[2] = {}, restartAnswers_[2] = {};
+            uint64_t kShotTicks_[2] = {}, kSaves_[2] = {}, kOutTicks_[2] = {}, lastSave_[2] = {};
             int restartWait_[2] = {}, throwWait_[2] = {};
             int cool_[2][11] = {};
         };
     }
 
+    namespace
+    {
+        // "basic" (docs/AI_API.md §14, ai_api_policy_basic.h): shape, pressing, marking, support and the on-ball choices;
+        // the keeper and the restart takers' questions as in "simple"
+        class BasicPolicy final : public SimplePolicy
+        {
+        public:
+            const char *name() const override { return "basic"; }
+            void decide(const Observation &o, int team, uint32_t due, Intent out[11]) override
+            {
+                (void)due; // (decides all 11; the host applies each one's Intent when the game asks for it)
+                basic::decide(o, team & 1, t_[team & 1], out);
+            }
+            void report(char *buf, size_t n) const override
+            {
+                char k[256];
+                SimplePolicy::report(k, sizeof(k));
+                const basic::Team &a = t_[0], &b = t_[1];
+                std::snprintf(buf, n,
+                              "basic (team 0/1): shots %llu/%llu, passes %llu/%llu (through %llu/%llu, lofted %llu/%llu), clears %llu/%llu, "
+                              "dribble ticks %llu/%llu, press ticks %llu/%llu, challenges %llu/%llu, mark ticks %llu/%llu, restart kicks %llu/%llu; keeper and restarts: %s",
+                              (unsigned long long)a.shots, (unsigned long long)b.shots, (unsigned long long)a.passes, (unsigned long long)b.passes,
+                              (unsigned long long)a.through, (unsigned long long)b.through, (unsigned long long)a.lofted, (unsigned long long)b.lofted,
+                              (unsigned long long)a.clears, (unsigned long long)b.clears, (unsigned long long)a.dribbles, (unsigned long long)b.dribbles,
+                              (unsigned long long)a.presses, (unsigned long long)b.presses, (unsigned long long)a.challenges, (unsigned long long)b.challenges, (unsigned long long)a.marks, (unsigned long long)b.marks,
+                              (unsigned long long)a.restartKicks, (unsigned long long)b.restartKicks, k);
+            }
+
+        private:
+            basic::Team t_[2];
+        };
+    }
+
     std::unique_ptr<Policy> makePolicy(const char *name)
     {
+        if (std::strcmp(name, "basic") == 0)
+            return std::make_unique<BasicPolicy>();
         if (std::strcmp(name, "simple") == 0)
             return std::make_unique<SimplePolicy>();
         return nullptr;

@@ -27,6 +27,9 @@ namespace pes6::aiapi::kverbs
         int32_t u20 = 0;
     };
 
+    // the Action question as a whole (0x9DFF20) or one of its four choosers (§13): the same answer, the action package
+    inline bool isActionAsk(KeeperAsk a) { return a == KeeperAsk::Action || a == KeeperAsk::Hands || a == KeeperAsk::Dive || a == KeeperAsk::Claim || a == KeeperAsk::Save; }
+
     struct KeeperVerb
     {
         KeeperAsk ask = KeeperAsk::Count;
@@ -43,6 +46,8 @@ namespace pes6::aiapi::kverbs
         bool start = false;     // Action: start an action (write its fields)
         bool started = false;   // Action: the answer 0x9DFF20 returns (1 = an action was started; the hold-the-ball path
                                 // writes an action's fields and returns 0 [F: 1 call in the first 9.000 vblanks])
+        bool stop = false;      // Hands (0xC51660): stop the chooser chain without an action (0x9DFF20 tests the low byte for 255)
+        int64_t stopRet = 255;  // the value returned for it (as the game returned it)
         ActionStart a;
     };
 
@@ -59,12 +64,39 @@ namespace pes6::aiapi::kverbs
         v.ask = KeeperAsk::Point, v.hold = false, v.setPoint = true, v.px = x, v.py = y, v.pz = z, v.aim = KeeperVerb::Aim::Point;
         return v;
     }
-    inline KeeperVerb noAction() { KeeperVerb v; v.ask = KeeperAsk::Action, v.hold = false; return v; }
-    inline KeeperVerb startAction(const ActionStart &a, bool started = true)
+    inline KeeperVerb noAction(KeeperAsk ask = KeeperAsk::Action) { KeeperVerb v; v.ask = ask, v.hold = false; return v; }
+    inline KeeperVerb stopChain(KeeperAsk ask = KeeperAsk::Hands, int64_t ret = 255)
+    {
+        KeeperVerb v = noAction(ask);
+        v.stop = true, v.stopRet = ret;
+        return v;
+    }
+    inline KeeperVerb startAction(const ActionStart &a, bool started = true, KeeperAsk ask = KeeperAsk::Action)
     {
         KeeperVerb v;
-        v.ask = KeeperAsk::Action, v.hold = false, v.start = true, v.started = started, v.a = a;
+        v.ask = ask, v.hold = false, v.start = true, v.started = started, v.a = a;
         return v;
+    }
+
+    // the action package as it is in the keeper's record (to start a class whose handler works the rest out)
+    inline ActionStart actionFrom(const KeeperIntent &k)
+    {
+        ActionStart a;
+        a.cls = k.actionClass, a.action = k.action, a.motion = k.motion, a.speed = k.speed, a.heading = k.heading, a.moveDir = k.moveDir;
+        a.dir2C = k.unk_02C, a.dir2E = k.unk_02E, a.u38 = k.unk_038, a.target = k.target, a.u50 = k.unk_050, a.u66 = k.unk_066;
+        a.atX = k.unk_088, a.atZ = k.unk_08C, a.u94 = k.unk_094, a.u98 = k.unk_098, a.u20 = k.unk_020;
+        return a;
+    }
+    // typed keeper actions (docs/AI_API.md §13), each an ActionStart the choosers of 0x9DFF20 also produce:
+    //   save()   class 150 with action 0 and nothing else (measured: 0x9DFF20 starts it so for shots/high balls, the class
+    //            handler in 0x9E02F0 = execution works out the save: the dive, the catch, the parry)
+    //   ready    = stance(true): the keeper acts (+0xB0 = 0x10000 exactly): 0x9DFF20 (execution) then moves a CPU keeper
+    //            in class 130 to 157, the "set" state from which the choosers start the actions
+    inline KeeperVerb save(const KeeperIntent &now, KeeperAsk ask)
+    {
+        ActionStart a = actionFrom(now);
+        a.cls = 150, a.action = 0;
+        return startAction(a, true, ask);
     }
 
     // the fields each answer owns
@@ -79,7 +111,7 @@ namespace pes6::aiapi::kverbs
     {
         if (v.hold)
             return;
-        switch (v.ask)
+        switch (isActionAsk(v.ask) ? KeeperAsk::Action : v.ask)
         {
         case KeeperAsk::Stance:
             k.buttons = v.act ? (k.buttons | kActs) : (k.buttons & ~kActs);
@@ -102,7 +134,7 @@ namespace pes6::aiapi::kverbs
                 k.aimX = v.ax, k.aimZ = v.az;
             break;
         case KeeperAsk::Action:
-            k.ret = v.started ? 1 : 0;
+            k.ret = v.stop ? v.stopRet : v.started ? 1 : 0;
             if (v.start)
             {
                 const ActionStart &a = v.a;
@@ -117,12 +149,15 @@ namespace pes6::aiapi::kverbs
         }
     }
 
-    // the verb kinds (the proof's counters): 0 hold, 1 stance (no), 2 stance (act), 3 react, 4 point, 5 no action, 6 action
+    // the verb kinds (the proof's counters): 0 hold, 1 stance (no), 2 stance (act), 3 react, 4 point, 5 no action, 6 action,
+    // 7 stop the chain
     inline int kindOf(const KeeperVerb &v)
     {
         if (v.hold)
             return 0;
-        switch (v.ask)
+        if (v.stop)
+            return 7;
+        switch (isActionAsk(v.ask) ? KeeperAsk::Action : v.ask)
         {
         case KeeperAsk::Stance: return v.act ? 2 : 1;
         case KeeperAsk::React: return 3;
@@ -136,7 +171,7 @@ namespace pes6::aiapi::kverbs
     inline KeeperVerb decode(KeeperAsk ask, const KeeperIntent &pre, const KeeperIntent &post)
     {
         KeeperVerb v;
-        switch (ask)
+        switch (isActionAsk(ask) ? KeeperAsk::Action : ask)
         {
         case KeeperAsk::Stance: v = stance((post.buttons & kActs) != 0u, post.ret == 1); break;
         case KeeperAsk::React:
@@ -165,10 +200,14 @@ namespace pes6::aiapi::kverbs
                 a.moveDir = post.moveDir, a.dir2C = post.unk_02C, a.dir2E = post.unk_02E, a.u38 = post.unk_038, a.target = post.target;
                 a.u50 = post.unk_050, a.u66 = post.unk_066, a.atX = post.unk_088, a.atZ = post.unk_08C, a.u94 = post.unk_094, a.u98 = post.unk_098;
                 a.u20 = post.unk_020;
-                v = startAction(a, post.ret == 1);
+                v = startAction(a, post.ret == 1, ask);
+                if (post.ret != 0 && post.ret != 1)
+                    v.stop = true, v.stopRet = post.ret; // (fields written and the chain stopped)
             }
+            else if (post.ret != 0)
+                v = stopChain(ask, post.ret);
             else
-                v = noAction();
+                v = noAction(ask);
             break;
         default: break;
         }
