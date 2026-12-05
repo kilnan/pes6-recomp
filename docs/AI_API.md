@@ -394,11 +394,23 @@ campo (decide solo col ritorno); `React` (28.332): il punto 10.320, `buttons` 1.
 
 ### 9.4 I verbi del portiere (`ai_api_keeper_verbs.h`)
 
-`stance(act)`, `react(case)` (+ punto, + parola dei comandi), `position(x, z[, y])` (il punto, il punto di corsa che
-segue o resta o è esplicito), `noAction()` / `startAction(ActionStart)` (classe, azione, moto, velocità, direzioni,
-`target`, +0x50/+0x66, +0x88/+0x8C, +0x94/+0x98, +0x20: il pacchetto con cui i selettori fanno partire un'azione).
-`encode` scrive solo i campi del verbo; i campi che il verbo non possiede (conti alla rovescia, il byte casuale, i
-contatori) sono la contabilità dello strato, portata così com'è. La prova dei verbi: §11.
+`stance(act, engaged)` (il bit 0x10000 e la risposta che `0x9BFEB0` ritorna: non coincidono [F]), `react(case)` (+
+punto, + parola dei comandi), `position(x, z[, y])` (il punto; il punto di corsa lo segue, resta o è esplicito),
+`noAction()` / `startAction(ActionStart, started)` (classe, azione, moto, velocità, direzioni, `target`, +0x50/+0x66,
++0x88/+0x8C, +0x94/+0x98, +0x20: il pacchetto con cui i selettori fanno partire un'azione; `started` = il ritorno, 0 sul
+ramo della presa che scrive i campi senza dirlo). `encode` scrive solo i campi del verbo; i campi che nessun verbo
+possiede (+0x46 il byte casuale, +0x62, +0xA0, +0xAC, +0x1D5, +0x239, +0x3A/+0x3E, +0x4E/+0x4F, +0x90, +0x1CE/+0x1D0,
++0x1D6) sono la contabilità dello strato, portata così come la decide la policy.
+
+**La prova dei verbi** (`kp_verbs3`, `PES6_AIAPI=ref PES6_AIAPI_VERBS=1`, partita intera): ogni risposta del portiere
+del gioco decodificata in un verbo, i campi del verbo rimessi come prima della chiamata, il verbo ricodificato:
+```
+[aiapi:keeper-verbs] calls re-expressed through the verbs 177537: stance 28332 react 28332 point 60813 no-action 59829
+                     start-action 231; re-encoded different 0
+```
+**`[statehash]` identico al riferimento su tutti i 1.257 campioni** (con anche i verbi con la palla: 9.255, 0 diversi, e
+quelli delle riprese, §10.3). Il primo tentativo (`kp_verbs1`) si era separato a vb8.350: `stance` scriveva il
+ritorno uguale al bit, `startAction` solo con ritorno 1; corretti come sopra.
 
 ## 10. I battitori delle riprese attraverso l'API (5/12)
 
@@ -446,14 +458,52 @@ supplementari (nessuno nella partita di prova).
 `throwIn(receiver, dir, now, facing)` (il comando 0x4000 | levetta tenuto fino al lancio, +0x2C nel tick del lancio),
 `goalKick(receiver, dir)`, `placedAim(receiver, dir[, a, b])` (+0x2E e i due valori +0x228/+0x22E); il calcio vero
 e proprio, quando passa da `0x96F290`, è un verbo con la palla (`pass`/`shoot`, §6). Campi posseduti: +0x48, +0x2E,
-+0x2C, +0xB0/+0xB4, +0x228/+0x22E; il resto (+0x62, +0x9C.., la memoria) è contabilità, portata.
++0x2C, +0xB0/+0xB4, +0x228/+0x22E; il resto (+0x62, +0x9C.., la memoria) è contabilità, portata. Prova
+(`kp_verbs3`): `[aiapi:restart-verbs] calls re-expressed through the verbs 536: throw-in 31 goal-kick 8 placed-aim 139
+first-time 36 set-piece 322; re-encoded different 0`, statehash identico su tutti i 1.257 campioni.
+
+### 10.4 La policy `simple` con il suo portiere e le sue riprese [F]
+
+`PES6_AIAPI=ref PES6_AIAPI_TEAMS=game:simple` (la squadra ospite, tutta CPU): **niente più ripiego sull'AI del gioco**:
+- il portiere: le sue quattro domande le risponde la policy (`decideKeeper`, solo verbi; l'originale non gira): `Stance`
+  no, `React` il caso 8, `Point` il punto sulla retta palla-centro della porta, ~1,6 m dalla linea e al massimo ~2,4 m
+  di lato, `Action` nessuna (non si tuffa, non esce, non prende la palla di sua iniziativa: limite voluto e aperto);
+- le riprese: in `0x96F290` durante una ripresa la policy decide come in gioco (prima restavano all'AI del gioco: 20.040
+  chiamate in `aiapi_valt8`); chi ha la palla aspetta 60 tick, poi passa al compagno libero migliore (o tira una
+  punizione in zona di tiro) con i verbi; le domande dei gestori delle riprese (`decideRestart`) con i verbi del §10.3
+  (rimessa: destinatario, levetta e comando tenuti fino al lancio; rinvio e punizioni: direzione verso il destinatario).
+
+Run `kp_alt2` (partita intera, binario `k6`):
+```
+[aiapi:keeper] ... alternative-policy answers 91491
+[aiapi:restart] ... alternative-policy answers 467
+[aiapi:alt] policy calls during restarts: 33035; ticks with the ball at a policy player's feet 6649, the holder asked 6640
+[aiapi:alt] team 1 policy simple: verbs: shots 15, passes 54, dribble ticks 3110, keeper points 37247, restart kicks/throws 28, restart answers 467
+```
+
+| Squadra 1 guidata da | Possesso (tick) | Palla a un compagno | Persa | Gol (contro) | Tick fuori gioco (riprese) |
+|---|---|---|---|---|---|
+| AI del gioco (`aiapi_verbs5`) | 6.844 su 32.222 in gioco | 32 | 62 | 7 (0) | 6.064 |
+| `simple`, riprese all'AI del gioco, portiere sovrascritto (`aiapi_valt8`) | 4.118 su 38.343 | 33 | 47 | 2 (0) | 7.212 |
+| `simple` con portiere e riprese propri (`kp_alt2`) | 4.693 su 37.245 | 37 | 54 | 2 (0) | 7.125 |
+
+Le riprese della policy partono tutte (nessun blocco: il tempo fuori gioco è quello di prima); la squadra dell'AI del
+gioco non segna in nessuna delle tre run (0 gol anche contro il portiere che non si tuffa: in questa partita la squadra
+0 tira poco; il portiere della policy non è stato messo alla prova) [F/I].
 
 ## 11. Dove siamo (5/12)
 
 Fatto [F]: il portiere (§9) e i battitori fuori da `0x96F290` (§10) passano dall'API con la stessa prova senza
 scorciatoie del §4 (`kp_proof2`: 167.415 + 177.537 + 536 chiamate instradate, 0 byte fuori dal confine, `[statehash]`
-identico su 1.257 campioni). Percorso di default: `tools/port_check.sh check base patch` con il binario privato
-`work/harness-build-aiapi/pes6_headless_k6` (interruttore spento): **IDENTICO** (base: statehash e scene; patch: 376 = 376).
+identico su 1.257 campioni) e con i loro verbi (`kp_verbs3`: 0 risposte diverse, identico); la policy `simple` guida il
+suo portiere e batte le sue riprese solo attraverso l'API (§10.4), deterministica (`kp_alt3` = `kp_alt2` su tutti i
+1.256 campioni, righe `[aiapi:alt]`/`[aiapi:match]` identiche, binari `k7` e `k6`).
+Percorso di default: `tools/port_check.sh check base patch` con `work/harness-build-aiapi/pes6_headless_k7` (interruttore
+spento): **IDENTICO** (base: statehash e scene; patch: 376 = 376).
 
-In corso: la prova dei verbi del portiere e delle riprese (`PES6_AIAPI_VERBS=1`), la policy `simple` con il suo portiere
-e le sue riprese.
+Aperti:
+- il portiere della policy non fa azioni (tuffi, uscite, prese): il pacchetto `ActionStart` è catalogato e provato, ma
+  la presa (`0x9DFF20` → `0x284E60`) aggancia la palla dentro la domanda (mondo); da dividere ancora (decisione =
+  quale selettore e con che parametri, esecuzione = l'avvio e l'aggancio);
+- il significato dei casi +0x4A, di `engaged`, di +0x228/+0x22E; calcio d'angolo e rigori non visti (§10.2);
+- §8 punti 2, 3, 5; punto 4 (il cursore del pad) in §12.

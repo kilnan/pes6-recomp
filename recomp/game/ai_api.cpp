@@ -1028,7 +1028,7 @@ namespace pes6::aiapi
         std::unique_ptr<Policy> g_alt[2];
         struct AltStats
         {
-            uint64_t asked[23] = {}, decides = 0, applied = 0, touches[2] = {}, kept[2] = {}, restartCalls = 0, holderAsked = 0, holderTicks = 0;
+            uint64_t asked[23] = {}, decides = 0, applied = 0, touches[2] = {}, kept[2] = {}, restartCalls = 0, holderAsked = 0, holderTicks = 0, padAsked = 0, padHolder = 0;
             uint8_t lastTouch = 0;
         } g_altSt;
         uint32_t g_lastAsk[2] = {0, 0};
@@ -1066,7 +1066,9 @@ namespace pes6::aiapi
         }
 
         // a call of 0x96F290 for a team that is not routed through the reference policy: true = handled here
-        bool routeOutside(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, Watched &W)
+        // pad = the call is the pad path 0x99E470 of a player under a pad's cursor (docs/AI_API.md §12): for an alternative
+        // team the policy answers instead of the pad, through the commands both paths share (+0xB0/+0xB4/+0xB8)
+        bool routeOutside(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, Watched &W, bool pad = false)
         {
             const uint32_t p = GPR_U32(ctx, 4) & (kRam - 1u);
             if (!isRecord(p) || (p - kPlayers) % kPlayerSize != 0u)
@@ -1074,7 +1076,8 @@ namespace pes6::aiapi
             const int team = rdram[p + 0x12u] & 1;
             if (g_teamKind[team] == TeamKind::Ref)
                 return false;
-            matchStats(rdram, rt->eeScheduler().currentVSyncTick());
+            if (!pad)
+                matchStats(rdram, rt->eeScheduler().currentVSyncTick());
             if (g_teamKind[team] == TeamKind::Game)
             {
                 W.orig(rdram, ctx, rt);
@@ -1119,6 +1122,28 @@ namespace pes6::aiapi
             g_lastVb[team] = vb;
             g_lastAsk[team] = id;
             applyIntent(rdram, p, g_altOut[team][idx]);
+            if (pad)
+            {
+                // the pad path's class handlers move a player with the stick bits, not with the CPU's run-to point: off
+                // the ball, the point becomes the stick (8 directions, none within ~0.6 m); the analogue sticks stay at 0
+                uint32_t b = 0;
+                std::memcpy(&b, rdram + p + 0xB0u, 4);
+                if (!(b & verbs::kBtnDirs) && rdram[0x00591E4Cu] != id)
+                {
+                    float x, z;
+                    std::memcpy(&x, rdram + p + 0xE0u, 4);
+                    std::memcpy(&z, rdram + p + 0xE8u, 4);
+                    const float dx = g_altOut[team][idx].aimX - x, dz = g_altOut[team][idx].aimZ - z;
+                    if (dx * dx + dz * dz > 150.0f * 150.0f)
+                        b |= verbs::dirBits(verbs::dirToward(dx, dz));
+                    std::memcpy(rdram + p + 0xB0u, &b, 4);
+                }
+                std::memcpy(rdram + p + 0xB8u, &b, 4); // (+0xB8 = +0xB0, as the pad path and the CPU's mode 10 leave it)
+                std::memset(rdram + p + 0xFCu, 0, 6);
+                ++g_altSt.padAsked;
+                if (rdram[0x00591E4Cu] == id)
+                    ++g_altSt.padHolder;
+            }
             if (rdram[0x00591E4Cu] == id)
                 ++g_altSt.holderAsked;
             ++g_altSt.asked[id];
@@ -1168,6 +1193,8 @@ namespace pes6::aiapi
         }
         void altReport()
         {
+            std::fprintf(stderr, "[aiapi:alt] pad path answered by the policy %llu (with the ball %llu)\n", (unsigned long long)g_altSt.padAsked,
+                         (unsigned long long)g_altSt.padHolder);
             std::fprintf(stderr, "[aiapi:alt] policy calls during restarts: %llu; "
                                  "ticks with the ball at a policy player's feet %llu, the holder asked %llu\n",
                          (unsigned long long)g_altSt.restartCalls, (unsigned long long)g_altSt.holderTicks,
@@ -1197,12 +1224,13 @@ namespace pes6::aiapi
         // decoded verb is encoded again; anything the verb does not express becomes a difference
         struct LayerVerbStats
         {
-            uint64_t calls = 0, differ = 0, kinds[8] = {};
+            const char *tag = "";
+            uint64_t calls = 0, differ = 0, kinds[8] = {}, printed = 0;
             std::map<std::string, uint64_t> differFields, bookkeeping;
-        } g_kvst, g_rvst;
+        } g_kvst{"keeper"}, g_rvst{"restart"};
         template <class T>
         void compareReencoded(LayerVerbStats &st, const T &pre, const T &enc, const T &decided, const char *const *names, const size_t *offs,
-                              const size_t *sizes, size_t n)
+                              const size_t *sizes, size_t n, int ask)
         {
             bool d = false;
             for (size_t i = 0; i < n; ++i)
@@ -1210,7 +1238,15 @@ namespace pes6::aiapi
                 const auto *a = reinterpret_cast<const uint8_t *>(&enc) + offs[i], *b = reinterpret_cast<const uint8_t *>(&decided) + offs[i];
                 const auto *c = reinterpret_cast<const uint8_t *>(&pre) + offs[i];
                 if (std::memcmp(a, b, sizes[i]) != 0)
+                {
                     d = true, ++st.differFields[names[i]];
+                    if (++st.printed <= 40)
+                    {
+                        long long va = 0, vb = 0, vc = 0;
+                        std::memcpy(&va, a, sizes[i]), std::memcpy(&vb, b, sizes[i]), std::memcpy(&vc, c, sizes[i]);
+                        std::fprintf(stderr, "[aiapi:verbs] %s ask %d differ: %s pre %llx decided %llx re-encoded %llx\n", st.tag, ask, names[i], vc, vb, va);
+                    }
+                }
                 else if (std::memcmp(c, b, sizes[i]) != 0)
                     ++st.bookkeeping[names[i]]; // changed by the decision, carried (not owned by the verb) or encoded equal
             }
@@ -1248,7 +1284,7 @@ namespace pes6::aiapi
 #define AIAPI_BALL_INTENT(t, n, o, w) sizeof(t),
 #include "ai_api_keeper_fields.h"
                 sizeof(int64_t)};
-            compareReencoded(g_kvst, pre, enc, decided, names, offs, sizes, sizeof(sizes) / sizeof(sizes[0]));
+            compareReencoded(g_kvst, pre, enc, decided, names, offs, sizes, sizeof(sizes) / sizeof(sizes[0]), int(ask));
             decided = enc;
         }
         void restartVerbsReexpress(RestartAsk ask, const RestartIntent &pre, RestartIntent &decided)
@@ -1273,7 +1309,7 @@ namespace pes6::aiapi
 #define AIAPI_INTENT(t, n, o, w) sizeof(t),
 #include "ai_api_restart_fields.h"
                 sizeof(int64_t)};
-            compareReencoded(g_rvst, pre, enc, decided, names, offs, sizes, sizeof(sizes) / sizeof(sizes[0]));
+            compareReencoded(g_rvst, pre, enc, decided, names, offs, sizes, sizeof(sizes) / sizeof(sizes[0]), int(ask));
             decided = enc;
         }
         void layerVerbsReport(const char *tag, const LayerVerbStats &st, const char *const *kindNames, int nk)
@@ -1404,6 +1440,12 @@ namespace pes6::aiapi
             }
             if (W.addr == 0x0096F290u && g_mode == Mode::Ref && routeOutside(rdram, ctx, rt, W))
                 return;
+            if (W.addr == 0x0099E470u && g_mode == Mode::Ref)
+            {
+                if (!routeOutside(rdram, ctx, rt, W, true))
+                    W.orig(rdram, ctx, rt); // (the reference policy's teams: the pad itself, not measured)
+                return;
+            }
             bool light = W.light;
             if (g_mode == Mode::Ref && (keeperAskOf(W.addr) != KeeperAsk::Count || isSetPieceFn(W.addr)))
             {
@@ -1707,7 +1749,7 @@ namespace pes6::aiapi
         }
         g_rt = &runtime;
         const char *f = std::getenv("PES6_AIAPI_FNS");
-        std::string list = f && *f ? f : (g_mode == Mode::Ref ? "96f290,9bfeb0,9ddcf0,9df1f0,9dfc70,c567f0,9dff20,bef810,bf14f0,bf1590,961ab0,953400,944a50,949160" : "96f290");
+        std::string list = f && *f ? f : (g_mode == Mode::Ref ? "96f290,9bfeb0,9ddcf0,9df1f0,9dfc70,c567f0,9dff20,bef810,bf14f0,bf1590,961ab0,953400,944a50,949160,99e470" : "96f290");
         size_t pos = 0;
         while (pos <= list.size() && g_nw < kMaxWatch)
         {

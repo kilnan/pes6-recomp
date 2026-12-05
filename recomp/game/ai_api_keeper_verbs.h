@@ -31,7 +31,8 @@ namespace pes6::aiapi::kverbs
     {
         KeeperAsk ask = KeeperAsk::Count;
         bool hold = true;       // no answer of its own: the fields stay as they are
-        bool act = false;       // Stance: act now (+0xB0 bit 0x10000, return value 1)
+        bool act = false;       // Stance: act now (+0xB0 bit 0x10000)
+        bool engaged = false;   // Stance: the answer 0x9BFEB0 returns (1 in 6.515 of 28.332 calls; not the same as the bit) [?]
         int16_t pointCase = -1; // React: the case of the point question (+0x4A), -1 = keep
         bool setPoint = false;  // React / Point: the point (the ball object's slot)
         float px = 0, py = 0, pz = 0;
@@ -39,11 +40,18 @@ namespace pes6::aiapi::kverbs
         float ax = 0, az = 0;
         bool setButtons = false; // React: the command word (bit 0x10000: act)
         uint32_t buttons = 0;
-        bool start = false;     // Action: start an action (return value 1)
+        bool start = false;     // Action: start an action (write its fields)
+        bool started = false;   // Action: the answer 0x9DFF20 returns (1 = an action was started; the hold-the-ball path
+                                // writes an action's fields and returns 0 [F: 1 call in the first 9.000 vblanks])
         ActionStart a;
     };
 
-    inline KeeperVerb stance(bool act) { KeeperVerb v; v.ask = KeeperAsk::Stance, v.hold = false, v.act = act; return v; }
+    inline KeeperVerb stance(bool act, bool engaged = false)
+    {
+        KeeperVerb v;
+        v.ask = KeeperAsk::Stance, v.hold = false, v.act = act, v.engaged = engaged;
+        return v;
+    }
     inline KeeperVerb react(int pointCase) { KeeperVerb v; v.ask = KeeperAsk::React, v.hold = false, v.pointCase = int16_t(pointCase); return v; }
     inline KeeperVerb position(float x, float z, float y = -28.0f)
     {
@@ -52,7 +60,12 @@ namespace pes6::aiapi::kverbs
         return v;
     }
     inline KeeperVerb noAction() { KeeperVerb v; v.ask = KeeperAsk::Action, v.hold = false; return v; }
-    inline KeeperVerb startAction(const ActionStart &a) { KeeperVerb v; v.ask = KeeperAsk::Action, v.hold = false, v.start = true, v.a = a; return v; }
+    inline KeeperVerb startAction(const ActionStart &a, bool started = true)
+    {
+        KeeperVerb v;
+        v.ask = KeeperAsk::Action, v.hold = false, v.start = true, v.started = started, v.a = a;
+        return v;
+    }
 
     // the fields each answer owns
 #define AIAPI_KVERB_STANCE(X) X(buttons) X(unk_024) X(ret)
@@ -70,7 +83,7 @@ namespace pes6::aiapi::kverbs
         {
         case KeeperAsk::Stance:
             k.buttons = v.act ? (k.buttons | kActs) : (k.buttons & ~kActs);
-            k.ret = v.act ? 1 : 0;
+            k.ret = v.engaged ? 1 : 0;
             break;
         case KeeperAsk::React:
             if (v.pointCase >= 0)
@@ -89,7 +102,7 @@ namespace pes6::aiapi::kverbs
                 k.aimX = v.ax, k.aimZ = v.az;
             break;
         case KeeperAsk::Action:
-            k.ret = v.start ? 1 : 0;
+            k.ret = v.started ? 1 : 0;
             if (v.start)
             {
                 const ActionStart &a = v.a;
@@ -125,7 +138,7 @@ namespace pes6::aiapi::kverbs
         KeeperVerb v;
         switch (ask)
         {
-        case KeeperAsk::Stance: v = stance((post.buttons & kActs) != 0u); break;
+        case KeeperAsk::Stance: v = stance((post.buttons & kActs) != 0u, post.ret == 1); break;
         case KeeperAsk::React:
             v = react(post.pointCase);
             if (post.pointX != pre.pointX || post.pointY != pre.pointY || post.pointZ != pre.pointZ)
@@ -141,14 +154,18 @@ namespace pes6::aiapi::kverbs
                 v.aim = KeeperVerb::Aim::Explicit, v.ax = post.aimX, v.az = post.aimZ;
             break;
         case KeeperAsk::Action:
-            if (post.ret == 1)
+            if (post.ret == 1 || post.actionClass != pre.actionClass || post.action != pre.action || post.motion != pre.motion ||
+                post.speed != pre.speed || post.heading != pre.heading || post.moveDir != pre.moveDir || post.unk_02C != pre.unk_02C ||
+                post.unk_02E != pre.unk_02E || post.unk_038 != pre.unk_038 || post.target != pre.target || post.unk_050 != pre.unk_050 ||
+                post.unk_066 != pre.unk_066 || post.unk_088 != pre.unk_088 || post.unk_08C != pre.unk_08C || post.unk_094 != pre.unk_094 ||
+                post.unk_098 != pre.unk_098 || post.unk_020 != pre.unk_020)
             {
                 ActionStart a;
                 a.cls = post.actionClass, a.action = post.action, a.motion = post.motion, a.speed = post.speed, a.heading = post.heading;
                 a.moveDir = post.moveDir, a.dir2C = post.unk_02C, a.dir2E = post.unk_02E, a.u38 = post.unk_038, a.target = post.target;
                 a.u50 = post.unk_050, a.u66 = post.unk_066, a.atX = post.unk_088, a.atZ = post.unk_08C, a.u94 = post.unk_094, a.u98 = post.unk_098;
                 a.u20 = post.unk_020;
-                v = startAction(a);
+                v = startAction(a, post.ret == 1);
             }
             else
                 v = noAction();
