@@ -204,38 +204,132 @@ Run `aiapi_alt4` (fino a vb20.000, ~35 minuti di gioco):
   `[aiapi:alt]` identiche (lo stesso per `aiapi_alt1`/`alt1b`);
 - risultato 0-2 / 0-3 (la policy è banale).
 
-**Limite trovato [F]: con la palla i comandi non bastano.** `aiapi_alt3` e `aiapi_alt4` (soglie di tiro e passaggio
-diverse: 228 contro 257 passaggi comandati) hanno lo **stesso `[statehash]` finale**: i bit di passaggio/tiro in
-+0xB0/+0xB4, il destinatario +0x48 e il punto +0x6C/+0x70 del portatore non cambiano niente. Il portatore resta fermo
-in classe 0 (es. vb18323..18846 il giocatore 3 fermo a (-10898,-1953) con la palla). La CPU, a differenza dell'umano,
-avvia dribbling e calci **cambiando direttamente la classe/azione** (+0x16/+0x18: `0x970BE0` scrive classe 23, azione
-0 con +0xB0 = 0x40000; `0xA1A5C0`, `0xA17240`) e passando da `0x90BA30` (il passo 2 dello smistatore, per le classi
-ferme). Sono nell'`Intent` (§2.1), ma i valori giusti (quale classe/azione per quale calcio, cosa serve accanto:
-+0x1A, +0x90, +0xA0, +0x4F, ...) vanno letti in `0x970BE0`/`0x970F70`/`0xA1A5C0`. Prossimo passo.
+**Limite di allora, spiegato (§6) [F].** Il portatore restava fermo per due ragioni: la policy gli dava +0xB0 = 0
+(nessuna direzione della levetta: il gestore della classe 0 non parte senza) e, nella squadra di casa, chi ha la palla
+è spesso sotto il **cursore del pad 0** (+0x47 = 0, modo pad: `0x99E470`, non l'AI; nella partita di prova anche con
+l'AI del gioco, 19 campioni su 24): `0x96F290` non viene mai chiamata per lui (0 su 633 tick con la policy in casa).
+La squadra ospite è tutta CPU (+0x47 = 8): la policy va messa lì (`PES6_AIAPI_TEAMS=game:simple`, §7).
 
-## 6. Dove siamo e il prossimo passo (5/12)
+## 6. Le azioni con la palla: catalogo e verbi (5/12)
+
+### 6.1 Come le esprime l'AI del gioco [F]
+
+Misura: `PES6_AIAPI_CAT` (run `aiapi_cat1`/`aiapi_cat2`, la partita intera, `[statehash]` identico al riferimento: il
+catalogo legge e basta); analisi con gli script in `work/aiapi-verbs/` (non versionati). "Con la palla" = `0x591E4C` =
+il giocatore all'ingresso di `0x96F290`.
+- **Con la palla l'AI non scrive mai classe/azione** (+0x16/+0x18: 0 chiamate su 8.769), né la velocità +0x90 né i
+  campi delle azioni senza palla (+0x9C/+0xA0, la palla +0x1454..): agisce **solo con i comandi**, come un umano. Le
+  scritture dirette di classe (7→22/23/27/15/67, con +0x9C/+0xA0 = posizione + 32·velocità, +0xB0 = 0x40000 | levetta,
+  i byte della palla +0x68/+0x1449../+0x1454..) sono **tutte senza palla** (contrasti, scivolate, andare sulla palla:
+  `0x970BE0` e simili) [F: 0 con la palla].
+- **+0xB0 `buttons`** = la levetta: 4 bit di direzione **assoluti sul campo** [F: spostamento medio del portatore per
+  valore]: 0x20 = +x, 0x80 = −x, 0x10 = −z, 0x40 = +z (0x30, 0x60, 0x90, 0xC0 le diagonali); | 0x800 R1 (scatto);
+  | 0x200 R2 [?]. Il gestore della classe 0 non fa partire il portatore senza una direzione (§5).
+- **+0xB4 `pressed`** per **un solo tick**: 0x4000 X passaggio, 0x1000 TRIANGOLO filtrante, 0x2000 CERCHIO lancio /
+  cross, 0x8000 QUADRATO tiro; 0x800 R1 a colpetti (ogni 2 tick nella classe 25, la corsa lunga col pallone: 97 volte),
+  0x200 R2 a colpetti (dopo un passaggio, nella classe 5: 24 volte) [?].
+- **+0x48 `target`** = il destinatario, scritto nello stesso tick del comando di passaggio/filtrante/lancio (il tiro lo
+  lascia com'è); **+0x4C** la variante del calcio (1, 2, 3 visti con passaggi, filtranti, lanci) [?].
+- Contorno [F]: la decisione **+0x1DD = 12** (`0xC661A0`, "con la palla", sottopasso 1) per quasi tutte le chiamate con
+  la palla (cambiata 17 volte, all'arrivo della palla); +0x21D un contatore (azzerato al passaggio), +0x74/+0x78 il
+  posizionamento: contabilità dell'AI, non l'azione. Il punto +0x6C/+0x70 si muove con la palla solo 24 volte.
+- **Potenza e altezza non sono nell'Intent** [F: nel tick del comando cambiano solo `pressed`, `target`, +0x4C,
+  `buttons`]: le decide l'esecuzione (gestori delle classi 5/6/9/4).
+
+Catalogo (`aiapi_cat2`, comandi con la palla nella partita; esito = il primo tocco dopo il calcio):
+
+| Azione | Comando (1 tick) | Altri campi | Classi dopo | Calci / ordini | Ritardo medio | Esito [F] |
+|---|---|---|---|---|---|---|
+| passaggio | 0x4000 | `target`, levetta, +0x4C 0/2 | 2/19/14 → 5 | 17/17 | 15 tick | **17/17 al destinatario** (5 alzati) |
+| filtrante | 0x1000 | `target`, +0x4C 3 (o 1) | 2 → 6 o 5 | 3/4 | 16 | 2 al destinatario, 1 a un altro compagno |
+| lancio / cross | 0x2000 | `target` spesso 0, +0x4C 1/0 | 19/25/14 → 9 | 9/10 | 20 | 7 in aria; 5 a un compagno, 4 agli avversari |
+| tiro | 0x8000 | levetta (la mira) | 19/2 → 4 | 11/11 | 15 | 2 gol, 5 fuori (rimessa dal fondo), 4 al portiere |
+| dribbling | – | levetta, R1 | 0 → 2 / 19, 25 con R1 | – | – | il portatore va dove dice la levetta |
+
+**Calci al volo** (comando di calcio da chi non ha la palla attaccata: classi 27, 12, 11, 39 = colpo di testa, 34, 69):
+36 chiamate nella partita (`aiapi_cat2`), stessi campi (comando, `target`, levetta, a volte decisione/+0x4C). Dei 7 gol
+(ripresa 7 dopo un tiro) 6 vengono da tiri di classe 4 (2 da `shoot` col pallone al piede, 4 partiti dalle classi
+27/25/19: al volo o subito dopo il controllo), 1 di testa (classe 39). I calci al volo scrivono anche nella palla (+0x68, +0x1449.., +0x1454..: le previsioni della traiettoria,
+uscite "mondo" del §2.2) [F].
+
+### 6.2 I verbi (`recomp/game/ai_api_verbs.h`)
+
+`verbs::OnBall` = un tick del giocatore con la palla: `dir` (levetta a 8 posizioni sul campo), `sprint` (R1), `r2`,
+`tap` (R1/R2 a colpetti), `kick` (`Pass`, `Through`, `Lofted`, `Shot`), `receiver` (+0x48, −1 = tieni), `variant`
+(+0x4C), `runTo` (punto), `decision`/`substep` (default 12/1, quello dell'AI del gioco), `hold` (nessun comando nuovo).
+Verbi: `dribble(dir, sprint)`, `pass(receiver, dir, kind, variant)`, `shoot(dir)`, `clear(dir)` (lancio a nessuno),
+`hold()`, `dirToward(dx, dz)`. `encode(verb, Intent&)` scrive **solo** `buttons`, `pressed`, `target`, +0x4C, il punto,
+la decisione; `decode(pre, post, verb&)` fa il contrario (falso se un bit o un campo non è esprimibile).
+
+### 6.3 La prova dei verbi [F]
+
+`PES6_AIAPI=ref PES6_AIAPI_VERBS=1`: per ogni chiamata con la palla (o con un comando di calcio: i calci al volo)
+l'`Intent` deciso dall'AI del gioco viene **decodificato in un verbo e ricodificato** da `encode`; prima i campi
+dell'azione (classe, azione, +0x1A, `target`, +0x4C/+0x4E/+0x4F, +0x62, il punto, +0x90, +0x9C/+0xA0/+0xAC, `buttons`,
+`pressed`, decisione, sottopasso) vengono rimessi com'erano prima della chiamata: quello che i verbi non esprimono
+diventa una differenza. Si applica l'`Intent` ricodificato. Run `aiapi_verbs3` (partita intera, 40 min):
+```
+[aiapi:verbs] on-ball calls 9255 (of which first-time kicks 486) re-expressed through the verbs: hold 8609, dribble 547
+              (sprint 135), taps 121, pass 32, through 5, lofted 10, shot 52, run-to 24; not expressible 0, re-encoded Intent different 0
+[aiapi:ref] calls 167415 routed 167415, ..., calls with bytes outside the boundary 0 (bytes 0)
+```
+**`[statehash]` identico al riferimento su tutti i 1.257 campioni.** Le azioni con la palla dell'AI del gioco passano
+tutte dai verbi senza perdere niente. (I calci "al volo" qui sono 486 chiamate con un bit di calcio in `pressed`, anche
+quelle già in corso: il verbo li tiene con `hold`.) Limite: la decisione 12/1 è un parametro del verbo copiato dalla
+decisione dell'AI, non dedotto.
+
+## 7. La policy `simple` con i verbi (5/12)
+
+Il portatore agisce **solo con i verbi**: tira entro ~29 m e |z| < 4.000 (`shoot` verso la porta), passa a un compagno
+libero (nessun avversario entro 700) fra 1.200 e 7.000 unità, il più avanti, se un avversario è entro 900 o ogni 50
+tick se il compagno è avanti; altrimenti `dribble` verso la porta piegato via dall'avversario più vicino (R1 se nessuno
+entro 1.500); dopo un calcio 40 tick di levetta ferma (l'esecuzione lo sta facendo). Gli altri 10 tengono il 4-4-2 /
+pressano come prima; il portiere come prima (§5).
+
+Tre cose trovate per farlo funzionare [F]:
+- la squadra **di casa** nella partita di prova ha il cursore del pad 0 sul portatore (§5): la policy va sugli ospiti;
+- **le squadre si scambiano i record fra i tempi** (dal secondo tempo gli id 1-11 hanno +0x12 = 1): l'host e la policy
+  ora contano per squadra (+0x12) e posto in rosa (+0x11) (`Observation::member`), non per id (prima la policy guidava
+  la squadra sbagliata nel secondo tempo);
+- **le riprese** (`0x591F24` ≠ 0) restano all'AI del gioco anche per la squadra della policy (prima il battitore restava
+  fermo centinaia di tick: la coppia delle palle ferme è dentro `0x96F290`).
+
+Run `aiapi_valt7`/`aiapi_valt8` (`PES6_AIAPI=ref PES6_AIAPI_TEAMS=game:simple`, partita intera, 26-29 min) contro
+l'AI del gioco sulla stessa squadra (`aiapi_verbs5`, `ref:ref` con `PES6_AIAPI_VERBS=1`), stesso script; squadra 1 =
+quella tutta CPU (+0x12 = 1), statistiche `[aiapi:match]` dell'host (uguali per le due run):
+
+| Squadra 1 guidata da | Ordini con la palla | Palla a un compagno | Palla persa | Possesso (palla al piede, tick) | Gol (contro) |
+|---|---|---|---|---|---|
+| AI del gioco (`aiapi_verbs5`) | 32 passaggi, 5 filtranti, 10 lanci, 52 chiamate con bit di tiro | 32 | 62 | 6.844 su 32.222 in gioco | 7 (0) |
+| policy `simple` (`aiapi_valt8`) | 48 passaggi, 10 tiri, 2.773 tick di dribbling | 33 | 47 | 4.118 su 38.343 in gioco | 2 (0) |
+
+- **Reale**: il portatore della policy è chiesto in 3.957 tick su 4.118 di possesso, i suoi passaggi partono (classe 5),
+  dribbla (classi 2/19/25 secondo la levetta e R1), tira (classe 4); 2 gol segnati solo con i verbi.
+- **Deterministica**: `aiapi_valt8` = `aiapi_valt7` su tutti i 1.257 campioni `[statehash]` (le due build differiscono
+  solo nelle statistiche dell'host) e righe `[aiapi:alt]` identiche.
+- Le riprese della squadra della policy: 20.040 chiamate lasciate all'AI del gioco (§8 punto 1). La policy è banale:
+  tiene la palla meno dell'AI del gioco e segna meno, come atteso.
+
+## 8. Dove siamo e il prossimo passo (5/12)
 
 Percorso di default: senza `PES6_AIAPI` non si installa niente; `tools/port_check.sh check base patch` con il binario
-privato che contiene l'API (`BIN=work/harness-build-aiapi/pes6_headless_h`): **IDENTICO** (base: `statehash` e scene;
-patch: patch locale e catalogo degli interruttori). Le run `map` e `reads` sono identiche al riferimento (§1).
+privato che contiene API e verbi (`BIN=work/harness-build-aiapi/pes6_headless_v9`, quello delle run `aiapi_verbs5` e
+`aiapi_valt8`): **IDENTICO** (base: `statehash` e scene; patch: patch locale e catalogo degli interruttori, 376 = 376).
 
-Fatto [F]: il confine di `0x96F290` misurato (scritture: tutta la RAM per chiamata; letture: build di traccia),
-classificato e scritto in `ai_api_fields.h`; l'API (`Observation`, `Intent`, `Policy`); la policy di riferimento
-attraverso l'API con `[statehash]` identico su una partita intera; una policy alternativa che muove tutti gli 11,
-deterministica.
+Fatto [F]: il confine di `0x96F290` (§2), l'API (§3), la prova con l'AI del gioco (§4); il catalogo delle azioni con la
+palla e i verbi, provati con l'AI del gioco sulla partita intera (§6); una policy alternativa che gioca con la palla
+solo attraverso i verbi (§7).
 
 Prossimi passi, in ordine:
-1. **calci e dribbling per una policy** (§5, limite): leggere `0x970BE0` / `0x970F70` (scritture di +0x16/+0x18/+0xB0
-   con costanti) e `0x90BA30`; dare all'`Intent` dei nomi per le azioni ("passa a id", "tira", "corri col pallone
-   verso"), verificare con la policy `simple` che i tiri partano (palla in stato 1, ultimo tocco nostro);
-2. **portiere e battitore** attraverso l'API: dividere `0x9E02F0` (decisione `0xC567F0` contro esecuzione) con la
-   stessa misura (`PES6_AIAPI_FNS=c567f0`), poi una prova come il §4 per il modo 0;
-3. **squadra** (`0x989920`, `0xBBB260`, `0x973CA0`): instradarle come `0x96F290` (stessa macchina: un'altra voce in
-   `PES6_AIAPI_FNS` e un confine suo) e ripetere la prova;
-4. tipizzare le uscite "mondo" (palla +0x68/+0x1440, rose +0xD8, `0x396540`) e l'osservazione (§2.4: abilità della
-   rosa, area `0xCB5xxx`);
-5. l'ablazione (togliere un campo dell'`Intent` e vedere dove la partita si separa) per dare un significato ai campi
-   [?]; il ponte esterno (Python) sopra `Policy`.
+1. **portiere e battitore** attraverso l'API: dividere `0x9E02F0` (decisione `0xC567F0` contro esecuzione) con la
+   stessa misura (`PES6_AIAPI_FNS=c567f0`), poi la prova del §4 per il modo 0; le riprese della squadra della policy
+   (oggi all'AI del gioco) e la coppia delle palle ferme (`0x953400`/`0x944A50`, dentro `0x96F290`);
+2. **i verbi senza palla**: contrasto/scivolata/andare sulla palla (le scritture dirette di classe 22/23/27/15/67 con
+   +0x9C/+0xA0 e i byte della palla, §6.1) e i calci al volo con le loro uscite "mondo" (previsioni della palla);
+3. **squadra** (`0x989920`, `0xBBB260`, `0x973CA0`): instradarle come `0x96F290` e ripetere la prova;
+4. **gli umani**: il cursore del pad (modo 1..8, `0x99E470`) sulla squadra della policy (oggi la squadra di casa della
+   partita di prova non è guidabile dalla policy quando ha la palla);
+5. il significato di +0x4C, R2 (0x200), dei colpetti di R1; tipizzare le uscite "mondo"; il ponte esterno (Python).
 
 Strumenti per ripetere: build privata = `work/harness-build` clonata (`REWRITE.md` §6) + `cc.sh`/`link.sh`
 (`work/harness-build-aiapi`); build di traccia = la stessa con i 371 sorgenti generati di `main` e `game` ricompilati con
