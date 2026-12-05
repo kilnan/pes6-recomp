@@ -1,9 +1,11 @@
-# L'API dell'AI: il confine misurato fra "decidere" ed "eseguire" (5/12)
+# L'API dell'AI: il confine misurato fra "decidere" ed "eseguire" (5/12; portiere e riprese §9-§10)
 
 Obiettivo (brief del capo progetto): un'AI alternativa che controlla **tutti gli 11 giocatori** di una squadra (o entrambe)
 attraverso un'API vera, **senza pad virtuale e senza scorciatoie**. Il prototipo col pad (`docs/MOD_AI.md`) resta com'è.
 Codice: `recomp/game/ai_api.h` (tipi pubblici), `ai_api.cpp` (aggancio, misura, instradamento), `ai_api_fields.h` (il
-confine, una riga per campo), `ai_api_policy.h` (le policy), `ai_api_trace.h` (solo build privata di traccia).
+confine di `0x96F290`, una riga per campo), `ai_api_keeper_fields.h` / `ai_api_restart_fields.h` (i confini del portiere
+e dei battitori, §9-§10), `ai_api_verbs.h` / `ai_api_keeper_verbs.h` / `ai_api_restart_verbs.h` (i verbi),
+`ai_api_policy.h` (le policy), `ai_api_trace.h` (solo build privata di traccia).
 Strumenti: `tools/ai_fields.py`, `tools/ai_globals.py`. Interruttori: `PES6_AIAPI*` (`docs/SWITCHES.md`).
 [F] = misurato, [I] = dedotto (codice statico), [?] = aperto.
 
@@ -320,10 +322,7 @@ Fatto [F]: il confine di `0x96F290` (§2), l'API (§3), la prova con l'AI del gi
 palla e i verbi, provati con l'AI del gioco sulla partita intera (§6); una policy alternativa che gioca con la palla
 solo attraverso i verbi (§7).
 
-Prossimi passi, in ordine:
-1. **portiere e battitore** attraverso l'API: dividere `0x9E02F0` (decisione `0xC567F0` contro esecuzione) con la
-   stessa misura (`PES6_AIAPI_FNS=c567f0`), poi la prova del §4 per il modo 0; le riprese della squadra della policy
-   (oggi all'AI del gioco) e la coppia delle palle ferme (`0x953400`/`0x944A50`, dentro `0x96F290`);
+Prossimi passi, in ordine (il punto 1 di allora, portiere e battitori, è fatto: §9-§10, stato in §11):
 2. **i verbi senza palla**: contrasto/scivolata/andare sulla palla (le scritture dirette di classe 22/23/27/15/67 con
    +0x9C/+0xA0 e i byte della palla, §6.1) e i calci al volo con le loro uscite "mondo" (previsioni della palla);
 3. **squadra** (`0x989920`, `0xBBB260`, `0x973CA0`): instradarle come `0x96F290` e ripetere la prova;
@@ -335,3 +334,126 @@ Strumenti per ripetere: build privata = `work/harness-build` clonata (`REWRITE.m
 (`work/harness-build-aiapi`); build di traccia = la stessa con i 371 sorgenti generati di `main` e `game` ricompilati con
 `-include recomp/game/ai_api_trace.h` (`work/harness-build-aiapi-rt/rt/build.py`, ~12 min), poi
 `PES6_AIAPI=reads PES6_AIAPI_OUT=<file>`; analisi `tools/ai_boundary.py <log della map> <file delle letture> [--obs]`.
+
+## 9. Il portiere attraverso l'API (5/12)
+
+### 9.1 Chi decide per il portiere [F]
+
+Misure: `kp_map1` (`PES6_AIAPI=map`, `PES6_AIAPI_FNS=~96f290,c567f0,9bfeb0,9dfc70,9df1f0,9ddcf0,9dff20,953400,944a50,983260,983130`;
+`~` = solo guardia di annidamento, senza istantanee) e `kp_reads1` (build di traccia, contesti
+`96f290,c567f0,9bfeb0,9dfc70,9df1f0,9ddcf0,9dff20,953400,944a50,983260`, RAM osservata anche `0x58DA30..`): la partita
+intera, `[statehash]` identico al riferimento su tutti i 1.257 campioni in entrambe.
+- **Il modo 0 è solo il portiere**: `0x9E02F0` 82.476 chiamate = 2 per tick (i due posti 0); `0x983130` (il "tipo" del
+  modo 0) torna 0 in 76.780 chiamate, 4 (pad) in 5.631, 3 (palle ferme) in 65 (il portiere con la palla in mano, classi
+  135/136/140). I battitori di campo **non** sono nel modo 0: passano da `0x96F290` (modi 9/10, la coppia delle palle
+  ferme `0x953400`/`0x944A50` dentro di lei) e dalle funzioni del §10.
+- `0x9E02F0` **è la macchina a stati del portiere**: per le classi 128..173 (che `0xACFAB0` non smista: niente gestore
+  nella tabella delle 66 classi) fa da gestore, e in mezzo pone **quattro domande** a funzioni sue:
+
+| Domanda (`KeeperAsk`) | Funzioni | Chiamate (dal solo `0x9E02F0`) | Cosa rispondono [F] |
+|---|---|---|---|
+| `Stance` | `0x9BFEB0` | 28.332 | se il portiere "agisce" (+0xB0 bit 0x10000, ritorno 0/1: 1 in 6.515); poi `0x9E02F0` sceglie il caso del punto (4 o 20) |
+| `React` | `0x9DDCF0` / `0x9DF1F0` / `0x9DFC70` | 7.105 / 7.346 / 13.881 | il caso della domanda del punto (+0x4A, 662 cambi), un punto, un byte casuale +0x46, conti alla rovescia |
+| `Point` | `0xC567F0` | 60.813 | **il punto dove stare**: lo scrive nello slot dell'oggetto palla +0x1454/+0x1458/+0x145C e (quasi sempre) lo copia in +0x6C/+0x70; i 26 casi di +0x4A (tabella `0xCB4750`: 8 = in gioco 32.312 volte, 0 = 25.638, 7, 16, ...; 20 = il pad via `0x99E470`) |
+| `Action` | `0x9DFF20` (i "selettori" `0xC51660`, `0xC3C0D0`, `0xC443E0`, `0xC4E110`) | 60.060 | se far partire un'azione del portiere: 147 volte sì (ritorno 1), classi dopo 135/136/137/140/143/145/150/157 (presa)/173, con azione, velocità, direzioni, il moto +0xA4 (che `0x9E02F0` passa a `0x209A00`) |
+
+Il resto di `0x9E02F0` (le transizioni di classe 128→130, 157→24, l'avvio del moto, le copie del punto in
++0x88/+0x1CE) è **esecuzione**: legge le risposte. Le chiamate di `0x9BFEB0`/`0x9DFF20` da altri chiamanti (`0x9BD760`,
+`0xC1C07C`, `0x9B9DC8`, 46 in tutto) non sono del portiere e restano fuori (l'instradamento controlla che ra sia in
+`0x9E02F0`).
+
+### 9.2 Il confine (`ai_api_keeper_fields.h`) [F]
+
+Classe dei byte come al §2 (`tools/ai_boundary.py --fn C567F0,9BFEB0,9DFC70,9DF1F0,9DDCF0,9DFF20`, che ora accetta uno
+strato fatto di più funzioni): **KeeperIntent** = 36 campi del record del portiere letti fuori dallo strato (classe,
+azione, velocità, direzioni, +0x24, +0x46, `target`, il caso +0x4A, +0x4E/+0x4F/+0x50, +0x62, +0x66, il punto +0x6C/+0x70,
++0x88/+0x8C, +0x90..+0xAC, `motion` +0xA4, `buttons`, +0x1CE/+0x1D0, +0x1D5/+0x1D6, +0x239) + **lo slot del punto
+nell'oggetto palla** (+0x1454/+0x1458/+0x145C: lo legge anche la fisica della palla) + il valore di ritorno (v0).
+Uscite negli altri record (2 chiamate di `0x9DDCF0`: classe/azione/+0x46/+0x62 di chi gli tira addosso); servizi
+condivisi (i due generatori, scratch `0x390xxx`); mondo: `0x591E53..56`, `0x591E6C..77` (punto di contatto), le voci da
+0x24 byte `0x591F44..0x59227F` (lette da `0xA14EC0`, `0xA0F130`, `0xA46AB0`, ...), la palla +0x68, +0x70, +0x78..+0x7F,
++0x1440..+0x1453. Lo scratchpad non viene mai scritto; pila al massimo 1.456 byte.
+
+### 9.3 La prova [F]
+
+`kp_proof1`: `PES6_AIAPI=ref` con `0x96F290` e le quattro domande del portiere instradate (policy di riferimento:
+l'originale gira, le uscite catturate, **tutte** le scritture annullate, il `KeeperIntent` e il ritorno riapplicati
+dall'API), la partita intera:
+```
+[aiapi:keeper] calls stance 28332 react 28332 point 60813 action 60060, routed 177537, bytes undone 822636,
+               intents that changed the record 72323, conflicts 0, calls with bytes outside the boundary 0 (bytes 0)
+[aiapi:ref] calls 167415 routed 167415, bytes undone 3143044, ..., calls with bytes outside the boundary 0 (bytes 0)
+```
+**`[statehash]` identico al riferimento su tutti i 1.257 campioni.** `kp_proof2` (lo stesso con anche i battitori del
+§10 e il catalogo `PES6_AIAPI_CAT`, righe K e R): identico su tutti i 1.257 campioni, gli stessi numeri del portiere.
+
+Catalogo (`kp_proof2`, righe K = una per domanda, chiamate che cambiano il campo): `Stance` (28.332) non cambia mai un
+campo (decide solo col ritorno); `React` (28.332): il punto 10.320, `buttons` 1.349, +0xA0 707, il caso +0x4A 662, +0x62
+548; `Point` (60.813): il punto 60.064, il punto di corsa +0x6C/+0x70 solo 13.428 (non tutti i casi lo copiano), +0x1D5
+797, +0x4F 261; `Action` (60.060): +0x239 (un contatore) 513, la classe 148, +0x88/+0x8C 99, +0x2C 97, il moto 50.
+
+### 9.4 I verbi del portiere (`ai_api_keeper_verbs.h`)
+
+`stance(act)`, `react(case)` (+ punto, + parola dei comandi), `position(x, z[, y])` (il punto, il punto di corsa che
+segue o resta o è esplicito), `noAction()` / `startAction(ActionStart)` (classe, azione, moto, velocità, direzioni,
+`target`, +0x50/+0x66, +0x88/+0x8C, +0x94/+0x98, +0x20: il pacchetto con cui i selettori fanno partire un'azione).
+`encode` scrive solo i campi del verbo; i campi che il verbo non possiede (conti alla rovescia, il byte casuale, i
+contatori) sono la contabilità dello strato, portata così com'è. La prova dei verbi: §11.
+
+## 10. I battitori delle riprese attraverso l'API (5/12)
+
+### 10.1 Dove decide il battitore [F]
+
+- **Dentro `0x96F290`** (già instradato e provato al §4): la coppia delle palle ferme (`0x953400` preparazione,
+  `0x944A50` esecuzione, `0x949160`) e i comandi di calcio del battitore (+0xB0/+0xB4/+0x48: il passaggio del calcio
+  d'inizio, i calci delle punizioni): sono i verbi con la palla del §6 (`aiapi_verbs3`: anche le riprese ci passano).
+- **Fuori da `0x96F290`, dai gestori delle classi delle riprese** (`kp_map2`: `PES6_AIAPI=map`,
+  `PES6_AIAPI_FNS=~96f290,~9e02f0,bef810,bf14f0,bf1590,bf32e0,949160,944a50,953400,9f4330,961ab0`, la partita intera,
+  identico al riferimento):
+
+| Funzione (`RestartAsk`) | Chiamata da | Chiamate | Scrive [F] |
+|---|---|---|---|
+| `0xBEF810` `ThrowIn` | classe 44 (`0x9F2940`), la rimessa laterale | 31 | il destinatario +0x48, poi nel tick del lancio +0x2C = la direzione e **+0xB0 = +0xB4 = 0x4040** (passaggio + levetta) per 6 tick; +0x202/+0x20C degli altri, `0xCB56AC` |
+| `0xBF14F0` `GoalKick` | classe 45 (`0x9F0150` via `0x9EFCA0`), il rinvio del portiere | 8 | +0x2E la direzione del calcio, +0x48, +0x9C/+0xA0/+0xA8, +0x228/+0x22E, `0x591E54` |
+| `0xBF1590` `PlacedAim` | classe 48 (`0x9E8460`): punizioni (e dentro `0xBF14F0`) | 139 | +0x2E che gira verso il bersaglio tick per tick, +0x48, +0x228/+0x22E [?: due valori della mira], +0x62 |
+| `0x961AB0` `FirstTime` | classe 22 (`0xA2E740`) | 36 | un calcio al volo: +0xB4 (34), +0x48 (11) |
+| `0x944A50`/`0x953400`/`0x949160` `SetPiece` | `ctlRestart` tipo 3 (il portiere con la palla), classi 22/15 | 65/65/192 | solo la memoria delle palle ferme (+0x202/+0x20C, `0xCB5xxx`) |
+
+`0xBF32E0` (che chiama `0x953400`) non è mai stato chiamato; `0x9F4330` (12.025 chiamate da `0xA02250`, aiuto comune di 18
+gestori di classe, anche fuori dalle riprese) è esecuzione (contatori +0x238/+0x23A, la palla).
+
+### 10.2 Il confine (`ai_api_restart_fields.h`) e la prova [F]
+
+**RestartIntent** = i 16 campi del record del battitore scritti da quelle funzioni (+0x2C, +0x2E, +0x48, +0x4E, +0x50,
++0x62, +0x94, +0x9C, +0xA0, +0xA8, +0xB0, +0xB4, +0x21D/+0x21E, +0x228, +0x22E) + il ritorno; memoria +0x202/+0x20C (di
+tutti), `0xCB52A0..`; mondo `0x591E53..56`, `0x591F44..0x59227F`; i generatori.
+
+`kp_proof2`: `PES6_AIAPI=ref` con tutto instradato (`0x96F290`, le quattro domande del portiere, i battitori), la
+partita intera:
+```
+[aiapi:restart] calls throw-in 31 goal kick 8 placed aim 139 first-time 36 set-piece code 322, routed 536,
+                bytes undone 2068, intents that changed the record 188, conflicts 0, calls with bytes outside the boundary 0 (bytes 0)
+```
+**`[statehash]` identico al riferimento su tutti i 1.257 campioni** (e `0x96F290` e portiere come al §9.3).
+
+**Riprese coperte dalla partita** (`0x591F24` all'ingresso di `0x96F290`): calcio d'inizio (7, anche dopo i gol e
+all'inizio del secondo tempo), punizione (1), rimessa laterale (2: una sola rimessa, 31 domande), rimessa dal fondo (6:
+il rinvio del portiere), 5 (non attribuito: probabile fuorigioco). **Non coperte**: calcio d'angolo (3), rigori,
+supplementari (nessuno nella partita di prova).
+
+### 10.3 I verbi delle riprese (`ai_api_restart_verbs.h`)
+
+`throwIn(receiver, dir, now, facing)` (il comando 0x4000 | levetta tenuto fino al lancio, +0x2C nel tick del lancio),
+`goalKick(receiver, dir)`, `placedAim(receiver, dir[, a, b])` (+0x2E e i due valori +0x228/+0x22E); il calcio vero
+e proprio, quando passa da `0x96F290`, è un verbo con la palla (`pass`/`shoot`, §6). Campi posseduti: +0x48, +0x2E,
++0x2C, +0xB0/+0xB4, +0x228/+0x22E; il resto (+0x62, +0x9C.., la memoria) è contabilità, portata.
+
+## 11. Dove siamo (5/12)
+
+Fatto [F]: il portiere (§9) e i battitori fuori da `0x96F290` (§10) passano dall'API con la stessa prova senza
+scorciatoie del §4 (`kp_proof2`: 167.415 + 177.537 + 536 chiamate instradate, 0 byte fuori dal confine, `[statehash]`
+identico su 1.257 campioni). Percorso di default: `tools/port_check.sh check base patch` con il binario privato
+`work/harness-build-aiapi/pes6_headless_k6` (interruttore spento): **IDENTICO** (base: statehash e scene; patch: 376 = 376).
+
+In corso: la prova dei verbi del portiere e delle riprese (`PES6_AIAPI_VERBS=1`), la policy `simple` con il suo portiere
+e le sue riprese.

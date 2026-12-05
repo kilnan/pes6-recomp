@@ -12,6 +12,8 @@
 // address with its entry sp (that table entry is hooked too).
 #include "ai_api.h"
 #include "ai_api_policy.h"
+#include "ai_api_keeper_verbs.h"
+#include "ai_api_restart_verbs.h"
 #include "ai_api_verbs.h"
 
 #include "ps2_runtime_macros.h"
@@ -20,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -66,11 +69,12 @@ namespace pes6::aiapi
             std::array<uint64_t, kPlayerSize> own{}, other{}; // calls that changed this byte of their own record / another's
             std::unordered_map<uint32_t, uint64_t> ram;       // other RAM: address -> calls that changed it
             std::unordered_map<uint32_t, uint64_t> spr;
-            std::array<uint64_t, 256> setPiece{}, cls{}, decision{}, mode{};
+            std::array<uint64_t, 256> setPiece{}, cls{}, decision{}, mode{}, kmode{}, ret{}, clsOut{}, sideOut{};
         };
         struct Watched
         {
             uint32_t addr = 0;
+            bool light = false; // PES6_AIAPI_FNS ~addr: no snapshots, only a nesting guard (the calls under it are not measured)
             Fn orig = nullptr;
             Stats st;
         };
@@ -83,7 +87,7 @@ namespace pes6::aiapi
         {
             bool active = false, stopped = false;
             int w = -1;
-            uint32_t ra = 0, sp = 0, a0 = 0;
+            uint32_t ra = 0, sp = 0, a0 = 0, v0 = 0; // v0: the return value (map mode)
             uint32_t stopPc = 0, stopSp = 0;
             Fn stopOrig = nullptr, raOrig = nullptr;
             bool raHooked = false, stopHooked = false;
@@ -211,7 +215,7 @@ namespace pes6::aiapi
             g_call.stopped = false;
         }
 
-        void finishCall(uint8_t *rdram, PS2Runtime *rt);
+        void finishCall(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt);
 
         void resumeThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         {
@@ -236,11 +240,12 @@ namespace pes6::aiapi
             Fn f = g_call.raOrig;
             if (g_call.active && g_call.stopped && ctx->pc == g_call.ra && spOf(ctx) == g_call.sp)
             {
+                g_call.v0 = GPR_U32(ctx, 2);
                 slotOf(g_call.ra) = f;
                 g_call.raHooked = false;
                 beginSegmentAfterStop(rdram, rt); // (the scheduler ran between the return and this dispatch)
                 ++g_w[g_call.w].st.afterStops;
-                finishCall(rdram, rt);
+                finishCall(rdram, ctx, rt);
             }
             f(rdram, ctx, rt);
         }
@@ -297,61 +302,95 @@ namespace pes6::aiapi
             Kind kind;
             const char *what;
         };
-        const GlobalDecl kGlobals[] = {
-#define AIAPI_GLOBAL(a, n, k, w) {a, n, k, w},
-#include "ai_api_fields.h"
-        };
         // the same bytes of every squad record / of the ball object (addr = the offset)
         constexpr uint32_t kSquads = 0x00592980u, kSquadSize = 0x348u, kSquadCount = 64u;
-        const GlobalDecl kSquadDecl[] = {
-#define AIAPI_SQUAD(o, n, k, w) {o, n, k, w},
-#include "ai_api_fields.h"
-        };
-        const GlobalDecl kBallDecl[] = {
-#define AIAPI_BALL(o, n, k, w) {o, n, k, w},
-#include "ai_api_fields.h"
-        };
         uint32_t ballBase(const uint8_t *rdram)
         {
             uint32_t b = 0;
             std::memcpy(&b, rdram + 0x003E7574u, 4);
             return b & (kRam - 1u);
         }
-        // a record byte: bit 0 = Intent, bit 1 = memory
-        std::array<uint8_t, kPlayerSize> g_recCls{};
+        // one decision layer's declared boundary (ai_api_fields.h: 0x96F290; ai_api_keeper_fields.h: the keeper's)
+        struct Boundary
+        {
+            std::array<uint8_t, kPlayerSize> recCls{}; // a record byte: bit 0 = Intent (own record), bit 1 = memory (any), bit 2 = output in the others' records
+            std::vector<GlobalDecl> globals, squads, balls;
+            std::vector<GlobalDecl> ballIntent; // ball object bytes that are part of the Intent (the keeper's point)
+        };
+        Boundary g_bField, g_bKeeper, g_bRestart;
         void buildBoundary()
         {
+            {
+                Boundary &B = g_bField;
 #define AIAPI_INTENT(t, n, o, w)                                                                                       \
     for (uint32_t i = 0; i < sizeof(t); ++i)                                                                           \
-        g_recCls[(o) + i] |= 1u;
+        B.recCls[(o) + i] |= 1u;
 #define AIAPI_MEMORY(o, sz, w)                                                                                         \
     for (uint32_t i = 0; i < (sz); ++i)                                                                                \
-        g_recCls[(o) + i] |= 2u;
+        B.recCls[(o) + i] |= 2u;
+#define AIAPI_GLOBAL(a, n, k, w) B.globals.push_back({a, n, k, w});
+#define AIAPI_SQUAD(o, n, k, w) B.squads.push_back({o, n, k, w});
+#define AIAPI_BALL(o, n, k, w) B.balls.push_back({o, n, k, w});
 #include "ai_api_fields.h"
+            }
+            {
+                Boundary &B = g_bKeeper;
+#define AIAPI_INTENT(t, n, o, w)                                                                                       \
+    for (uint32_t i = 0; i < sizeof(t); ++i)                                                                           \
+        B.recCls[(o) + i] |= 1u;
+#define AIAPI_MEMORY(o, sz, w)                                                                                         \
+    for (uint32_t i = 0; i < (sz); ++i)                                                                                \
+        B.recCls[(o) + i] |= 2u;
+#define AIAPI_GLOBAL(a, n, k, w) B.globals.push_back({a, n, k, w});
+#define AIAPI_SQUAD(o, n, k, w) B.squads.push_back({o, n, k, w});
+#define AIAPI_BALL(o, n, k, w) B.balls.push_back({o, n, k, w});
+#define AIAPI_BALL_INTENT(t, n, o, w) B.ballIntent.push_back({o, sizeof(t), World, w});
+#define AIAPI_OTHER(o, sz, w)                                                                                          \
+    for (uint32_t i = 0; i < (sz); ++i)                                                                                \
+        B.recCls[(o) + i] |= 4u;
+#include "ai_api_keeper_fields.h"
+            }
+            {
+                Boundary &B = g_bRestart;
+#define AIAPI_INTENT(t, n, o, w)                                                                                       \
+    for (uint32_t i = 0; i < sizeof(t); ++i)                                                                           \
+        B.recCls[(o) + i] |= 1u;
+#define AIAPI_MEMORY(o, sz, w)                                                                                         \
+    for (uint32_t i = 0; i < (sz); ++i)                                                                                \
+        B.recCls[(o) + i] |= 2u;
+#define AIAPI_GLOBAL(a, n, k, w) B.globals.push_back({a, n, k, w});
+#define AIAPI_BALL(o, n, k, w) B.balls.push_back({o, n, k, w});
+#include "ai_api_restart_fields.h"
+            }
         }
         bool isRecord(uint32_t a) { return a >= kPlayers && a < kPlayers + kPlayerSize * kPlayerCount; }
         // is a byte the call changed inside the declared boundary?
-        bool covered(const uint8_t *rdram, uint32_t a, uint32_t self)
+        bool covered(const Boundary &B, const uint8_t *rdram, uint32_t a, uint32_t self)
         {
             if (a & 0x70000000u)
                 return false; // (the scratchpad: never seen written)
             if (isRecord(a))
             {
                 const uint32_t rec = kPlayers + (a - kPlayers) / kPlayerSize * kPlayerSize;
-                const uint8_t c = g_recCls[a - rec];
-                return rec == self ? c != 0u : (c & 2u) != 0u;
+                const uint8_t c = B.recCls[a - rec];
+                return rec == self ? (c & 3u) != 0u : (c & 6u) != 0u;
             }
-            for (const GlobalDecl &g : kGlobals)
+            for (const GlobalDecl &g : B.globals)
                 if (a >= g.addr && a < g.addr + g.size)
                     return true;
             if (a >= kSquads && a < kSquads + kSquadSize * kSquadCount)
-                for (const GlobalDecl &g : kSquadDecl)
+                for (const GlobalDecl &g : B.squads)
                     if ((a - kSquads) % kSquadSize - g.addr < g.size)
                         return true;
             if (const uint32_t b = ballBase(rdram))
-                for (const GlobalDecl &g : kBallDecl)
+            {
+                for (const GlobalDecl &g : B.balls)
                     if (a - (b + g.addr) < g.size)
                         return true;
+                for (const GlobalDecl &g : B.ballIntent)
+                    if (a - (b + g.addr) < g.size)
+                        return true;
+            }
             return false;
         }
 
@@ -454,21 +493,21 @@ namespace pes6::aiapi
         // everything the reference policy outputs besides the Intent: its memory in the records, and the declared
         // other RAM (its memory, the shared services it advances, the world outputs)
         template <class F>
-        void forMemory(const uint8_t *rdram, F &&f)
+        void forMemory(const Boundary &B, const uint8_t *rdram, F &&f, uint32_t self = 0)
         {
             for (uint32_t r = 0; r < kPlayerCount; ++r)
                 for (uint32_t o = 0; o < kPlayerSize; ++o)
-                    if (g_recCls[o] & 2u)
+                    if ((B.recCls[o] & 2u) || ((B.recCls[o] & 4u) && kPlayers + r * kPlayerSize != self))
                         f(kPlayers + r * kPlayerSize + o);
-            for (const GlobalDecl &g : kGlobals)
+            for (const GlobalDecl &g : B.globals)
                 for (uint32_t i = 0; i < g.size; ++i)
                     f(g.addr + i);
             for (uint32_t r = 0; r < kSquadCount; ++r)
-                for (const GlobalDecl &g : kSquadDecl)
+                for (const GlobalDecl &g : B.squads)
                     for (uint32_t i = 0; i < g.size; ++i)
                         f(kSquads + r * kSquadSize + g.addr + i);
             if (const uint32_t b = ballBase(rdram))
-                for (const GlobalDecl &g : kBallDecl)
+                for (const GlobalDecl &g : B.balls)
                     for (uint32_t i = 0; i < g.size; ++i)
                         f(b + g.addr + i);
         }
@@ -690,7 +729,7 @@ namespace pes6::aiapi
             if (g_cat)
                 ballWorld(rdram, ballPost);
             g_memBytes.clear();
-            forMemory(rdram, [&](uint32_t a) { g_memBytes.push_back(rdram[a]); });
+            forMemory(g_bField, rdram, [&](uint32_t a) { g_memBytes.push_back(rdram[a]); });
             // 2. every byte it changed is undone (the stack below its entry sp excepted: dead frames)
             bool unc = false;
             uint8_t *spr = rt->memory().getScratchpad();
@@ -703,7 +742,7 @@ namespace pes6::aiapi
                     ++g_ref.conflicts;
                     continue;
                 }
-                if (!covered(rdram, b.addr, self))
+                if (!covered(g_bField, rdram, b.addr, self))
                 {
                     unc = true;
                     ++g_ref.uncoveredBytes;
@@ -752,10 +791,229 @@ namespace pes6::aiapi
             applyIntent(rdram, self, out[idx]);
             // 4. the reference policy's own memory (its state between ticks, kept in the guest RAM)
             size_t k = 0;
-            forMemory(rdram, [&](uint32_t a) { rdram[a] = g_memBytes[k++]; });
+            forMemory(g_bField, rdram, [&](uint32_t a) { rdram[a] = g_memBytes[k++]; });
             ++g_ref.routed;
         }
 
+
+        // ------------------------------------------------------------------------------------------- the keeper's layer
+        // (docs/AI_API.md §9) the keeper's decision calls inside its mode-0 step 0x9E02F0, and the set-piece code called
+        // outside 0x96F290 (by the restart classes' handlers: 0x944A50 from 0x9EE9B0/0x9F0150/0xBEF810/0xBF1590, 0x953400
+        // from 0xBF32E0, 0x949160 from 0x9EE9B0; when 0x96F290 is watched the calls inside it pass through)
+        KeeperAsk keeperAskOf(uint32_t fn)
+        {
+            switch (fn)
+            {
+            case 0x009BFEB0u: return KeeperAsk::Stance;
+            case 0x009DDCF0u:
+            case 0x009DF1F0u:
+            case 0x009DFC70u: return KeeperAsk::React;
+            case 0x00C567F0u: return KeeperAsk::Point;
+            case 0x009DFF20u: return KeeperAsk::Action;
+            default: return KeeperAsk::Count;
+            }
+        }
+        RestartAsk restartAskOf(uint32_t fn)
+        {
+            switch (fn)
+            {
+            case 0x00BEF810u: return RestartAsk::ThrowIn;
+            case 0x00BF14F0u: return RestartAsk::GoalKick;
+            case 0x00BF1590u: return RestartAsk::PlacedAim;
+            case 0x00961AB0u: return RestartAsk::FirstTime;
+            case 0x00953400u:
+            case 0x00944A50u:
+            case 0x00949160u: return RestartAsk::SetPiece;
+            default: return RestartAsk::Count;
+            }
+        }
+        bool isSetPieceFn(uint32_t fn) { return restartAskOf(fn) != RestartAsk::Count; }
+        void captureRestart(const uint8_t *rdram, uint32_t rec, RestartIntent &k)
+        {
+#define AIAPI_INTENT(t, n, o, w) std::memcpy(&k.n, rdram + rec + (o), sizeof(t));
+#include "ai_api_restart_fields.h"
+        }
+        void applyRestart(uint8_t *rdram, uint32_t rec, const RestartIntent &k)
+        {
+#define AIAPI_INTENT(t, n, o, w) std::memcpy(rdram + rec + (o), &k.n, sizeof(t));
+#include "ai_api_restart_fields.h"
+        }
+        void captureKeeper(const uint8_t *rdram, uint32_t rec, KeeperIntent &k)
+        {
+            const uint32_t b = ballBase(rdram);
+#define AIAPI_INTENT(t, n, o, w) std::memcpy(&k.n, rdram + rec + (o), sizeof(t));
+#define AIAPI_BALL_INTENT(t, n, o, w) std::memcpy(&k.n, rdram + b + (o), sizeof(t));
+#include "ai_api_keeper_fields.h"
+        }
+        // the API's only write path for a keeper decision (any policy)
+        void applyKeeper(uint8_t *rdram, uint32_t rec, const KeeperIntent &k)
+        {
+            const uint32_t b = ballBase(rdram);
+#define AIAPI_INTENT(t, n, o, w) std::memcpy(rdram + rec + (o), &k.n, sizeof(t));
+#define AIAPI_BALL_INTENT(t, n, o, w)                                                                                  \
+    if (b)                                                                                                             \
+        std::memcpy(rdram + b + (o), &k.n, sizeof(t));
+#include "ai_api_keeper_fields.h"
+        }
+        int64_t gprLow64(const R5900Context *c, int r)
+        {
+            int64_t v;
+            std::memcpy(&v, &c->r[r], 8);
+            return v;
+        }
+        void setGprLow64(R5900Context *c, int r, int64_t v) { SET_GPR_U64(c, r, uint64_t(v)); }
+        struct KeeperStats
+        {
+            uint64_t calls[int(KeeperAsk::Count)] = {}, routed = 0, bytesUndone = 0, conflicts = 0, uncoveredCalls = 0, uncoveredBytes = 0,
+                                                  changed = 0, retChanged = 0, alt = 0, outside = 0, altSetPiece = 0;
+            std::map<uint32_t, uint64_t> uncovered;
+        } g_kst;
+        std::vector<uint8_t> g_kmemBytes;
+        bool g_keeperVerbs = false;
+        void keeperVerbsReexpress(KeeperAsk ask, const KeeperIntent &pre, KeeperIntent &decided);
+
+        // PES6_AIAPI_CAT also catalogues the keeper's decisions: one K line per routed keeper call with the fields it changed
+        void keeperCat(const uint8_t *rdram, uint64_t vb, uint32_t self, KeeperAsk ask, const KeeperIntent &pre, const KeeperIntent &post)
+        {
+            catTick(rdram, vb);
+            std::string s;
+            char t[96];
+            auto fld = [&](const char *n, auto a, auto b) {
+                if (std::memcmp(&a, &b, sizeof(a)) == 0)
+                    return;
+                if constexpr (std::is_same_v<decltype(a), float>)
+                    std::snprintf(t, sizeof(t), " %s=%.1f>%.1f", n, a, b);
+                else
+                    std::snprintf(t, sizeof(t), " %s=%lld>%lld", n, (long long)a, (long long)b);
+                s += t;
+            };
+#define AIAPI_INTENT(ty, n, o, w) fld(#n, pre.n, post.n);
+#define AIAPI_BALL_INTENT(ty, n, o, w) fld(#n, pre.n, post.n);
+#include "ai_api_keeper_fields.h"
+            fld("ret", pre.ret, post.ret);
+            float x, z;
+            std::memcpy(&x, rdram + self + 0xE0u, 4);
+            std::memcpy(&z, rdram + self + 0xE8u, 4);
+            std::fprintf(g_cat, "K %llu id%u ask%d fn%X q%u c%u a%d sp%u pos%.0f,%.0f%s\n", (unsigned long long)vb, rdram[self], int(ask), g_w[g_call.w].addr,
+                         rdram[self + 0x4Au], rdram[self + 0x16u], int(int16_t(rdram[self + 0x18u] | rdram[self + 0x19u] << 8)), rdram[0x00591F24u], x, z,
+                         s.c_str());
+        }
+        // one routed call of a decision layer other than 0x96F290 (the keeper's, the restart takers'): the original ran;
+        // its outputs are captured, every byte it changed is undone, the policy answers through the API and the API
+        // applies the answer and the layer's other declared outputs
+        template <class T, class Cap, class App, class Dec>
+        void routeLayer(const Boundary &B, KeeperStats &st, uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, Cap cap, App app, Dec dec)
+        {
+            const uint32_t self = g_call.a0 & (kRam - 1u);
+            if (!isRecord(self) || (self - kPlayers) % kPlayerSize != 0u)
+                return;
+            T decided{};
+            cap(rdram, self, decided);
+            decided.ret = gprLow64(ctx, 2);
+            g_kmemBytes.clear();
+            forMemory(B, rdram, [&](uint32_t a) { g_kmemBytes.push_back(rdram[a]); }, self);
+            bool unc = false;
+            uint8_t *spr = rt->memory().getScratchpad();
+            for (const Byte &b : g_written)
+            {
+                const bool spad = (b.addr & 0x70000000u) != 0u;
+                const uint8_t m = spad ? g_sprMark[b.addr & (kSpr - 1u)] : g_mark[b.addr];
+                if (m & 4u)
+                {
+                    ++st.conflicts;
+                    continue;
+                }
+                if (!covered(B, rdram, b.addr, self))
+                {
+                    unc = true;
+                    ++st.uncoveredBytes;
+                    ++st.uncovered[isRecord(b.addr) ? 0x80000000u | ((b.addr - kPlayers) % kPlayerSize) : b.addr];
+                }
+                (spad ? spr[b.addr & (kSpr - 1u)] : rdram[b.addr]) = b.undo;
+                ++st.bytesUndone;
+            }
+            st.uncoveredCalls += unc;
+            T out{};
+            cap(rdram, self, out);
+            out.ret = decided.ret;
+            const T pre = out;
+            dec(self, pre, decided, out);
+            if (std::memcmp(&pre, &out, sizeof(T)) != 0)
+                ++st.changed;
+            app(rdram, self, out);
+            setGprLow64(ctx, 2, out.ret);
+            size_t k = 0;
+            forMemory(B, rdram, [&](uint32_t a) { rdram[a] = g_kmemBytes[k++]; }, self);
+            ++st.routed;
+        }
+        void routeKeeper(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, KeeperAsk ask)
+        {
+            ++g_kst.calls[int(ask)];
+            routeLayer<KeeperIntent>(g_bKeeper, g_kst, rdram, ctx, rt, captureKeeper, applyKeeper,
+                                     [&](uint32_t self, const KeeperIntent &pre, KeeperIntent &decided, KeeperIntent &out) {
+                                         const uint8_t team = rdram[self + 0x12u] & 1u;
+                                         if (g_cat)
+                                             keeperCat(rdram, rt->eeScheduler().currentVSyncTick(), self, ask, pre, decided);
+                                         if (g_keeperVerbs)
+                                             keeperVerbsReexpress(ask, pre, decided);
+                                         g_reference.setCapturedKeeper(decided);
+                                         Observation obs;
+                                         observe(rdram, obs);
+                                         g_policy[team]->decideKeeper(obs, team, ask, out);
+                                     });
+        }
+        KeeperStats g_rst;
+        uint64_t g_rcalls[int(RestartAsk::Count)] = {};
+        void restartCat(const uint8_t *rdram, uint64_t vb, uint32_t self, RestartAsk ask, const RestartIntent &pre, const RestartIntent &post);
+        bool g_restartVerbs = false;
+        void restartVerbsReexpress(RestartAsk ask, const RestartIntent &pre, RestartIntent &decided);
+        void routeRestart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, RestartAsk ask)
+        {
+            ++g_rcalls[int(ask)];
+            routeLayer<RestartIntent>(g_bRestart, g_rst, rdram, ctx, rt, captureRestart, applyRestart,
+                                      [&](uint32_t self, const RestartIntent &pre, RestartIntent &decided, RestartIntent &out) {
+                                          const uint8_t team = rdram[self + 0x12u] & 1u;
+                                          if (g_cat)
+                                              restartCat(rdram, rt->eeScheduler().currentVSyncTick(), self, ask, pre, decided);
+                                          if (g_restartVerbs)
+                                              restartVerbsReexpress(ask, pre, decided);
+                                          g_reference.setCapturedRestart(decided);
+                                          Observation obs;
+                                          observe(rdram, obs);
+                                          g_policy[team]->decideRestart(obs, team, rdram[self + 0x11u], ask, out);
+                                      });
+        }
+        void restartReport()
+        {
+            std::fprintf(stderr,
+                         "[aiapi:restart] calls throw-in %llu goal kick %llu placed aim %llu first-time %llu set-piece code %llu, routed %llu, bytes undone "
+                         "%llu, intents that changed the record %llu, conflicts %llu, calls with bytes outside the boundary %llu (bytes %llu); "
+                         "alternative-policy answers %llu\n",
+                         (unsigned long long)g_rcalls[0], (unsigned long long)g_rcalls[1], (unsigned long long)g_rcalls[2], (unsigned long long)g_rcalls[3],
+                         (unsigned long long)g_rcalls[4], (unsigned long long)g_rst.routed, (unsigned long long)g_rst.bytesUndone,
+                         (unsigned long long)g_rst.changed, (unsigned long long)g_rst.conflicts, (unsigned long long)g_rst.uncoveredCalls,
+                         (unsigned long long)g_rst.uncoveredBytes, (unsigned long long)g_rst.alt);
+            for (const auto &[a, n] : g_rst.uncovered)
+                if (a & 0x80000000u)
+                    std::fprintf(stderr, "[aiapi:restart] outside the boundary: record +0x%03X calls %llu\n", a & 0xFFFu, (unsigned long long)n);
+                else
+                    std::fprintf(stderr, "[aiapi:restart] outside the boundary: 0x%08X calls %llu\n", a, (unsigned long long)n);
+        }
+        void keeperReport()
+        {
+            std::fprintf(stderr,
+                         "[aiapi:keeper] calls stance %llu react %llu point %llu action %llu, routed %llu, bytes undone %llu, intents that changed "
+                         "the record %llu, conflicts %llu, calls with bytes outside the boundary %llu (bytes %llu); alternative-policy answers %llu\n",
+                         (unsigned long long)g_kst.calls[0], (unsigned long long)g_kst.calls[1], (unsigned long long)g_kst.calls[2],
+                         (unsigned long long)g_kst.calls[3], (unsigned long long)g_kst.routed, (unsigned long long)g_kst.bytesUndone,
+                         (unsigned long long)g_kst.changed, (unsigned long long)g_kst.conflicts, (unsigned long long)g_kst.uncoveredCalls,
+                         (unsigned long long)g_kst.uncoveredBytes, (unsigned long long)g_kst.alt);
+            for (const auto &[a, n] : g_kst.uncovered)
+                if (a & 0x80000000u)
+                    std::fprintf(stderr, "[aiapi:keeper] outside the boundary: record +0x%03X calls %llu\n", a & 0xFFFu, (unsigned long long)n);
+                else
+                    std::fprintf(stderr, "[aiapi:keeper] outside the boundary: 0x%08X calls %llu\n", a, (unsigned long long)n);
+        }
 
         // ------------------------------------------------------------------------------------------- the teams' policies
         // PES6_AIAPI_TEAMS=<home>:<away> (ref mode), each: ref (the game's AI through the API, the default), game (the
@@ -828,11 +1086,7 @@ namespace pes6::aiapi
             if (id < 1u || id > 22u)
                 return false;
             if (rdram[0x00591F24u] != 0u)
-            {
-                ++g_altSt.restartCalls;
-                W.orig(rdram, ctx, rt);
-                return true;
-            }
+                ++g_altSt.restartCalls; // (a restart: the policy decides as in open play, docs/AI_API.md §10.4)
             const uint32_t idx = rdram[p + 0x11u];
             if (idx >= 11u)
                 return false;
@@ -872,34 +1126,51 @@ namespace pes6::aiapi
             ctx->pc = GPR_U32(ctx, 31); // (returns at once: no cycles, no calls)
             return true;
         }
-        bool keeperOfAltTeam(const uint8_t *rdram, uint32_t p)
+        // the set-piece code outside 0x96F290 for an alternative team (placeholder: the game's own code)
+        bool altSetPiece(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, Watched &W, uint32_t p, int team)
         {
-            if (!isRecord(p) || (p - kPlayers) % kPlayerSize != 0u)
-                return false;
-            return rdram[p + 0x11u] == 0u && g_teamKind[rdram[p + 0x12u] & 1u] == TeamKind::Alt; // (slot 0: the keeper)
-        }
-        // after 0x9E02F0 for an alternative team's keeper, in open play: the policy's aim and commands replace what
-        // the keeper's own code (0xC567F0) wrote, before the class handler reads them
-        uint64_t g_keeperOverrides = 0;
-        void keeperAfterRestartStep(uint8_t *rdram)
-        {
-            const uint32_t p = g_call.a0 & (kRam - 1u);
-            if (!keeperOfAltTeam(rdram, p) || rdram[0x00591F24u] != 0u)
-                return;
-            const int team = rdram[p + 0x12u] & 1;
-            const Intent &in = g_altOut[team][0];
-            std::memcpy(rdram + p + 0x6Cu, &in.aimX, 4);
-            std::memcpy(rdram + p + 0x70u, &in.aimZ, 4);
-            std::memcpy(rdram + p + 0xB0u, &in.buttons, 4);
-            std::memcpy(rdram + p + 0xB4u, &in.pressed, 4);
-            ++g_keeperOverrides;
+            (void)rt;
+            Observation obs;
+            observe(rdram, obs);
+            RestartIntent out{};
+            captureRestart(rdram, p, out);
+            out.ret = 0;
+            g_alt[team]->decideRestart(obs, team, rdram[p + 0x11u], restartAskOf(W.addr), out);
+            applyRestart(rdram, p, out);
+            setGprLow64(ctx, 2, out.ret);
+            ++g_rst.alt;
             ++g_altSt.asked[rdram[p]];
+            ctx->pc = GPR_U32(ctx, 31); // (returns at once)
+            return true;
+        }
+        // an alternative team's keeper question or set-piece call: the original does not run, the policy answers through
+        // the API (true = handled)
+        bool altDecision(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, Watched &W, uint32_t p, int team)
+        {
+            const KeeperAsk ask = keeperAskOf(W.addr);
+            if (ask == KeeperAsk::Count)
+            {
+                // the set-piece code outside 0x96F290 (the restart classes' handlers): the policy's restart verbs
+                return altSetPiece(rdram, ctx, rt, W, p, team);
+            }
+            Observation obs;
+            observe(rdram, obs);
+            KeeperIntent out{};
+            captureKeeper(rdram, p, out);
+            out.ret = 0;
+            g_alt[team]->decideKeeper(obs, team, ask, out);
+            applyKeeper(rdram, p, out);
+            setGprLow64(ctx, 2, out.ret);
+            ++g_kst.alt;
+            ++g_altSt.asked[rdram[p]];
+            ctx->pc = GPR_U32(ctx, 31); // (returns at once)
+            return true;
         }
         void altReport()
         {
-            std::fprintf(stderr, "[aiapi:alt] keeper overrides after 0x9E02F0: %llu; calls left to the game's AI during restarts: %llu; "
+            std::fprintf(stderr, "[aiapi:alt] policy calls during restarts: %llu; "
                                  "ticks with the ball at a policy player's feet %llu, the holder asked %llu\n",
-                         (unsigned long long)g_keeperOverrides, (unsigned long long)g_altSt.restartCalls, (unsigned long long)g_altSt.holderTicks,
+                         (unsigned long long)g_altSt.restartCalls, (unsigned long long)g_altSt.holderTicks,
                          (unsigned long long)g_altSt.holderAsked);
             std::string s;
             char b[32];
@@ -921,8 +1192,136 @@ namespace pes6::aiapi
                 }
         }
 
+        // PES6_AIAPI_VERBS=1 also re-expresses the keeper's and the restart takers' answers through their verbs
+        // (ai_api_keeper_verbs.h, ai_api_restart_verbs.h): the fields an answer owns are reset to the record, the
+        // decoded verb is encoded again; anything the verb does not express becomes a difference
+        struct LayerVerbStats
+        {
+            uint64_t calls = 0, differ = 0, kinds[8] = {};
+            std::map<std::string, uint64_t> differFields, bookkeeping;
+        } g_kvst, g_rvst;
+        template <class T>
+        void compareReencoded(LayerVerbStats &st, const T &pre, const T &enc, const T &decided, const char *const *names, const size_t *offs,
+                              const size_t *sizes, size_t n)
+        {
+            bool d = false;
+            for (size_t i = 0; i < n; ++i)
+            {
+                const auto *a = reinterpret_cast<const uint8_t *>(&enc) + offs[i], *b = reinterpret_cast<const uint8_t *>(&decided) + offs[i];
+                const auto *c = reinterpret_cast<const uint8_t *>(&pre) + offs[i];
+                if (std::memcmp(a, b, sizes[i]) != 0)
+                    d = true, ++st.differFields[names[i]];
+                else if (std::memcmp(c, b, sizes[i]) != 0)
+                    ++st.bookkeeping[names[i]]; // changed by the decision, carried (not owned by the verb) or encoded equal
+            }
+            st.differ += d;
+        }
+        void keeperVerbsReexpress(KeeperAsk ask, const KeeperIntent &pre, KeeperIntent &decided)
+        {
+            ++g_kvst.calls;
+            KeeperIntent enc = decided;
+#define X(n) enc.n = pre.n;
+            switch (ask)
+            {
+            case KeeperAsk::Stance: AIAPI_KVERB_STANCE(X) break;
+            case KeeperAsk::React: AIAPI_KVERB_REACT(X) break;
+            case KeeperAsk::Point: AIAPI_KVERB_POINT(X) break;
+            case KeeperAsk::Action: AIAPI_KVERB_ACTION(X) break;
+            default: break;
+            }
+#undef X
+            const kverbs::KeeperVerb v = kverbs::decode(ask, pre, decided);
+            ++g_kvst.kinds[kverbs::kindOf(v)];
+            kverbs::encode(v, enc);
+            static const char *const names[] = {
+#define AIAPI_INTENT(t, n, o, w) #n,
+#define AIAPI_BALL_INTENT(t, n, o, w) #n,
+#include "ai_api_keeper_fields.h"
+                "ret"};
+            static const size_t offs[] = {
+#define AIAPI_INTENT(t, n, o, w) offsetof(KeeperIntent, n),
+#define AIAPI_BALL_INTENT(t, n, o, w) offsetof(KeeperIntent, n),
+#include "ai_api_keeper_fields.h"
+                offsetof(KeeperIntent, ret)};
+            static const size_t sizes[] = {
+#define AIAPI_INTENT(t, n, o, w) sizeof(t),
+#define AIAPI_BALL_INTENT(t, n, o, w) sizeof(t),
+#include "ai_api_keeper_fields.h"
+                sizeof(int64_t)};
+            compareReencoded(g_kvst, pre, enc, decided, names, offs, sizes, sizeof(sizes) / sizeof(sizes[0]));
+            decided = enc;
+        }
+        void restartVerbsReexpress(RestartAsk ask, const RestartIntent &pre, RestartIntent &decided)
+        {
+            ++g_rvst.calls;
+            RestartIntent enc = decided;
+#define X(n) enc.n = pre.n;
+            AIAPI_RVERB_OWNED(X)
+#undef X
+            const rverbs::RestartVerb v = rverbs::decode(ask, pre, decided);
+            ++g_rvst.kinds[unsigned(v.kind) & 7u];
+            rverbs::encode(v, enc);
+            static const char *const names[] = {
+#define AIAPI_INTENT(t, n, o, w) #n,
+#include "ai_api_restart_fields.h"
+                "ret"};
+            static const size_t offs[] = {
+#define AIAPI_INTENT(t, n, o, w) offsetof(RestartIntent, n),
+#include "ai_api_restart_fields.h"
+                offsetof(RestartIntent, ret)};
+            static const size_t sizes[] = {
+#define AIAPI_INTENT(t, n, o, w) sizeof(t),
+#include "ai_api_restart_fields.h"
+                sizeof(int64_t)};
+            compareReencoded(g_rvst, pre, enc, decided, names, offs, sizes, sizeof(sizes) / sizeof(sizes[0]));
+            decided = enc;
+        }
+        void layerVerbsReport(const char *tag, const LayerVerbStats &st, const char *const *kindNames, int nk)
+        {
+            std::string k, d, b;
+            char t[64];
+            for (int i = 0; i < nk; ++i)
+                std::snprintf(t, sizeof(t), " %s %llu", kindNames[i], (unsigned long long)st.kinds[i]), k += t;
+            for (const auto &[n, c] : st.differFields)
+                std::snprintf(t, sizeof(t), " %s:%llu", n.c_str(), (unsigned long long)c), d += t;
+            for (const auto &[n, c] : st.bookkeeping)
+                std::snprintf(t, sizeof(t), " %s:%llu", n.c_str(), (unsigned long long)c), b += t;
+            std::fprintf(stderr, "[aiapi:%s] calls re-expressed through the verbs %llu:%s; re-encoded different %llu%s%s; fields the decision changed that "
+                                 "the verb carries or encodes equal:%s\n",
+                         tag, (unsigned long long)st.calls, k.c_str(), (unsigned long long)st.differ, d.empty() ? "" : " in", d.c_str(), b.c_str());
+        }
+        void restartCat(const uint8_t *rdram, uint64_t vb, uint32_t self, RestartAsk ask, const RestartIntent &pre, const RestartIntent &post)
+        {
+            catTick(rdram, vb);
+            std::string s;
+            char t[96];
+            auto fld = [&](const char *n, auto a, auto b) {
+                if (std::memcmp(&a, &b, sizeof(a)) == 0)
+                    return;
+                std::snprintf(t, sizeof(t), " %s=%lld>%lld", n, (long long)a, (long long)b);
+                s += t;
+            };
+#define AIAPI_INTENT(ty, n, o, w) fld(#n, pre.n, post.n);
+#include "ai_api_restart_fields.h"
+            fld("ret", pre.ret, post.ret);
+            float x, z;
+            std::memcpy(&x, rdram + self + 0xE0u, 4);
+            std::memcpy(&z, rdram + self + 0xE8u, 4);
+            std::fprintf(g_cat, "R %llu id%u ask%d fn%X c%u a%d dec%u sp%u pos%.0f,%.0f%s\n", (unsigned long long)vb, rdram[self], int(ask), g_w[g_call.w].addr,
+                         rdram[self + 0x16u], int(int16_t(rdram[self + 0x18u] | rdram[self + 0x19u] << 8)), rdram[self + 0x1DDu], rdram[0x00591F24u], x, z,
+                         s.c_str());
+        }
         void refReport()
         {
+            keeperReport();
+            restartReport();
+            if (g_keeperVerbs)
+            {
+                static const char *const kn[] = {"hold", "stance", "act", "react", "point", "no-action", "start-action"};
+                static const char *const rn[] = {"hold", "throw-in", "goal-kick", "placed-aim", "first-time", "set-piece"};
+                layerVerbsReport("keeper-verbs", g_kvst, kn, 7);
+                layerVerbsReport("restart-verbs", g_rvst, rn, 6);
+            }
             altReport();
             matchReport();
             if (g_verbs)
@@ -970,18 +1369,26 @@ namespace pes6::aiapi
             g_call = Call{};
         }
 
-        void finishCall(uint8_t *rdram, PS2Runtime *rt)
+        void finishCall(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         {
             endSegment(rdram, rt->memory().getScratchpad());
             Stats &st = g_w[g_call.w].st;
             if (st.minStack != 0xFFFFFFFFu)
                 st.stackDeepest = std::max<uint64_t>(st.stackDeepest, (g_call.sp & (kRam - 1u)) - st.minStack), st.minStack = 0xFFFFFFFFu;
             if (g_mode == Mode::Map)
+            {
                 recordMap(rdram);
+                st.ret[g_call.v0 & 0xFFu]++;
+                const uint32_t p = g_call.a0 & (kRam - 1u);
+                if (isRecord(p))
+                    ++st.clsOut[rdram[p + 0x16u]], ++st.sideOut[rdram[p + 0x11u] == 0u ? 1 : 0]; // (1 = a keeper: squad slot 0)
+            }
             else if (g_mode == Mode::Ref && g_w[g_call.w].addr == 0x0096F290u)
                 routeThroughApi(rdram, rt);
-            else if (g_mode == Mode::Ref && g_w[g_call.w].addr == 0x009E02F0u)
-                keeperAfterRestartStep(rdram);
+            else if (g_mode == Mode::Ref && isSetPieceFn(g_w[g_call.w].addr))
+                routeRestart(rdram, ctx, rt, restartAskOf(g_w[g_call.w].addr));
+            else if (g_mode == Mode::Ref && keeperAskOf(g_w[g_call.w].addr) != KeeperAsk::Count)
+                routeKeeper(rdram, ctx, rt, keeperAskOf(g_w[g_call.w].addr));
             clearCall();
         }
 
@@ -997,18 +1404,24 @@ namespace pes6::aiapi
             }
             if (W.addr == 0x0096F290u && g_mode == Mode::Ref && routeOutside(rdram, ctx, rt, W))
                 return;
-            bool light = false;
-            if (W.addr == 0x009E02F0u && g_mode == Mode::Ref)
+            bool light = W.light;
+            if (g_mode == Mode::Ref && (keeperAskOf(W.addr) != KeeperAsk::Count || isSetPieceFn(W.addr)))
             {
-                // the keeper (and a restart's taker) decide inside 0x9E02F0, the restart step (mixed: it also moves
-                // them): only an alternative team's keeper is followed, to override its outputs when it returns
-                const uint32_t p = GPR_U32(ctx, 4) & (kRam - 1u);
-                if (!keeperOfAltTeam(rdram, p))
+                // the keeper's decision calls count only from its step 0x9E02F0 (ra inside it; 0x9DDCF0 also from
+                // 0x9DFC70, nested); the set-piece code only outside 0x96F290 (inside, it passes through above)
+                const uint32_t p = GPR_U32(ctx, 4) & (kRam - 1u), ra = GPR_U32(ctx, 31);
+                const bool keeperFn = keeperAskOf(W.addr) != KeeperAsk::Count;
+                const bool ok = isRecord(p) && (p - kPlayers) % kPlayerSize == 0u && (!keeperFn || (ra >= 0x009E02F0u && ra < 0x009E1BD0u));
+                const int team = ok ? rdram[p + 0x12u] & 1 : 0;
+                if (!ok || g_teamKind[team] == TeamKind::Game)
                 {
+                    if (!ok)
+                        ++g_kst.outside;
                     W.orig(rdram, ctx, rt);
                     return;
                 }
-                light = true;
+                if (g_teamKind[team] == TeamKind::Alt && altDecision(rdram, ctx, rt, W, p, team))
+                    return;
             }
             Stats &st = W.st;
             ++st.calls;
@@ -1025,6 +1438,7 @@ namespace pes6::aiapi
                 ++st.cls[rdram[p + 0x16u]];
                 ++st.decision[rdram[p + 0x1DDu]];
                 ++st.mode[rdram[p + 0x47u]];
+                ++st.kmode[rdram[p + 0x4Au]];
             }
             if (g_mode != Mode::Reads && !g_call.light)
             {
@@ -1035,8 +1449,9 @@ namespace pes6::aiapi
             W.orig(rdram, ctx, rt);
             if (ctx->pc == g_call.ra && spOf(ctx) == g_call.sp)
             {
+                g_call.v0 = GPR_U32(ctx, 2);
                 ++st.direct;
-                finishCall(rdram, rt);
+                finishCall(rdram, ctx, rt);
             }
             else
                 onSchedulerReturn(rdram, ctx, rt);
@@ -1157,6 +1572,10 @@ namespace pes6::aiapi
                 printHist(fn, "class", st.cls);
                 printHist(fn, "decision", st.decision);
                 printHist(fn, "controller", st.mode);
+                printHist(fn, "byte4A", st.kmode);
+                printHist(fn, "ret", st.ret);
+                printHist(fn, "classAfter", st.clsOut);
+                printHist(fn, "keeperId", st.sideOut);
             }
         }
 
@@ -1259,7 +1678,7 @@ namespace pes6::aiapi
             if (const char *e = std::getenv("PES6_AIAPI_LOG"))
                 g_traceEvery = std::strtoull(e, nullptr, 10);
             if (const char *e = std::getenv("PES6_AIAPI_VERBS"); e && *e && std::strcmp(e, "0") != 0)
-                g_verbs = true;
+                g_verbs = g_keeperVerbs = g_restartVerbs = true;
             if (const char *e = std::getenv("PES6_AIAPI_CAT"); e && *e)
                 g_cat = std::fopen(e, "w");
         }
@@ -1288,15 +1707,16 @@ namespace pes6::aiapi
         }
         g_rt = &runtime;
         const char *f = std::getenv("PES6_AIAPI_FNS");
-        std::string list = f && *f ? f : (g_mode == Mode::Ref ? "96f290,9e02f0" : "96f290");
+        std::string list = f && *f ? f : (g_mode == Mode::Ref ? "96f290,9bfeb0,9ddcf0,9df1f0,9dfc70,c567f0,9dff20,bef810,bf14f0,bf1590,961ab0,953400,944a50,949160" : "96f290");
         size_t pos = 0;
         while (pos <= list.size() && g_nw < kMaxWatch)
         {
             const size_t c = list.find(',', pos);
             const std::string item = list.substr(pos, c == std::string::npos ? std::string::npos : c - pos);
-            const uint32_t a = uint32_t(std::strtoul(item.c_str(), nullptr, 16));
+            const bool lightItem = !item.empty() && item[0] == '~';
+            const uint32_t a = uint32_t(std::strtoul(item.c_str() + (lightItem ? 1 : 0), nullptr, 16));
             if (a)
-                g_w[g_nw++].addr = a;
+                g_w[g_nw].light = lightItem, g_w[g_nw++].addr = a;
             if (c == std::string::npos)
                 break;
             pos = c + 1;

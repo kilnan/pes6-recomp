@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """The AI boundary from the measurements (docs/AI_API.md §2-§3).
 
-  tools/ai_boundary.py <map log> <reads file> [--fn 96F290] [--obs] [--verbose]
+  tools/ai_boundary.py <map log> <reads file> [--fn 96F290[,C567F0,...]] [--obs] [--verbose]
 
 <map log>    a PES6_AIAPI=map run's log ([aiapi:map] lines: what the watched call changed)
 <reads file> a PES6_AIAPI=reads run's PES6_AIAPI_OUT ([aiapi:reads] <guest pc> <context> <R|W> <size> <addr> <count>;
              context = the watched function the access happened in, "out" = none, "stopped" = while one was stopped;
              addr R+0xOFF = a player record's offset, all 23 records together)
 
+--fn with several functions: one decision layer made of several entries (the keeper's, docs/AI_API.md §9): their
+changes are added up, and a read in any of their contexts counts as "in".
 For every byte the watched call changed: who reads it outside the decision layer (context "out") -> Intent (or a
 World output for globals); read only inside -> the decision layer's memory; never read -> written only.
 --obs: the observation, i.e. what the decision layer reads (record offsets and global ranges), with counts.
@@ -28,17 +30,19 @@ def func_of(pc):
     return f'{STARTS[k]:X}' if k >= 0 else f'{pc:X}'
 
 
-def load_map(path, fn):
-    own, other, ram = {}, {}, []
+def load_map(path, fns):
+    own, other, ram = defaultdict(int), defaultdict(int), []
     for line in open(path, errors='replace'):
         m = re.match(r'\[aiapi:map\] (\w+) player \+0x([0-9A-F]+) own (\d+) other (\d+)', line)
-        if m and m.group(1) == fn:
+        if m and m.group(1) in fns:
             o = int(m.group(2), 16)
-            own[o], other[o] = int(m.group(3)), int(m.group(4))
+            own[o] += int(m.group(3))
+            other[o] += int(m.group(4))
             continue
         m = re.match(r'\[aiapi:map\] (\w+) ram 0x([0-9A-F]+)\.\.0x([0-9A-F]+) \((\d+) bytes\) calls (\d+)\.\.(\d+)', line)
-        if m and m.group(1) == fn:
+        if m and m.group(1) in fns:
             ram.append((int(m.group(2), 16), int(m.group(3), 16), int(m.group(6))))
+    ram.sort()
     return own, other, ram
 
 
@@ -65,7 +69,8 @@ def main():
         print(__doc__)
         sys.exit(2)
     fn = sys.argv[sys.argv.index('--fn') + 1] if '--fn' in sys.argv else '96F290'
-    own, other, ram = load_map(sys.argv[1], fn)
+    fns = set(fn.upper().split(','))
+    own, other, ram = load_map(sys.argv[1], fns)
     acc = load_reads(sys.argv[2])
     verbose = '--verbose' in sys.argv
     # readers of a record byte / a global byte, by context
@@ -74,7 +79,7 @@ def main():
     for f, ctx, rw, size, rec, addr, n in acc:
         if rw != 'R':
             continue
-        key = 'in' if ctx == fn else ('pad' if ctx != 'out' and ctx != 'stopped' else ctx)
+        key = 'in' if ctx.upper() in fns else ('pad' if ctx != 'out' and ctx != 'stopped' else ctx)
         for b in range(addr, addr + size):
             (rec_readers if rec else glob_readers)[b][key].add(f)
     print(f'== {fn}: record bytes it changes (own/other calls) and who reads them')
@@ -101,7 +106,7 @@ def main():
         recs = defaultdict(int)
         globs = defaultdict(int)
         for f, ctx, rw, size, rec, addr, n in acc:
-            if rw == 'R' and ctx == fn:
+            if rw == 'R' and ctx.upper() in fns:
                 for b in range(addr, addr + size):
                     (recs if rec else globs)[b] += n
         def runs(d):

@@ -1,5 +1,7 @@
 // The alternative policies of the AI API (docs/AI_API.md §5). Deterministic: functions of the observation only.
 #include "ai_api_policy.h"
+#include "ai_api_keeper_verbs.h"
+#include "ai_api_restart_verbs.h"
 #include "ai_api_verbs.h"
 
 #include <cmath>
@@ -57,6 +59,8 @@ namespace pes6::aiapi
                     return n;
                 };
                 ++tick_[team];
+                if (o.match.setPiece == 0)
+                    throwWait_[team] = 0;
                 for (int i = 0; i < 11; ++i)
                 {
                     if (!(due & (1u << i)))
@@ -81,6 +85,33 @@ namespace pes6::aiapi
                     int nearWho = -1;
                     const float near = nearestOpp(mx, mz, &nearWho);
                     verbs::OnBall act;
+                    if (o.match.setPiece != 0)
+                    {
+                        // a restart with the ball at our player's feet (kick-off, free kick, corner): wait for the others
+                        // to take their places, then pass to the best free team-mate (shoot a free kick in range)
+                        if (++restartWait_[team] < kRestartWait || cool_[team][i] > 0)
+                        {
+                            cool_[team][i] -= cool_[team][i] > 0;
+                            act = verbs::hold();
+                        }
+                        else if (std::fabs(gx - mx) < kShootRange * 0.8f && std::fabs(mz) < 3000.0f)
+                            act = verbs::shoot(verbs::dirToward(gx - mx, -mz * 0.5f)), cool_[team][i] = 40, ++restartKicks_[team];
+                        else
+                        {
+                            const int to = bestReceiver(pl, i, mx, mz, g, nearestOpp, true);
+                            if (to >= 0)
+                            {
+                                act = verbs::pass(pl[to].id, verbs::dirToward(pl[to].pos[0] - mx, pl[to].pos[2] - mz));
+                                act.decision = act.substep = -1; // (keep the restart's own decision)
+                                cool_[team][i] = 40, ++restartKicks_[team];
+                            }
+                            else
+                                act = verbs::hold();
+                        }
+                        verbs::encode(act, out[i]);
+                        continue;
+                    }
+                    restartWait_[team] = 0;
                     if (cool_[team][i] > 0)
                     {
                         --cool_[team][i]; // a kick was ordered: the execution layer is on it, keep the stick still
@@ -137,16 +168,119 @@ namespace pes6::aiapi
                     verbs::encode(act, out[i]);
                 }
             }
+            // the best free team-mate to pass to (forward preferred); any = also backwards and close ones (restarts)
+            template <class N>
+            static int bestReceiver(const PlayerObs *pl, int i, float mx, float mz, float g, N &&nearestOpp, bool any)
+            {
+                int to = -1;
+                float bestScore = -1e30f;
+                for (int j = 1; j < 11; ++j)
+                {
+                    if (j == i || !pl[j].active)
+                        continue;
+                    const float dx = pl[j].pos[0] - mx, dz = pl[j].pos[2] - mz, d = std::hypot(dx, dz);
+                    const float free = nearestOpp(pl[j].pos[0], pl[j].pos[2]);
+                    if (d > 7000.0f || (!any && (d < 1200.0f || free < 700.0f)))
+                        continue;
+                    const float score = dx * g * (any ? 0.3f : 1.0f) + 0.5f * free - (any ? 0.3f * d : 0.0f);
+                    if (score > bestScore)
+                        bestScore = score, to = j;
+                }
+                return to;
+            }
+            // pitch direction -> the game's angle (0x10000 = full turn; measured on a throw-in: 0xC000 = +z)
+            static uint16_t angleOf(float dx, float dz) { return uint16_t(int32_t(std::atan2(-dz, dx) * (32768.0f / 3.14159265f)) & 0xFFFF); }
+
+            // a restart taker's decision outside 0x96F290 (docs/AI_API.md §10.4): only the restart verbs
+            void decideRestart(const Observation &o, int team, uint8_t slot, RestartAsk ask, RestartIntent &out) override
+            {
+                if (slot >= 11)
+                    return;
+                PlayerObs pl[11], opp[11];
+                for (int i = 0; i < 11; ++i)
+                    pl[i] = o.player[o.member[team][i]], opp[i] = o.player[o.member[1 - team][i]];
+                const float g = pl[0].goalDir >= 0 ? 1.0f : -1.0f;
+                const float mx = pl[slot].pos[0], mz = pl[slot].pos[2];
+                auto nearestOpp = [&](float x, float z) {
+                    float n = 1e30f;
+                    for (int j = 0; j < 11; ++j)
+                        if (opp[j].active)
+                            n = std::fmin(n, std::hypot(opp[j].pos[0] - x, opp[j].pos[2] - z));
+                    return n;
+                };
+                const int to = bestReceiver(pl, slot, mx, mz, g, nearestOpp, true);
+                rverbs::RestartVerb v;
+                switch (ask)
+                {
+                case RestartAsk::ThrowIn:
+                    if (to >= 0)
+                    {
+                        const bool now = ++throwWait_[team] >= kRestartWait;
+                        v = rverbs::throwIn(pl[to].id, verbs::dirToward(pl[to].pos[0] - mx, pl[to].pos[2] - mz), now, angleOf(pl[to].pos[0] - mx, pl[to].pos[2] - mz));
+                        restartKicks_[team] += throwWait_[team] == kRestartWait; // (the command is held until the throw, as the game does)
+                    }
+                    break;
+                case RestartAsk::GoalKick:
+                case RestartAsk::PlacedAim:
+                {
+                    const float tx = to >= 0 ? pl[to].pos[0] : mx + g * 3000.0f, tz = to >= 0 ? pl[to].pos[2] : mz;
+                    v = ask == RestartAsk::GoalKick ? rverbs::goalKick(to >= 0 ? pl[to].id : 0, angleOf(tx - mx, tz - mz))
+                                                    : rverbs::placedAim(to >= 0 ? pl[to].id : 0, angleOf(tx - mx, tz - mz));
+                    break;
+                }
+                default: break; // first-time kicks and the set-piece memory: nothing
+                }
+                ++restartAnswers_[team];
+                rverbs::encode(v, out);
+            }
+
+            // the keeper (docs/AI_API.md §9.4): only the keeper verbs. It stands on the line between the ball and the
+            // middle of its goal, ~1.6 m off the goal line and at most ~2.4 m across; it never "acts" (bit 0x10000), it
+            // answers the reaction question with the measured tracking case and starts no action of its own
+            void decideKeeper(const Observation &o, int team, KeeperAsk ask, KeeperIntent &out) override
+            {
+                const PlayerObs &k = o.player[o.member[team][0]];
+                const float g = k.goalDir >= 0 ? 1.0f : -1.0f; // the goal it attacks is at +g: its own at -g
+                const float ownX = -g * kGoalX;
+                kverbs::KeeperVerb v;
+                switch (ask)
+                {
+                case KeeperAsk::Stance: v = kverbs::stance(false); break;
+                case KeeperAsk::React: v = kverbs::react(kTrackCase); break;
+                case KeeperAsk::Point:
+                {
+                    const float bx = o.ball.pos[0], bz = o.ball.pos[2];
+                    const float dx = bx - ownX, dz = bz;
+                    const float l = std::hypot(dx, dz);
+                    float px = ownX + g * 400.0f, pz = 0.0f;
+                    if (l > 1.0f)
+                        pz = std::fmax(-600.0f, std::fmin(600.0f, dz / std::fabs(dx > 1.0f ? dx : 1.0f) * 400.0f + 0.15f * bz));
+                    v = kverbs::position(px, pz);
+                    ++keeperPoints_[team];
+                    break;
+                }
+                case KeeperAsk::Action: v = kverbs::noAction(); break;
+                default: return;
+                }
+                kverbs::encode(v, out);
+            }
             void report(char *buf, size_t n) const override
             {
-                std::snprintf(buf, n, "verbs: shots %llu/%llu, passes %llu/%llu, dribble ticks %llu/%llu (team 0/1)", (unsigned long long)shots_[0],
-                              (unsigned long long)shots_[1], (unsigned long long)passes_[0], (unsigned long long)passes_[1],
-                              (unsigned long long)dribbles_[0], (unsigned long long)dribbles_[1]);
+                std::snprintf(buf, n,
+                              "verbs: shots %llu/%llu, passes %llu/%llu, dribble ticks %llu/%llu, keeper points %llu/%llu, restart kicks/throws %llu/%llu, "
+                              "restart answers %llu/%llu (team 0/1)",
+                              (unsigned long long)shots_[0], (unsigned long long)shots_[1], (unsigned long long)passes_[0],
+                              (unsigned long long)passes_[1], (unsigned long long)dribbles_[0], (unsigned long long)dribbles_[1],
+                              (unsigned long long)keeperPoints_[0], (unsigned long long)keeperPoints_[1], (unsigned long long)restartKicks_[0],
+                              (unsigned long long)restartKicks_[1], (unsigned long long)restartAnswers_[0], (unsigned long long)restartAnswers_[1]);
             }
 
         private:
             static constexpr float kShootRange = 7500.0f;
-            uint64_t shots_[2] = {}, passes_[2] = {}, dribbles_[2] = {}, tick_[2] = {};
+            static constexpr int kTrackCase = 8; // +0x4A: the case of most of the game's point questions in play (32.312 of 60.813)
+            static constexpr int kRestartWait = 60; // ticks a restart taker waits before kicking / throwing
+            uint64_t shots_[2] = {}, passes_[2] = {}, dribbles_[2] = {}, tick_[2] = {}, keeperPoints_[2] = {}, restartKicks_[2] = {}, restartAnswers_[2] = {};
+            int restartWait_[2] = {}, throwWait_[2] = {};
             int cool_[2][11] = {};
         };
     }

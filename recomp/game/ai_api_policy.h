@@ -14,6 +14,10 @@ namespace pes6::aiapi
     public:
         const char *name() const override { return "reference"; }
         void setCaptured(const Intent &in) { captured_ = in; }
+        void setCapturedKeeper(const KeeperIntent &in) { keeper_ = in; }
+        void setCapturedRestart(const RestartIntent &in) { restart_ = in; }
+        void decideRestart(const Observation &, int, uint8_t, RestartAsk, RestartIntent &out) override { out = restart_; }
+        void decideKeeper(const Observation &, int, KeeperAsk, KeeperIntent &out) override { out = keeper_; }
         void decide(const Observation &, int, uint32_t due, Intent out[11]) override
         {
             for (int i = 0; i < 11; ++i)
@@ -23,6 +27,8 @@ namespace pes6::aiapi
 
     private:
         Intent captured_{};
+        KeeperIntent keeper_{};
+        RestartIntent restart_{};
     };
 
     // an alternative policy by name (ai_api_policy.cpp): "simple"; nullptr if unknown

@@ -71,6 +71,50 @@ namespace pes6::aiapi
 #undef AIAPI_INTENT
     };
 
+    // ---------------------------------------------------------------------------------------------- the keeper
+    // The keeper (squad slot 0) is never asked through 0x96F290: it is always in control mode 0, whose step 0x9E02F0
+    // (the keeper's own state machine: it is also the handler of the keeper classes 128..173) asks the keeper's
+    // decision layer a few questions per tick (docs/AI_API.md §9). Which question:
+    enum class KeeperAsk : uint8_t
+    {
+        Stance,  // 0x9BFEB0: act now (+0xB0 bit 0x10000) or not
+        React,   // 0x9DDCF0 / 0x9DF1F0 / 0x9DFC70: which situation (+0x4A, the point question's case) and reaction
+        Point,   // 0xC567F0: the point to go to (by the case +0x4A)
+        Action,  // 0x9DFF20: start a keeper action (dive, catch, punch, come out) or not
+        Count,
+    };
+    // What the keeper's decision layer hands to the execution: generated from ai_api_keeper_fields.h (record fields and
+    // the ball object's point slot).
+    struct KeeperIntent
+    {
+#define AIAPI_INTENT(type, name, off, what) type name;
+#define AIAPI_BALL_INTENT(type, name, off, what) type name;
+#include "ai_api_keeper_fields.h"
+#undef AIAPI_INTENT
+#undef AIAPI_BALL_INTENT
+        int64_t ret; // the call's return value (v0, low 64 bits): Action = an action was started, Stance/React [?]
+    };
+
+    // ---------------------------------------------------------------------------------------------- restarts
+    // The restart taker's decisions the restart classes' handlers make outside 0x96F290 (docs/AI_API.md §10; the rest
+    // of a restart, the set-piece pair and the taker's kick commands, goes through 0x96F290: Policy::decide)
+    enum class RestartAsk : uint8_t
+    {
+        ThrowIn,   // 0xBEF810: receiver and throw (class 44)
+        GoalKick,  // 0xBF14F0: the goal kick's direction and receiver (class 45, the keeper)
+        PlacedAim, // 0xBF1590: a placed kick's aim (class 48: free kicks; inside the goal kick)
+        FirstTime, // 0x961AB0: a first-time kick ordered from class 22's handler
+        SetPiece,  // 0x944A50 / 0x953400 / 0x949160 called directly: the set-piece code's memory only
+        Count,
+    };
+    struct RestartIntent
+    {
+#define AIAPI_INTENT(type, name, off, what) type name;
+#include "ai_api_restart_fields.h"
+#undef AIAPI_INTENT
+        int64_t ret; // the call's return value (v0)
+    };
+
     class Policy
     {
     public:
@@ -80,6 +124,14 @@ namespace pes6::aiapi
         // order; a team policy may decide all 11 at the first ask of the tick and the host keeps the rest). Only the
         // `due` entries of `out` are applied; they come in filled with the player's current record (hold = no change).
         virtual void decide(const Observation &obs, int team, uint32_t due, Intent out[11]) = 0;
+        // the team's keeper (docs/AI_API.md §9): `ask` says which question; `out` comes in filled with the keeper's current
+        // state (hold = no change). Default: hold.
+        virtual void decideKeeper(const Observation &obs, int team, KeeperAsk ask, KeeperIntent &out) { (void)obs, (void)team, (void)ask, (void)out; }
+        // a restart taker's decision outside 0x96F290 (docs/AI_API.md §10); `out` comes in filled (hold = no change)
+        virtual void decideRestart(const Observation &obs, int team, uint8_t slot, RestartAsk ask, RestartIntent &out)
+        {
+            (void)obs, (void)team, (void)slot, (void)ask, (void)out;
+        }
         // one line of the policy's own counters for the end-of-run report (optional)
         virtual void report(char *buf, size_t n) const { (void)n, buf[0] = 0; }
     };
