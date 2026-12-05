@@ -640,7 +640,7 @@ ospite nel primo tempo; statistiche dell'host, uguali in tutte le run della riga
 
 `basic` tira 12 volte in porta (11 toccate dal portiere del gioco); la squadra 0 non tira mai in porta contro
 `basic` (il suo portiere non viene messo alla prova). Sulla squadra 0 (quella col cursore del pad 0, la policy risponde al ramo del
-pad, §12) contro la squadra forte: `bs_home1` (binario `s5`) 0-9, 17 tiri in porta subiti, 5 toccati dal portiere;
+pad, §12) contro la squadra forte: `bs_home1`/`bs_home2` (binari `s5`/`s6`, stesse righe) 0-9, 17 tiri in porta subiti, 5 toccati dal portiere;
 l'AI del gioco sulla stessa squadra perde 0-7, `simple` 0-17.
 - **Deterministica**: `bs_away3b` = `bs_away3` su tutti i 1.257 campioni `[statehash]`, righe `[aiapi:alt]`/`[aiapi:match]` identiche.
 - Battibile ma non banale [I]: possesso vicino a quello dell'AI del gioco, più passaggi riusciti (56 contro 32), segna
@@ -663,7 +663,9 @@ in questo modo). Righe `[aiapi:vs]` nel log: i cambi di squadra e una riga ogni 
   **46.999 tick su 46.999** (tutta la partita, i due tempi, un solo cambio a vb6434), la 0 dal gioco per 46.999;
   `[statehash]` **identico a `bs_away3`** (`PES6_AIAPI_TEAMS=game:basic`) su tutti i 1.257 campioni: l'interruttore
   sceglie da solo la squadra giusta e fa esattamente quello che fa la policy messa a mano.
-- Percorso di default: senza la variabile non si installa niente (port_check e partita dal vivo: PORT_STATUS.md §7.11).
+- Percorso di default: senza la variabile non si installa niente: `port_check patch base user wide hud` col binario
+  dell'app (635f2a1) **IDENTICO**; dal vivo con le impostazioni dell'utente (`new_vs`, PORT_STATUS.md §7.11) la
+  policy guida la squadra della CPU dal calcio d'inizio alla fine, nessuno stallo, 50 vblank/s.
 
 **Nel pannello** (`recomp/app/config_panel.swift`, sezione Controlli): «AI avversaria / Opponent AI»: «Originale»
 (niente) / «Nostra (basic)» (`PES6_AIAPI_VS=basic` in `settings.txt`).

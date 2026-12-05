@@ -506,3 +506,33 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
   gioco.
 - **Per l'utente**: nel pannello all'avvio dell'app (se nascosto con «non chiedere più»: tenere Option, o
   `open "PES 6.app" --args --config`) → «Telecamera della partita» → «Super larga» → Gioca; il pannello scrive `PES6_CAM=superwide` in `settings.txt`.
+
+### 7.11 App aggiornata con l'AI avversaria nostra (5/12 sera) [F salvo dove indicato]
+
+- **Binario**: `PES 6.app/Contents/MacOS/pes6-game` = build pulita di **635f2a1** (contiene `PES6_AIAPI_VS` e la policy
+  `basic`, `docs/AI_API.md` §13-§15; il menu della camera `PES6_CAM_MENU` 441d536 e le riscritture `aipos`
+  a881bd7/a5e499e, tutti opt-in), worktree `work/app-wt`, `work/harness-build-app`. **Pannello** `pes6-config`
+  ricompilato da `recomp/app/config_panel.swift` come fa `build_app.py`: nuova voce «AI avversaria» (Controlli:
+  Originale / Nostra (basic)), «Telecamera della partita» spostata da Prestazioni a Grafica. Launcher, dylib e
+  `settings.txt` invariati. Precedenti in `work/app-backups/pes6-game.20261205-2057` (3b217b5) e
+  `pes6-config.20261205-2057`.
+- **port_check** col nuovo binario (`BIN=`), interruttori spenti: `patch base user wide hud` **IDENTICO**.
+- **Pannello** (su una copia di `settings.txt`): `--save` tiene tutte le voci (solo l'ordine di `PES6_CAM` cambia,
+  la voce è in un'altra sezione) e tiene `PES6_AIAPI_VS=basic`.
+- **Partite dal vivo** (tempo reale headless, l'ambiente del §7.10 con il `settings.txt` attuale, copia di
+  `work/boot/mc0`, `PS2X_HEADLESS_PRESENT=1`, niente altoparlanti, `toward_goal_usercard` = il pad 0 gioca,
+  `PS2X_EXIT_AT_VB=24000`, timeout e kill del gruppo; in parallelo 1-2 emulatori miei):
+
+  | run | binario | CPU (user+sys) / muro | finestre da 5 s | latch medio | max | > 100 ms | audio |
+  |---|---|---|---|---|---|---|---|
+  | `ctl_old` | vecchio (3b217b5) | 393 / 537 s | 90 | 0,91 ms | 316 ms | 6 | 100%, 0 underrun |
+  | `new_vs` | nuovo + `PES6_AIAPI_VS=basic` | 292 / 536 s | 87 | 0,94 ms | 401 ms | 2 | 100%, 0 underrun |
+  | `new_vs_cammenu` | nuovo + `PES6_AIAPI_VS=basic PES6_CAM_MENU=1` | 333 / 537 s | 90 | 1,02 ms | 268 ms | 5 | 100%, 0 underrun |
+
+  Nessun crash né stallo, vblank 50/s, tutte arrivano a vb24000. `new_vs`: dal calcio d'inizio (vb8782) la squadra 1
+  (la CPU) è della policy, la squadra del pad 0 resta del gioco, fino alla fine (righe `[aiapi:vs]`); 12.684
+  decisioni di squadra, 23.089 risposte del portiere, 68 passaggi, 0-0. `new_vs_cammenu`: la voce «Super wide» del
+  menu camera installata, policy dal vb8700, 2 tiri della policy, 1-0 per il pad. Le run divergono (tempo reale): la
+  CPU non è confrontabile alla pari [I].
+- **Per l'utente**: pannello all'avvio → Controlli → «AI avversaria» → «Nostra (basic)» (`PES6_AIAPI_VS=basic` in
+  `settings.txt`); «Originale» = come prima. Cosa aspettarsi e punti deboli: `docs/AI_API.md`, «Come provarla».
