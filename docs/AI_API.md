@@ -506,4 +506,38 @@ Aperti:
   la presa (`0x9DFF20` → `0x284E60`) aggancia la palla dentro la domanda (mondo); da dividere ancora (decisione =
   quale selettore e con che parametri, esecuzione = l'avvio e l'aggancio);
 - il significato dei casi +0x4A, di `engaged`, di +0x228/+0x22E; calcio d'angolo e rigori non visti (§10.2);
-- §8 punti 2, 3, 5; punto 4 (il cursore del pad) in §12.
+- §8 punti 2, 3, 5; punto 4 (il cursore del pad): primo passo in §12.
+
+## 12. La squadra con un pad assegnato: la policy al posto del pad (5/12)
+
+**Il problema [F, §5].** Il giocatore sotto il cursore di un pad è nel modo 1..8: `0xACFAB0` chiama il pad
+`0x99E470` (comandi dal pad virtuale), non `0x96F290`; la policy non veniva mai chiesta per lui (0 tick su 633 col
+portatore della squadra di casa in `aiapi_alt*`).
+
+**Il disegno.** Due strade: (a) segnare la squadra come CPU alla fonte (i record dei pad `0x3AA200` da cui `0x24D1B0`
+costruisce i cursori `0x592800` a inizio partita, o il modo restituito da `0xAD0720`): cambia lo stato del gioco (cursori,
+`+0x47`, il cambio giocatore `0x999150`/`0x9983C0`, la camera che segue il cursore) e va misurata a parte; (b) **lasciare
+il cursore com'è e rispondere al posto del pad**: per un giocatore di una squadra della policy, `0x99E470` non gira e
+l'host applica l'`Intent` della policy. Funziona perché il contratto fra decisione ed esecuzione è comune [F, §2.1]:
++0xB0/+0xB4/+0xB8 li scrivono sia il pad sia la CPU; le levette analogiche +0xFC..+0x101 (scritte solo dal pad) le
+leggono solo `0xA42990`, `0xA427F0`, `0x99E300` [F: `kp_reads1`]. Implementata la (b): senza la palla il punto di corsa
+della policy diventa la levetta (8 direzioni, nessuna entro ~0,6 m: i gestori del modo pad muovono con i bit, non con il
+punto della CPU); con la palla i verbi come sempre; +0xB8 = +0xB0, levette a 0. Non c'è pad virtuale: il gioco non vede
+nessun tasto.
+
+**Misura** (`kp_pad1`, `PES6_AIAPI=ref PES6_AIAPI_TEAMS=simple:game`: la policy sulla squadra di casa, quella del pad 0):
+```
+[aiapi:alt] pad path answered by the policy 26452 (with the ball 5601)
+[aiapi:alt] ... ticks with the ball at a policy player's feet 8161, the holder asked 8161
+[aiapi:alt] team 0 policy simple: verbs: passes 93, dribble ticks 2294, keeper points 22974, restart kicks/throws 96, restart answers 71
+[aiapi:match] possession 3532 / 9596; ball to a team-mate 87 / 70; lost 34 / 32; goals 0 / 17
+```
+- **il portatore è sempre chiesto alla policy** (8.161 tick su 8.161, prima 0): 5.601 risposte dal ramo del pad, il
+  resto da `0x96F290` (compagni CPU); 93 passaggi, 96 riprese battute;
+- la squadra della policy perde 0-17 (con l'AI del gioco la stessa squadra perde 0-7, `aiapi_verbs5`): il portiere senza
+  azioni (§11) e la policy banale contro la squadra forte della partita di prova.
+
+Aperti [?]: `0xA06F90` scrive +0xB0 dei giocatori col pad (52.064 scritture in `kp_reads1`, fuori dall'AI): forse un
+aiuto automatico dell'esecuzione che modifica i comandi dopo di noi, da misurare; il cambio del cursore resta del gioco
+(sceglie lui chi è nel modo pad); la strada (a) non è stata provata; determinismo della run col pad non ripetuto (quello
+della policy lo è, §10.4).
