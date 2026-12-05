@@ -451,3 +451,25 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
   noraster gsoff` **IDENTICO** ai riferimenti vecchi.
 - **Riferimenti** `user wide noraster gsoff` ri-registrati = le run di check col default; quelli a `=0` restano in
   `work/portcheck/ref_zclip0/`.
+- **App** (5/12): `PES 6.app/Contents/MacOS/pes6-game` = build pulita del commit 9cf69b6 (worktree `work/app-wt`,
+  `work/harness-build-app`; `port_check` base user wide hud noraster con quel binario **IDENTICO**); il precedente
+  (fb2e603, 1/12) in `work/app-backups/pes6-game.20261205-0036`. Launcher, pannello, dylib e `settings.txt` invariati
+  (NOPACKET e ZCLIP sono accesi dal default, il launcher imposta già SKIN/GPU).
+- **Partita dal vivo** (tempo reale headless, `settings.txt` dell'utente letto, copia di `work/boot/mc0`,
+  `PS2X_HEADLESS_PRESENT=1`, niente altoparlanti, `toward_goal_usercard`, 480 s, timeout e kill del gruppo; nelle due
+  run giravano anche 1–2 emulatori dell'altro agente al 100%):
+
+  | run | binario | CPU (user+sys) | `[present]` finestre da 5 s | latch medio | finestre con max > 100 ms | suono |
+  |---|---|---|---|---|---|---|
+  | `ctl_old` | vecchio | 351 s (0,73 core) | 77, vblank 50,0/s | 2,50 ms | 22 (11 > 500 ms, tutte dopo la partita: salvataggio sulla carta) | 99%, 0 underrun |
+  | `new_zclip` | nuovo + `PES6_NATIVE_CENSUS=250` | 373 s (0,77 core) | 79, vblank 50,0/s | 1,74 ms | 1 (101 ms) | 100%, 0 underrun |
+
+  Le due run divergono (tempo reale): `ctl_old` partita con pioggia, un gol (0–1), fine e salvataggio; `new_zclip` altro
+  stadio, asciutto, partita fino alla fine della run, un tiro in porta, rimessa dal fondo con camera bassa, niente primi
+  piani né replay. CPU non confrontabile alla pari [I]. Nessun crash, nessuno stallo in partita (max 63 ms, vecchio
+  41 ms). `new_zclip`: **0 ricadute** (`[native:*] at exit`: palla 48.396/48.396, stadio 1.145.581/1.145.581, giocatori,
+  ombre: tutte native; censimento: 0 corse VU1 in 306 righe; ZCLIP 44.004 parti dello stadio e 6.025+139 della palla),
+  0 ricadute del nostro target, 0 letture `[gs:stale]`. `ctl_old`: palla 6.731 e stadio 95.575 rifiutati. 17 immagini
+  del nostro target guardate (prato, porta e rete, camera bassa con la tribuna): nessun buco, crepa o triangolo mancante.
+- **Aperto**: gol, primi piani e replay del nuovo binario coperti solo dalle run deterministiche del §7.8 (`zc_goal1`),
+  non dal vivo; il primo `ZCLIP=1` di `user` con un hash `more` diverso a vb2350 [?].
