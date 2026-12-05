@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 374: utente 59, prova 83, diagnostica 211, interno 10, da rimuovere 11.
+Totale 376: utente 59, prova 84, diagnostica 212, interno 10, da rimuovere 11.
 
 ## utente (59)
 
@@ -78,12 +78,13 @@ Totale 374: utente 59, prova 83, diagnostica 211, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (83)
+## prova (84)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
 | `PES6_AIAPI` | spento | L'API dell'AI (docs/AI_API.md): `=map` misura cosa scrivono le funzioni osservate (istantanee di tutta la RAM, il gioco non cambia); `=ref` la decisione dei giocatori CPU passa dall'API (l'AI del gioco come policy di riferimento: uscite catturate, scritture annullate, Intent riapplicato; con PES6_AIAPI_TEAMS anche policy alternative); `=reads` solo nella build privata di traccia (ai_api_trace.h). | `recomp/game/ai_api.cpp` |
 | `PES6_AIAPI_TEAMS` | ref:ref | Con PES6_AIAPI=ref: `=<casa>:<ospiti>`, ognuna `ref` (AI del gioco attraverso l'API), `game` (AI del gioco senza API) o `simple` (policy alternativa: tutti gli 11 tengono la formazione, pressano, portano palla; il codice di decisione originale non gira). | `recomp/game/ai_api.cpp` |
+| `PES6_AIAPI_VERBS` | spento | Con PES6_AIAPI=ref: `=1` ogni decisione con la palla (o calcio al volo) dell'AI del gioco viene decodificata in un verbo (ai_api_verbs.h) e ricodificata dall'API dei verbi prima di essere applicata (la prova dei verbi, docs/AI_API.md §6). | `recomp/game/ai_api.cpp` |
 | `PES6_AUDIO_CRI` | emulato | Fase 3b: `=native` il renderer CRI lo facciamo noi sull'EE (funzioni ADXRNA_*): CRI_ADXI.IRX non si carica, il mixaggio PSM e il raddoppio 24→48 kHz sono nostri e consumano in tempo guest dentro l'uscita SPU2 (docs/IOP_AUDIO.md §9). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_LEAD` | 512 | Con PES6_AUDIO_CRI=native: quanti campioni a 48 kHz mescolare in anticipo sull'uscita (come la coda AutoDMA della SPU2). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_SYNC` | 3:0 | Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. | `recomp/runtime/pes6_audio_cri.cpp` |
@@ -166,11 +167,12 @@ Totale 374: utente 59, prova 83, diagnostica 211, interno 10, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (211)
+## diagnostica (212)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
 | `PES6_AFAIL_RED` | spento | Debug della scena nostra: i frammenti che falliscono il test alfa (passaggio AFAIL) disegnati in rosso. | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_AIAPI_CAT` | spento | Con PES6_AIAPI=ref: `=<file>` il catalogo delle decisioni dell'AI del gioco: una riga B per tick (palla, proprietari, classi dei 22), una riga C per chiamata di un giocatore con la palla o con un comando di calcio (i campi dell'Intent cambiati), una riga H ogni 50 tick (l'Intent intero di chi ha la palla) (docs/AI_API.md §6). | `recomp/game/ai_api.cpp` |
 | `PES6_AIAPI_CENSUS` | spento | Con PES6_AIAPI=map: `=<lo>-<hi>` (esadecimali) conta gli smistamenti di ogni voce della tabella delle funzioni dentro e fuori le chiamate osservate. | `recomp/game/ai_api.cpp` |
 | `PES6_AIAPI_FNS` | 96f290 | Con PES6_AIAPI: le funzioni osservate (esadecimali separati da virgole, max 16). | `recomp/game/ai_api.cpp` |
 | `PES6_AIAPI_LOG` | spento | Con PES6_AIAPI=ref e una policy alternativa: `=<vblank>` una riga [aiapi:alt] (posizioni e punti d'arrivo degli 11) ogni tanti vblank. | `recomp/game/ai_api.cpp` |

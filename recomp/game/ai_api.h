@@ -56,6 +56,9 @@ namespace pes6::aiapi
         MatchObs match;
         BallObs ball;
         PlayerObs player[23]; // [0] the referee (unused)
+        // the two teams by +0x12, each by squad slot +0x11 (0 = the keeper): the player id, 0 = none. The ids are not
+        // fixed per team (measured: the records of the two teams swap between the halves)
+        uint8_t member[2][11] = {};
     };
 
     // ---------------------------------------------------------------------------------------------- intent
@@ -73,7 +76,7 @@ namespace pes6::aiapi
     public:
         virtual ~Policy() = default;
         virtual const char *name() const = 0;
-        // `due`: bit i = player id 1 + 11*team + i is asked now (the game asks one CPU player at a time, in its own
+        // `due`: bit i = the team's player in slot i (Observation::member[team][i]) is asked now (the game asks one CPU player at a time, in its own
         // order; a team policy may decide all 11 at the first ask of the tick and the host keeps the rest). Only the
         // `due` entries of `out` are applied; they come in filled with the player's current record (hold = no change).
         virtual void decide(const Observation &obs, int team, uint32_t due, Intent out[11]) = 0;

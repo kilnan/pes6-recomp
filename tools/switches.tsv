@@ -3,12 +3,14 @@
 # stato: utente (scelta del giocatore: pannello, launcher, play.sh, settings.txt), prova (sperimentale o ritorno a un percorso vecchio), diagnostica (log, dump, misure, strumenti di test), interno (impostato dal programma o dagli script), da rimuovere (morto o superato).
 PES6_AFAIL_RED	diagnostica	spento	Debug della scena nostra: i frammenti che falliscono il test alfa (passaggio AFAIL) disegnati in rosso.
 PES6_AIAPI	prova	spento	L'API dell'AI (docs/AI_API.md): `=map` misura cosa scrivono le funzioni osservate (istantanee di tutta la RAM, il gioco non cambia); `=ref` la decisione dei giocatori CPU passa dall'API (l'AI del gioco come policy di riferimento: uscite catturate, scritture annullate, Intent riapplicato; con PES6_AIAPI_TEAMS anche policy alternative); `=reads` solo nella build privata di traccia (ai_api_trace.h).
+PES6_AIAPI_CAT	diagnostica	spento	Con PES6_AIAPI=ref: `=<file>` il catalogo delle decisioni dell'AI del gioco: una riga B per tick (palla, proprietari, classi dei 22), una riga C per chiamata di un giocatore con la palla o con un comando di calcio (i campi dell'Intent cambiati), una riga H ogni 50 tick (l'Intent intero di chi ha la palla) (docs/AI_API.md §6).
 PES6_AIAPI_CENSUS	diagnostica	spento	Con PES6_AIAPI=map: `=<lo>-<hi>` (esadecimali) conta gli smistamenti di ogni voce della tabella delle funzioni dentro e fuori le chiamate osservate.
 PES6_AIAPI_FNS	diagnostica	96f290	Con PES6_AIAPI: le funzioni osservate (esadecimali separati da virgole, max 16).
 PES6_AIAPI_LOG	diagnostica	spento	Con PES6_AIAPI=ref e una policy alternativa: `=<vblank>` una riga [aiapi:alt] (posizioni e punti d'arrivo degli 11) ogni tanti vblank.
 PES6_AIAPI_OUT	diagnostica	stderr	Con PES6_AIAPI=reads: il file delle righe [aiapi:reads].
 PES6_AIAPI_RANGES	diagnostica	record, stato partita, rose, palla, area AI	Con PES6_AIAPI=reads: `=<lo>-<hi>[,...]` la RAM osservata (blocchi di 256 byte).
 PES6_AIAPI_TEAMS	prova	ref:ref	Con PES6_AIAPI=ref: `=<casa>:<ospiti>`, ognuna `ref` (AI del gioco attraverso l'API), `game` (AI del gioco senza API) o `simple` (policy alternativa: tutti gli 11 tengono la formazione, pressano, portano palla; il codice di decisione originale non gira).
+PES6_AIAPI_VERBS	prova	spento	Con PES6_AIAPI=ref: `=1` ogni decisione con la palla (o calcio al volo) dell'AI del gioco viene decodificata in un verbo (ai_api_verbs.h) e ricodificata dall'API dei verbi prima di essere applicata (la prova dei verbi, docs/AI_API.md §6).
 PES6_ATTRIB	diagnostica	spento	`=<file>`: attribuzione dei draw del layer nativo per immagine (tools/native_attrib.py).
 PES6_ATTRIB_DUMP	diagnostica	spento	`=<file>`: con PES6_ATTRIB, dump dei dettagli delle parti disegnate vicino alla palla.
 PES6_ATTRIB_DUMP_ANY	diagnostica	spento	Con PES6_ATTRIB_DUMP: registra le parti a qualsiasi distanza dalla palla, non solo entro 12.
