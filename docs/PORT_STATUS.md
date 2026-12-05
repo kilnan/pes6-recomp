@@ -473,3 +473,36 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
   del nostro target guardate (prato, porta e rete, camera bassa con la tribuna): nessun buco, crepa o triangolo mancante.
 - **Aperto**: gol, primi piani e replay del nuovo binario coperti solo dalle run deterministiche del §7.8 (`zc_goal1`),
   non dal vivo; il primo `ZCLIP=1` di `user` con un hash `more` diverso a vb2350 [?].
+
+### 7.10 App aggiornata con la telecamera super larga (5/12 pomeriggio) [F salvo dove indicato]
+
+- **Binario**: `PES 6.app/Contents/MacOS/pes6-game` = build pulita di **3b217b5** (contiene ca92494 `PES6_CAM=superwide`
+  e le API dell'IA 7e2c47f/8c23b67/3b217b5, tutte opt-in), worktree `work/app-wt`, `work/harness-build-app`, 0 warning.
+  **Pannello** `pes6-config` ricompilato da `recomp/app/config_panel.swift` come fa `build_app.py` (`xcrun swiftc -O
+  -parse-as-library`): nuova voce «Telecamera della partita» (Del gioco / Super larga). Launcher, dylib e `settings.txt`
+  invariati. Precedenti in `work/app-backups/pes6-game.20261205-1357` (9cf69b6) e `pes6-config.20261205-1357` (30/11).
+- **port_check** con il nuovo binario (`BIN=`), interruttore spento: `base user wide hud` **IDENTICO**.
+- **Pannello** (senza finestre, su una copia di `settings.txt`): `--save` non cambia nulla e tiene `PES6_CAM=superwide`;
+  con `PES6_CONFIG_PANEL=0` esce 0 senza finestra; argomento sconosciuto: uso, exit 2.
+- **Partite dal vivo** (tempo reale headless, `settings.txt` dell'utente letto, copia di `work/boot/mc0`,
+  `PS2X_HEADLESS_PRESENT=1`, niente altoparlanti, `toward_goal_usercard`, `PS2X_EXIT_AT_VB=24000`, timeout e kill del
+  gruppo; per tutte le run giravano 2 emulatori dell'altro agente al 100%). "Gioco" = scena 8 fino al primo caricamento
+  di `memorycard.ovl` (dopo: menu e salvataggi sulla carta, dove anche il vecchio binario ha finestre da ~1 s come al §7.9):
+
+  | run | binario | CPU (user+sys) / muro | gioco | finestre da 5 s nel gioco | latch medio | max | > 100 ms |
+  |---|---|---|---|---|---|---|---|
+  | `ctl_old` | vecchio (9cf69b6) | 293 / 537 s (0,55 core) | vb8558–12435 | 15 | 2,51 ms | 333 ms | 4 |
+  | `new_superwide` | nuovo + `PES6_CAM=superwide` (`PES6_CAM_LOG=1`) | 504 / 540 s (0,93 core) | vb9008–22193 | 53 | 1,86 ms | 227 ms | 2 |
+  | `new_default` | nuovo, senza interruttore | 213 / 320 s (0,66 core) | vb8858–fine (vb13050) | 16 | 1,62 ms | 322 ms | 1 |
+
+  Le run divergono (tempo reale): `ctl_old` esce dal gioco a vb12435 e passa il resto nei menu della carta, quindi la
+  CPU non è confrontabile alla pari [I: la camera larga costa di più, GAME_CAMERA.md §7 stima +20% di tempo headless].
+  Nessun crash né stallo nel gioco, vblank 50/s, audio 99–100% del tempo reale, 0 underrun, 0 ricadute del nostro target;
+  `new_superwide` 0 ricadute del layer nativo (palla 52.889/52.889, stadio 1.934.903/1.934.903). La camera nostra si
+  accende al calcio d'inizio (stato 2, rampa 12 immagini) e resta nel gioco (stati 2/3); ingresso e presentazione
+  (stati 23/24) restano del gioco; 277.411 "nascondi" dello stadio saltati. 6 immagini del nostro target nel gioco
+  guardate: campo largo, cartelloni, tribuna e pubblico di fronte, porta e rete, pioggia; nessun buco o oggetto
+  mancante. `new_default`: nessuna riga `[pes6:matchcam]` (modulo non installato), immagini con la camera stretta del
+  gioco.
+- **Per l'utente**: nel pannello all'avvio dell'app (se nascosto con «non chiedere più»: tenere Option, o
+  `open "PES 6.app" --args --config`) → «Telecamera della partita» → «Super larga» → Gioca; il pannello scrive `PES6_CAM=superwide` in `settings.txt`.
