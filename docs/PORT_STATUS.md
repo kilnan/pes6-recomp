@@ -638,3 +638,19 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
   giocatore» = Sì, «Levetta in prima persona» = Avanti per il giocatore. «Immagini intermedie» can stay off (low latency
   comes on by itself with the viewer). The iPhone app: Xcode → Run once to install the new version (it now clears to the
   waiting grid when the game quits).
+
+### 7.17 App updated: first person, second round (6/12 early afternoon) [F unless marked]
+
+- **Binary**: build of **e6b5eba** (`GAME_CAMERA.md` §11.5): a calm first-person view (slow heading, 20° dead band, no
+  automatic look at the ball), left stick / d-pad / arrows relative to the view (snapped to the game's 8 run
+  directions), right stick looks around ±100° and springs back, the view snaps to the new player's body direction at
+  a switch. Clean worktree `work/fp-wt` at that commit, `work/harness-build-fp` with the runtime of 7.16 (no ext change).
+  **Panel** rebuilt: «Levetta in prima persona» = Rispetto a ciò che vedi (default) / Verso la porta avversaria; texts
+  of «Telecamera della partita» and «Controlla un solo giocatore» updated; `--save` on a copy of `settings.txt`: the
+  same lines. Previous in `work/app-backups/pes6-game.20261206-1312` (2f24aa3) and `pes6-config.20261206-1312`; the
+  oldest pair removed (keep 3).
+- **port_check** (first person off) with the build: base user wide hud menus menushd gsoff native replay noraster audio
+  patch **IDENTICO**; base user wide **IDENTICO** again with the installed binary.
+- **Control matches** (`ctl.sh`, the user's `settings.txt`, to vb11,000, one at a time): `fp2_ctl_old` (2f24aa3) 222 s
+  wall, CPU 93 + 12 s; `fp2_ctl_new` (e6b5eba + `PES6_CAM=player1st`, no lock) 223 s, CPU 108 + 14 s; both audio 100%,
+  0 underruns, no crash.
