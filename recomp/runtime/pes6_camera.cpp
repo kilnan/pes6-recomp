@@ -24,6 +24,11 @@
 void gsHwSetWideSource(float k); // gs_fast_metal.mm (runtime, private header gs_hw_present.h)
 int gsHwStereoMode();             // PES6_STEREO (gs_fast_metal.mm): 0 off, 1 side by side, 2 red-cyan
 void gsHwSetStereo(float vs00, float vs22, float vs32, float e, float wc);
+namespace pes6
+{
+    void installStereoview();                               // pes6_stereoview.cpp (PES6_STEREOVIEW, §10)
+    bool stereoviewHeadLook(float *yaw, float *pitch);      // the phone's head pose, radians
+}
 
 // 16:9/wide culling (30/11): the margin past the picture's sides by default (PES6_WIDE_CULL_MARGIN), and the current
 // culling x factor (set when the override is installed)
@@ -767,6 +772,21 @@ namespace
         return true;
     }
 
+    // PES6_STEREOVIEW (§10): in first person the viewer's head pose turns the look, relative to the body's direction
+    // (the automatic turn towards the ball is left out while a head pose comes in); the eye stays on the body, the
+    // stick keeps the attacking axis (§8.3). Applied at every camera write, unsmoothed.
+    void headLook(ClosePose &pose)
+    {
+        float hy = 0.0f, hp = 0.0f;
+        if (!pes6::stereoviewHeadLook(&hy, &hp))
+            return;
+        const V3 d = pose.target - pose.eye;
+        const float yaw = yawOf(g_cs.face) - hy; // (yaw grows towards the screen's right [F: probe sv_probe, runs sv_k0/sv_k40, §10])
+        const float pitch = std::min(std::max(hp - rad(8.0f), -rad(80.0f)), rad(80.0f));
+        const V3 f = dirOf(yaw);
+        pose.target = pose.eye + V3{f.x * std::cos(pitch), -std::sin(pitch), f.z * std::cos(pitch)} * std::max(len(d), 100.0f);
+    }
+
     // Writes a pose into the camera module. The game's own matrix gives the axis conventions: the rotation that takes the
     // game's view frame (forward, up, right) onto ours is applied to its axes, so handedness and screen axes stay the
     // game's. eyeOffset (game units) moves the eye along the camera's x axis: one call per eye for stereo (§8.6).
@@ -1218,6 +1238,7 @@ namespace pes6
         // match (the menu entries are there but do not change it); PES6_CAM=off keeps the game's camera and adds no
         // entries; unset: the game's camera menu decides (entries on unless PES6_CAM_MENU=0)
         installStereo(runtime); // PES6_STEREO (any camera; §9)
+        pes6::installStereoview(); // PES6_STEREOVIEW (§10)
         const char *mode = std::getenv("PES6_CAM");
         g_camForced = modeFromName(mode);
         if (mode && *mode && g_camForced == 0)
@@ -1334,7 +1355,10 @@ namespace pes6
                 g_cs.vb = vb;
                 ++g_closePoses;
             }
-            g_closeOn = applyPose(rdram, g_cs.pose, g_close.eyeOffset);
+            ClosePose pose = g_cs.pose;
+            if (mode == kModePlayer1st)
+                headLook(pose); // (PES6_STEREOVIEW: the phone's head pose turns the look, §10)
+            g_closeOn = applyPose(rdram, pose, g_close.eyeOffset);
             if (!g_closeOn)
                 g_camBlend = 0.0f;
             ++g_closeFrames;

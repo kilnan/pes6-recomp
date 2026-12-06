@@ -12,9 +12,9 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 405: utente 74, prova 92, diagnostica 218, interno 10, da rimuovere 11.
+Totale 408: utente 76, prova 92, diagnostica 219, interno 10, da rimuovere 11.
 
-## utente (74)
+## utente (76)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -62,7 +62,9 @@ Totale 405: utente 74, prova 92, diagnostica 218, interno 10, da rimuovere 11.
 | `PES6_PRESENT_FRAME` | spento | Mostra direttamente l'immagine a 32 bit della partita, senza buffer a 16 bit e filtro antisfarfallio. | `rt/gs/gs_frontend.cpp` (+1) |
 | `PES6_RENDERER` | spento | `own:players[:msaa][:shadows][:stadium][:scene][:grain]`: giocatori e scena dal nostro renderer. | `rt/gs/hw/gs_fast_metal.mm` (+3) |
 | `PES6_SKIP_INTRO` | spento | `1` risponde al dialogo PAL e accorcia i loghi fino al titolo; `title` arriva al menu. Con tutti e due il filmato introduttivo (PES6_MOVIES=mac) si salta e, con PES6_LOAD_TURBO, il turbo vale anche nel dialogo PAL e aspetta 8 s (non 2) nella scena 2 prima di decidere che aspetta il giocatore. | `recomp/runtime/pes6_pacing.cpp` (+4) |
-| `PES6_STEREO` | spento | `=sbs` (affiancato, metà larghezza) / `=anaglyph` (rosso-ciano): 3D stereoscopico, le due viste ricavate dal colore e dalla profondità del nostro target (deformazione con la profondità, nel presentatore); HUD e menu sul piano dello schermo. Serve il target nostro (PES6_OWN_TARGET con PES6_INTERP o PES6_LOWLAT) (docs/GAME_CAMERA.md §9). | `rt/gs/hw/gs_fast_metal.mm` (+1) |
+| `PES6_STEREO` | spento | `=sbs` (affiancato, metà larghezza) / `=anaglyph` (rosso-ciano): 3D stereoscopico, le due viste ricavate dal colore e dalla profondità del nostro target (deformazione con la profondità, nel presentatore); HUD e menu sul piano dello schermo. Serve il target nostro (PES6_OWN_TARGET con PES6_INTERP o PES6_LOWLAT) (docs/GAME_CAMERA.md §9). | `rt/gs/hw/gs_fast_metal.mm` (+2) |
+| `PES6_STEREOVIEW` | spento | `=1`: l'immagine presentata (affiancata con PES6_STEREO=sbs) va all'app iPhone StereoView in un visore per telefono, via cavo USB (usbmuxd); la posa della testa torna indietro e in prima persona (PES6_CAM=player1st) gira lo sguardo rispetto al corpo (stereoview/README.md, docs/GAME_CAMERA.md §10). | `recomp/runtime/pes6_stereoview.cpp` |
+| `PES6_STEREOVIEW_SIZE` | 1920x1080 | Con PES6_STEREOVIEW: dimensione dell'immagine inviata al telefono (`<w>x<h>`). | `recomp/runtime/pes6_stereoview.cpp` |
 | `PES6_STEREO_CONV` | 4,5 m / 4 m (camere vicine), il bersaglio (altre) | Con PES6_STEREO: distanza della parallasse zero (il piano dello schermo), metri: più vicino esce dallo schermo, più lontano sta dietro. | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_STEREO_DEPTH` | 2 | Con PES6_STEREO: distanza fra le due viste all'infinito, in % della larghezza dell'immagine (la profondità percepita, uguale con ogni camera). | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_TEX_REPLACE` | spento | `=<dir>`: texture pack, <hash>.png in quella cartella sostituisce la texture del gioco. | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
@@ -190,7 +192,7 @@ Totale 405: utente 74, prova 92, diagnostica 218, interno 10, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (218)
+## diagnostica (219)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -297,6 +299,7 @@ Totale 405: utente 74, prova 92, diagnostica 218, interno 10, da rimuovere 11.
 | `PES6_STATE_MATCHREL` | spento | Le finestre di PES6_STATE_* contano i frame dall'inizio della partita invece dei vblank. | `recomp/runtime/pes6_state.cpp` |
 | `PES6_STATE_POKE` | spento | `=<da>:<a>:<addr>:<1/2/4/f>:<valore>[;...]`: scrive un valore a ogni inizio frame (esperimenti). | `recomp/runtime/pes6_state.cpp` |
 | `PES6_STATE_RAMDUMP` | spento | `=<dir>,<da>,<a>,<ogni>[,<burst>]`: immagini gzip della RAM agli inizi frame. | `recomp/runtime/pes6_state.cpp` |
+| `PES6_STEREOVIEW_HOST` | spento | Con PES6_STEREOVIEW: prova anche questo host via TCP dopo l'USB (test: `127.0.0.1` con `stereoview/mac` `sv_test recv`, o l'app nel simulatore). | `recomp/runtime/pes6_stereoview.cpp` |
 | `PES6_TEX_DUMP` | spento | `=<dir>`: salva una volta ogni texture usata dal nostro renderer come <hash>.png (texture pack). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_TRACE_SDK` | spento | Logga le chiamate degli handler SDK collegati. | `recomp/runtime/pes6_hle.cpp` |
 | `PES6_UNIT_CAPTURE` | spento | `=<addr hex>[,...]`: test unitari delle riscritture (docs/REWRITE.md §29): a ogni PES6_UNIT_EVERY-esima chiamata salva lo stato d'ingresso della funzione (contesto, scratchpad, overlay attivi, pagine di RAM diverse da base.ram.gz) in PES6_UNIT_DIR; poi `pes6_headless --unit` / tools/ai_unit_test.sh li riprovano offline. I campioni contengono dati del gioco: mai nel repository. | `recomp/game/unit_test.cpp` |

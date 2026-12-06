@@ -3,6 +3,7 @@
 //       streams a synthetic side-by-side test pattern through the sender library (USB first, then --host) and prints
 //       the encode time and the end-to-end latency reported by the phone.
 //   sv_test recv [--port P] [--seconds S] [--png out.png] [--png-at N] [--png-every N] [--yaw DEG] [--pitch DEG]
+//       [--pair-at N --yaw2 DEG]  (head turn test: picture at frame N, head to yaw2, picture at N+8)
 //       a fake phone: listens, sends HELLO and a fixed head pose at 100 Hz, decodes the frames with VideoToolbox,
 //       answers SHOWN, writes decoded frame N as a PNG (for checking a sender without an iPhone).
 #include "sv_sender.h"
@@ -109,7 +110,8 @@ typedef struct
     CMVideoFormatDescriptionRef fmt;
     const char *png;
     int png_at, png_every, decoded, written;
-    float yaw, pitch;
+    float yaw, pitch, yaw2;
+    int pair_at;
     int running;
     uint64_t recv_us;
 } rx;
@@ -176,6 +178,14 @@ static void dec_done(void *ref, void *frameRef, OSStatus st, VTDecodeInfoFlags f
     {
         write_png(r->png, img);
         r->written = 1;
+    }
+    if (r->pair_at > 0 && (r->decoded == r->pair_at || r->decoded == r->pair_at + 8))
+    {
+        char path[1024];
+        snprintf(path, sizeof path, "%s.%c.png", r->png ? r->png : "/tmp/sv_pair", r->decoded == r->pair_at ? 'a' : 'b');
+        write_png(path, img);
+        if (r->decoded == r->pair_at)
+            r->yaw = r->yaw2; // (the head turns right after picture a: picture b shows the turned view)
     }
     r->decoded++;
     free(fm);
@@ -260,6 +270,8 @@ static int cmd_recv(int argc, char **argv)
     pthread_mutex_init(&r.wlock, NULL);
     r.png = arg_s(argc, argv, "--png", NULL);
     r.png_at = atoi(arg_s(argc, argv, "--png-at", "30"));
+    r.yaw2 = (float)atof(arg_s(argc, argv, "--yaw2", "0")) / 57.2958f;
+    r.pair_at = atoi(arg_s(argc, argv, "--pair-at", "0")); // (writes <png>.a.png at frame N, switches to --yaw2, <png>.b.png at N+8)
     r.png_every = atoi(arg_s(argc, argv, "--png-every", "0")); // (rewrite the PNG every N frames: the last one stays)
     r.yaw = (float)atof(arg_s(argc, argv, "--yaw", "0")) / 57.2958f;
     r.pitch = (float)atof(arg_s(argc, argv, "--pitch", "0")) / 57.2958f;

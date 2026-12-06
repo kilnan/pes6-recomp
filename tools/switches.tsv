@@ -204,6 +204,9 @@ PES6_STEREO_CONV	utente	4,5 m / 4 m (camere vicine), il bersaglio (altre)	Con PE
 PES6_STEREO_DEPTH	utente	2	Con PES6_STEREO: distanza fra le due viste all'infinito, in % della larghezza dell'immagine (la profondità percepita, uguale con ogni camera).
 PES6_STEREO_IPD	prova	spento	Con PES6_STEREO: distanza vera fra gli occhi in metri al posto di PES6_STEREO_DEPTH (ortostereo, per un visore il cui campo visivo è quello della camera).
 PES6_STEREO_MAXDISP	prova	0,0125	Con PES6_STEREO: spostamento massimo di ciascun occhio, frazione della larghezza (0,0125 = 2,5% fra gli occhi): limita quanto escono le cose vicine.
+PES6_STEREOVIEW	utente	spento	`=1`: l'immagine presentata (affiancata con PES6_STEREO=sbs) va all'app iPhone StereoView in un visore per telefono, via cavo USB (usbmuxd); la posa della testa torna indietro e in prima persona (PES6_CAM=player1st) gira lo sguardo rispetto al corpo (stereoview/README.md, docs/GAME_CAMERA.md §10).
+PES6_STEREOVIEW_HOST	diagnostica	spento	Con PES6_STEREOVIEW: prova anche questo host via TCP dopo l'USB (test: `127.0.0.1` con `stereoview/mac` `sv_test recv`, o l'app nel simulatore).
+PES6_STEREOVIEW_SIZE	utente	1920x1080	Con PES6_STEREOVIEW: dimensione dell'immagine inviata al telefono (`<w>x<h>`).
 PES6_TEX_DEDUP	prova	spento	`=1` evita la scrittura CPU degli upload identici con pagine intatte. Mantiene l'ordine degli upload, l'invalidazione delle texture e le copie GPU per i piani ×N. `=verify` esegue le scritture e confronta le pagine (righe [gs:dedup]).
 PES6_TEX_DUMP	diagnostica	spento	`=<dir>`: salva una volta ogni texture usata dal nostro renderer come <hash>.png (texture pack).
 PES6_TEX_NATIVE	prova	acceso	Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove. `=0`: come prima (docs/GS_OFF.md §9).

@@ -416,3 +416,31 @@ parts, the parts still drawn the console way, effects, glare, sky), with one che
 **What the user needs**: red-cyan glasses (red over the left eye) for `anaglyph`; for `sbs` a 3D TV/monitor in
 side-by-side mode, a headset or video glasses that take half-SBS from a Mac (e.g. as an external display), a phone
 viewer with an SBS screen mirror, or parallel free viewing (eyes relaxed, each looking at its half).
+
+## 10. Phone VR viewer: StereoView (`PES6_STEREOVIEW=1`, 6/12) [F unless marked]
+
+The side-by-side picture of §9 streamed to an iPhone in a Cardboard-style viewer over the USB cable, the head pose
+back. Self-contained code in `stereoview/` (protocol, Mac sender library, usbmux client, iPhone app; setup and use in
+`stereoview/README.md`). Opt-in, off by default (no sink registered, no thread, nothing opened).
+- **Presenter** (ext, `ps2recomp-local.patch`): `gsHwSetFrameSink(fn, user, w, h)`; at each presented picture
+  (`frameSinkOutput`, next to `finalDumpOutput`, also for movies) the drawable is scaled into a pooled IOSurface
+  `CVPixelBuffer` (BGRA, `PES6_STEREOVIEW_SIZE`, 1920×1080) by one render pass and handed to the sink when the GPU is
+  done; skipped while two are pending.
+- **Game side** (`pes6_stereoview.cpp`): opens the sender (USB through usbmuxd; `PES6_STEREOVIEW_HOST` adds a TCP host
+  for tests), passes each picture to VideoToolbox (H.264, low-latency rate control, no B-frames, keyframe 2 s) with
+  the head pose the camera last used.
+- **Head-look** (`pes6_camera.cpp`, `headLook`): in first person, with a phone pose, the look = the body's direction
+  (`g_cs.face`) turned by the head's yaw, pitch = head pitch − 8° (±80°); the automatic turn towards the ball is left
+  out; eye on the body, unsmoothed, at every camera write. The stick keeps the attacking axis (§8.3). Other cameras
+  ignore the pose. Latency: the pose enters at the game's camera write (50 Hz) and goes through the presenter, the
+  encoder, the cable and the phone's decoder; no timewarp yet (each frame carries its pose for one).
+- **Verified** (headless, private build `work/harness-build-sv`, `play.txt` on the port_check stadium, first person +
+  sbs, offscreen presenter 1920×1080, the fake phone `stereoview/mac/sv_test recv` on 127.0.0.1): `sv_yaw0` 1,115
+  frames streamed and decoded, 0 dropped, the received picture is the match in side by side with the HUD in each half
+  (looked at); encode 6.4 ms per picture, end-to-end (sink → decoded on the fake phone → back) 10.4 ms average, 4 Mbit/s.
+  Head-look direction: `sv_probe` (screen x axis · d(forward)/d(yaw) = +1: yaw grows towards the screen's right, so
+  head left subtracts) and `sv_k0`/`sv_k40` (kick-off, head 40° left: the scene moves right in the picture, the
+  goal from the centre to the right edge). (A step test in mid-play, `sv_turn`, was not usable: the body direction and
+  the scene change between the two pictures.)
+- **Not verified here**: a real iPhone over USB (the usbmux path, the phone's decoder and display, Core Motion's
+  axes in the viewer), comfort of the 50 Hz head-look with no timewarp.

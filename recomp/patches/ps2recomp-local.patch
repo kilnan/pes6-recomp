@@ -10517,10 +10517,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..e8647dd
+index 0000000..02c2185
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2213 @@
+@@ -0,0 +1,2285 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -11645,6 +11645,7 @@ index 0000000..e8647dd
 +    [se drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 +    [se endEncoding];
 +    finalDumpOutput(cmd, dt, m_lastFrameVb.load());
++    frameSinkOutput(cmd, dt);
 +    if (d)
 +        [cmd presentDrawable:d];
 +    CVMetalTextureRef keepCt = ct;
@@ -11993,6 +11994,7 @@ index 0000000..e8647dd
 +        finalDumpOutput(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        flightRecord(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        edgeWatch(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
++        frameSinkOutput(cmd, dt);
 +        if (d)
 +            [cmd presentDrawable:d];
 +        const double encMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
@@ -12558,6 +12560,76 @@ index 0000000..e8647dd
 +// from vblank PES6_EDGE_WATCH_VB on, the two bands (W/8 each side, plus 16 px) are copied out and reduced to 8x8 blocks
 +// of luma; picture B between A and C is a spike when many blocks change A->B and B->C but few A->C. Each spike is
 +// logged ([edgewatch] ...); the first 10 are written as PNG strips (A B C left band | A B C right band, with h tags).
++// PES6_STEREOVIEW (stereoview/README.md): the presented picture, scaled into a pooled IOSurface pixel buffer, to the sink
++// registered with gsHwSetFrameSink (the game side streams it to a phone viewer); skipped while the previous two are pending
++CVPixelBufferPoolRef m_sinkPool = nullptr;
++CVMetalTextureCacheRef m_sinkCache = nullptr;
++id<MTLRenderPipelineState> m_sinkPipe = nil;
++int m_sinkW = 0, m_sinkH = 0;
++std::atomic<int> m_sinkPending{0};
++void frameSinkOutput(id<MTLCommandBuffer> cmd, id<MTLTexture> dt)
++{
++    void (*fn)(void *, void *) = nullptr;
++    void *user = nullptr;
++    int w = 0, h = 0;
++    if (!dt || !gsHwFrameSink(&fn, &user, &w, &h) || m_sinkPending.load() >= 2)
++        return;
++    if (!m_sinkPipe)
++    {
++        NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\n"
++                         "struct V { float4 p [[position]]; float2 uv; };\n"
++                         "vertex V sink_vs(uint i [[vertex_id]]) { float2 q = float2((i << 1) & 2, i & 2); V o; o.p = float4(q * 2.0 - 1.0, 0, 1); o.uv = float2(q.x, 1.0 - q.y); return o; }\n"
++                         "fragment float4 sink_fs(V in [[stage_in]], texture2d<float> t [[texture(0)]]) { constexpr sampler s(filter::linear); return float4(t.sample(s, in.uv).rgb, 1); }\n";
++        NSError *e = nil;
++        id<MTLLibrary> lib = [m_dev newLibraryWithSource:src options:nil error:&e];
++        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
++        pd.vertexFunction = [lib newFunctionWithName:@"sink_vs"];
++        pd.fragmentFunction = [lib newFunctionWithName:@"sink_fs"];
++        pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
++        m_sinkPipe = lib ? [m_dev newRenderPipelineStateWithDescriptor:pd error:&e] : nil;
++        CVMetalTextureCacheCreate(kCFAllocatorDefault, nullptr, m_dev, nullptr, &m_sinkCache);
++        std::fprintf(stderr, "[interp] frame sink: %s\n", m_sinkPipe && m_sinkCache ? "ready" : (e ? [[e localizedDescription] UTF8String] : "failed"));
++        if (!m_sinkPipe)
++            return;
++    }
++    if (!m_sinkPool || m_sinkW != w || m_sinkH != h)
++    {
++        if (m_sinkPool)
++            CVPixelBufferPoolRelease(m_sinkPool);
++        NSDictionary *attrs = @{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA), (id)kCVPixelBufferWidthKey : @(w),
++                                (id)kCVPixelBufferHeightKey : @(h), (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
++                                (id)kCVPixelBufferMetalCompatibilityKey : @YES};
++        m_sinkPool = nullptr;
++        CVPixelBufferPoolCreate(kCFAllocatorDefault, nullptr, (__bridge CFDictionaryRef)attrs, &m_sinkPool);
++        m_sinkW = w, m_sinkH = h;
++    }
++    CVPixelBufferRef pb = nullptr;
++    CVMetalTextureRef ct = nullptr;
++    if (!m_sinkPool || CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, m_sinkPool, &pb) != kCVReturnSuccess)
++        return;
++    if (CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, m_sinkCache, pb, nullptr, MTLPixelFormatBGRA8Unorm, w, h, 0, &ct) != kCVReturnSuccess)
++    {
++        CVPixelBufferRelease(pb);
++        return;
++    }
++    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
++    rp.colorAttachments[0].texture = CVMetalTextureGetTexture(ct);
++    rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
++    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
++    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
++    [enc setRenderPipelineState:m_sinkPipe];
++    [enc setFragmentTexture:dt atIndex:0];
++    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++    [enc endEncoding];
++    m_sinkPending.fetch_add(1);
++    std::atomic<int> *pending = &m_sinkPending;
++    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
++      fn(pb, user);
++      CFRelease(ct);
++      CVPixelBufferRelease(pb);
++      pending->fetch_sub(1);
++    }];
++}
 +void edgeWatch(id<MTLCommandBuffer> cmd, id<MTLTexture> dt, uint64_t vb)
 +{
 +    static const char *dir = std::getenv("PES6_EDGE_WATCH");
@@ -12845,10 +12917,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..c3b4fca
+index 0000000..49f02df
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,5535 @@
+@@ -0,0 +1,5552 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -12999,6 +13071,23 @@ index 0000000..c3b4fca
 +    p[6] = lim;
 +    p[7] = 0.0f;
 +    return true;
++}
++// pes6-recomp (PES6_STEREOVIEW, stereoview/README.md): a copy of every presented picture, scaled to w x h, handed to a
++// sink as a BGRA CVPixelBuffer (IOSurface, ready for VideoToolbox) when the GPU is done with it. No sink: nothing done.
++static std::mutex g_pes6SinkMutex;
++static void (*g_pes6SinkFn)(void *, void *) = nullptr;
++static void *g_pes6SinkUser = nullptr;
++static int g_pes6SinkW = 0, g_pes6SinkH = 0;
++void gsHwSetFrameSink(void (*fn)(void *cvpixelbuffer, void *user), void *user, int w, int h)
++{
++    std::lock_guard<std::mutex> lk(g_pes6SinkMutex);
++    g_pes6SinkFn = fn, g_pes6SinkUser = user, g_pes6SinkW = w, g_pes6SinkH = h;
++}
++bool gsHwFrameSink(void (**fn)(void *, void *), void **user, int *w, int *h)
++{
++    std::lock_guard<std::mutex> lk(g_pes6SinkMutex);
++    *fn = g_pes6SinkFn, *user = g_pes6SinkUser, *w = g_pes6SinkW, *h = g_pes6SinkH;
++    return g_pes6SinkFn != nullptr && g_pes6SinkW > 0 && g_pes6SinkH > 0;
 +}
 +// pes6-recomp (phase 2c): set by the renderer at each copy to the display (FastRenderer::menuMark), read by the game
 +// side (recomp/runtime/pes6_menus.cpp) to anchor the 2D objects of the scenes that mix 2D and 3D frames only in 2D ones
@@ -21033,10 +21122,10 @@ index 0000000..5c28cd8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
 new file mode 100644
-index 0000000..9f63f9b
+index 0000000..4516c03
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,83 @@
 +// pes6-recomp patch (session 37): presentation that does not wait for the GPU. Private to the runtime (not seen by
 +// the generated code).
 +#pragma once
@@ -21101,6 +21190,9 @@ index 0000000..9f63f9b
 +int gsHwStereoMode();
 +void gsHwSetStereo(float vs00, float vs22, float vs32, float e, float wc);
 +bool gsHwStereoParams(float *p);
++// PES6_STEREOVIEW (stereoview/README.md): every presented picture, scaled to w x h, to fn as a BGRA CVPixelBufferRef
++void gsHwSetFrameSink(void (*fn)(void *cvpixelbuffer, void *user), void *user, int w, int h);
++bool gsHwFrameSink(void (**fn)(void *, void *), void **user, int *w, int *h);
 +// pes6-recomp (phase 2c, PES6_MENUS): whether the newest game frame was a 2D frame (no draw of ours: menus, results)
 +bool gsHwLastFrame2D();
 +// pes6-recomp (phase 2c options, docs/GAME_MENUS.md §10): PES6_MENUS_TEXT/_FILTER/_MIXED/_TEX/_TEX_DUMP as bits (1 crisp

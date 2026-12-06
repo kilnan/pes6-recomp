@@ -31,6 +31,10 @@ if(PES6_NATIVE_LAYER)
     # -ffp-contract=off: the host arithmetic copies the VU's separate multiply and add (no fused multiply-add)
     set_source_files_properties(runtime/pes6_native.cpp runtime/pes6_native_objects.cpp PROPERTIES COMPILE_OPTIONS "-O2;-ffp-contract=off")
 endif()
+# StereoView (stereoview/README.md, PES6_STEREOVIEW): the presented picture to a phone VR viewer over USB, head pose back
+enable_language(C)
+target_sources(pes6_headless PRIVATE runtime/pes6_stereoview.cpp ../stereoview/mac/sv_sender.c ../stereoview/mac/usbmux.c)
+target_link_libraries(pes6_headless PRIVATE "-framework VideoToolbox")
 target_include_directories(pes6_headless PRIVATE
     runtime
     "${PES6_ROOT}/work/gen"
