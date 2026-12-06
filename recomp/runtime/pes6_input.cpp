@@ -64,7 +64,7 @@ namespace pes6
                         }
                     }
                 }
-                else if (skipTitle && st[0] == 3u && st[1] >= 30u)
+                else if (skipTitle && st[0] == 3u && st[1] >= 4u) // (a press every 30 vblanks until the menus)
                     want = 1u << 3; // Start on "PRESS ANY BUTTON"
             }
             if (pressing && vb >= pressUntil)

@@ -183,6 +183,19 @@ namespace pes6
             const uint32_t pathPtr = *reinterpret_cast<uint32_t *>(rdram + ((base + 0x53D0F8u) & 0x01FFFFFCu));
             std::string name = guestString(rdram, pathPtr);
             std::fprintf(stderr, "[pes6:movie] vb%llu the game plays \"%s\"\n", (unsigned long long)rt->eeScheduler().currentVSyncTick(), name.c_str());
+            // PES6_SKIP_INTRO: the intro movie (before the menus, scene stack level 0 < 4) is skipped as without the switch
+            {
+                const char *skip = std::getenv("PES6_SKIP_INTRO");
+                uint32_t scene0 = 0;
+                std::memcpy(&scene0, rdram + 0x00510FD0u, 4);
+                if (skip && *skip && std::strcmp(skip, "0") != 0 && scene0 < 4u)
+                {
+                    std::fprintf(stderr, "[pes6:movie] skipped (PES6_SKIP_INTRO, scene %u)\n", scene0);
+                    SET_GPR_U32(ctx, 2, 0u);
+                    ctx->pc = GPR_U32(ctx, 31);
+                    return;
+                }
+            }
             // "cdrom0:\PES6PAL.PSS;1" -> "\PES6PAL.PSS"
             if (const size_t c = name.find(':'); c != std::string::npos)
                 name = name.substr(c + 1);

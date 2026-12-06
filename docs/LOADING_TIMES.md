@@ -74,3 +74,32 @@ Fix (28/11, first live test): without `PES6_SKIP_INTRO` the PAL 50/60 Hz dialog 
 it ran at turbo speed (the cursor raced) with the pads muted, so the game was stuck. Scene 1 is now excluded, and any turbo
 scene that stays unchanged for 2 s of wall time drops the turbo until the scene changes (`[pes6] load turbo: ... waits
 for input`), which also covers memory card prompts.
+
+## `PES6_SKIP_INTRO=title` with the user's settings (6/12)
+
+User report: with `PES6_SKIP_INTRO=title` (in `settings.txt`, panel "Skip the intro: to the menu") the app "goes through
+all the earlier screens, sped up". **The switch did reach the game** (the launcher exports `settings.txt`; the user's
+`play.log` has `skip intro: ... press Cross / logo ... ended / press Start`). What it did was what it was built for:
+press the buttons for the player and end each logo's display time; with `PES6_LOAD_TURBO=1` the boot runs at 300
+vblanks/s, so the screens fly by instead of disappearing. Where the time went in the user's log: game boot 0.6 s,
+PAL dialog 0.6 s (no turbo there), memory card + logos 4.3 s at turbo, then **the intro movie `PES6PAL.PSS` with
+`PES6_MOVIES=mac` waited 5.3 s for a button** (the skip only pressed buttons in the title scene, after the movie), title.
+
+Read from the code (scene 2 = `0x17AA60`, step 3 = `0x2D6860`): after the logos (title.ovl `0x900E20`, phases fade-in /
+shown / fade-out) the step waits for `0x901320` = logos done **and** `0x1B4570` (state machine `0x522890`: loads with
+`0x17F900` and `0x2D32A0`), the data loaded under the logos: a black screen for ~2 s at turbo, ~350 vblanks at 50 Hz.
+It is real loading, not a pause: jumping the scene stack past it would leave that data unloaded, so it is not jumped.
+
+Changes (only with `PES6_SKIP_INTRO`; port_check runs never set `PES6_MOVIES` or `PES6_LOAD_TURBO`):
+- the intro movie is skipped at once (`pes6_movies.cpp`: scene level 0 < 4), as without `PES6_MOVIES=mac`;
+- with `PES6_LOAD_TURBO` the turbo also runs in the PAL dialog (the skip answers it), and in scene 2 it waits 8 s of
+  wall time (not 2) before deciding a scene waits for the player: the memory card and the loads under the logos took
+  more than 2 s even at turbo, so the turbo dropped to 50 Hz in the middle of them;
+- `title`: Start pressed from the 4th frame of the title scene (was the 30th), one press every 30 vblanks.
+
+Measured (headless, real time, user settings subset, `work/cam3/intro.sh`): before (`intro1`, movie skip only) first
+scene → menu 8.5 s; after (`intro2`): **6.2 s** (PAL 0.12 s, memory card 2.0 s, logos + loads 2.1 s, title 1.0 s),
+process start → menu 10.1 s (1.3 s host start-up, 2.5 s of the game's own boot before its first scene). Turbo from the
+process start (tried, `intro3`) gained 0.15 s: dropped. Deterministic (`v7`, no turbo): menu at vb978 instead of vb2065;
+menus, a match, the pause camera menu, Quit Match and Save Option File on a copy of the card as before (option file
+byte-identical). What is left is bound by real work.

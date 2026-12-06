@@ -55,16 +55,24 @@ namespace pes6
     // and the host pads/keyboard read as released (ps2xPadHostMute: a key held would repeat for many guest frames); back
     // to normal in the title screen, the menus and the match. Scripted/override input (PES6_SKIP_INTRO, pad scripts)
     // still goes through.
+    static bool skipIntroOn()
+    {
+        static const bool on = [] {
+            const char *e = std::getenv("PES6_SKIP_INTRO");
+            return e && *e && std::strcmp(e, "0") != 0;
+        }();
+        return on;
+    }
     SceneHandler loadTurboHandler()
     {
         const char *t = std::getenv("PES6_LOAD_TURBO");
         if (!t || !*t || std::strcmp(t, "0") == 0)
             return nullptr;
+        static const double turboHz = [] {
+            const double hz = std::atof(std::getenv("PES6_LOAD_TURBO"));
+            return hz > 1.5 ? std::min(std::max(hz, 60.0), 2000.0) : 300.0;
+        }();
         return [](const SceneTick &tick) {
-            static const double turboHz = [] {
-                const double hz = std::atof(std::getenv("PES6_LOAD_TURBO"));
-                return hz > 1.5 ? std::min(std::max(hz, 60.0), 2000.0) : 300.0;
-            }();
             const uint32_t *st = tick.st;
             const uint64_t vb = tick.vb;
             static bool turbo = false;
@@ -83,12 +91,15 @@ namespace pes6
                 keyWall = nowKey;
                 stalled = false;
             }
-            else if (turbo && !stalled && std::chrono::duration<double>(nowKey - keyWall).count() > 2.0)
+            // (with PES6_SKIP_INTRO the boot scene 2 has long waits of its own, the memory card and the data loaded under
+            // the logos, 2-4 s of wall time even at the turbo rate: 8 s there before deciding it waits for the player)
+            else if (turbo && !stalled && std::chrono::duration<double>(nowKey - keyWall).count() > (skipIntroOn() && st[0] == 2u ? 8.0 : 2.0))
             {
                 stalled = true;
                 std::fprintf(stderr, "[pes6] load turbo: scene %u/%u/%u waits for input, back to normal\n", st[0], st[2], st[4]);
             }
-            const bool want = !stalled && ((st[0] <= 2u && st[0] != 1u) || st[0] == 9u);
+            // (with PES6_SKIP_INTRO the PAL dialog is answered for the player: turbo there too)
+            const bool want = !stalled && ((st[0] <= 2u && (st[0] != 1u || skipIntroOn())) || st[0] == 9u);
             if (want != turbo)
             {
                 turbo = want;
