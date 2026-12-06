@@ -49,11 +49,15 @@ static void pattern(uint8_t *px, int w, int h, int n, int mono)
             int r = 30, g = 30, b = 40;
             if (ex % 64 == 0 || y % 64 == 0)
                 r = g = b = 90; // grid
-            const float cx = ex - ew * 0.5f + (e == 0 ? 12.0f : -12.0f), cy = y - h * 0.5f; // a disc in front of the screen
+            const float cx = ex - ew * 0.5f + (e == 0 ? -40.0f : 40.0f), cy = y - h * 0.5f; // a disc in front: crossed disparity (left image shifted right); the grid is identical in both eyes = at infinity in a headset
             if (cx * cx + cy * cy < (h * 0.12f) * (h * 0.12f))
                 r = 230, g = 200, b = 40;
-            if (abs(ex - (n * 8) % ew) < 6)
-                r = 240, g = 60, b = 60; // moving bar
+            { // moving bar that also swings in depth: disparity 0 (at infinity) .. 80 px crossed (near), period 4 s
+                const float d = 40.0f * (1.0f - cosf((float)n * 6.2831853f / 240.0f));
+                const float bx = (float)((n * 4) % ew) + (e == 0 ? d * 0.5f : -d * 0.5f);
+                if (fabsf((float)ex - bx) < 6.0f && y > h / 6)
+                    r = 240, g = 60, b = 60;
+            }
             if (y < h / 12 && ex < ew / 6)
                 (e == 0 ? (b = 255) : (g = 255)); // eye marker: blue left, green right
             p[0] = (uint8_t)b, p[1] = (uint8_t)g, p[2] = (uint8_t)r, p[3] = 255;
@@ -114,6 +118,8 @@ typedef struct
     int pair_at;
     int running;
     uint64_t recv_us;
+    int layout, configs; // (the newest CONFIG's layout; layout changes are logged)
+    int pair_sbs;        // --pair-sbs N: the pair of --pair-at taken N pictures after the stream first turns side by side
 } rx;
 
 static void rx_send(rx *r, uint16_t type, const void *p, uint32_t n)
@@ -217,6 +223,13 @@ static void on_config(rx *r, const uint8_t *p, uint32_t n)
         ptrs[i] = p + off + 4, lens[i] = l, off += 4 + l;
     }
     (void)n;
+    if (r->configs++ && (int)c->layout != r->layout)
+    {
+        fprintf(stderr, "[sv_test] layout -> %s at picture %d\n", c->layout == SV_LAYOUT_SBS ? "sbs" : "mono", r->decoded);
+        if (c->layout == SV_LAYOUT_SBS && r->pair_sbs > 0 && r->pair_at <= 0)
+            r->pair_at = r->decoded + r->pair_sbs;
+    }
+    r->layout = (int)c->layout;
     CMVideoFormatDescriptionRef fmt = NULL;
     OSStatus st = c->codec == SV_CODEC_HEVC ? CMVideoFormatDescriptionCreateFromHEVCParameterSets(NULL, c->nsets, ptrs, lens, 4, NULL, &fmt)
                                             : CMVideoFormatDescriptionCreateFromH264ParameterSets(NULL, c->nsets, ptrs, lens, 4, &fmt);
@@ -272,6 +285,7 @@ static int cmd_recv(int argc, char **argv)
     r.png_at = atoi(arg_s(argc, argv, "--png-at", "30"));
     r.yaw2 = (float)atof(arg_s(argc, argv, "--yaw2", "0")) / 57.2958f;
     r.pair_at = atoi(arg_s(argc, argv, "--pair-at", "0")); // (writes <png>.a.png at frame N, switches to --yaw2, <png>.b.png at N+8)
+    r.pair_sbs = atoi(arg_s(argc, argv, "--pair-sbs", "0")); // (or N pictures after the stream first turns side by side)
     r.png_every = atoi(arg_s(argc, argv, "--png-every", "0")); // (rewrite the PNG every N frames: the last one stays)
     r.yaw = (float)atof(arg_s(argc, argv, "--yaw", "0")) / 57.2958f;
     r.pitch = (float)atof(arg_s(argc, argv, "--pitch", "0")) / 57.2958f;

@@ -49,6 +49,8 @@ int sv_connected(sv_ctx *s);
 int sv_send_frame_bgra(sv_ctx *s, const void *bgra, int width, int height, size_t stride, const sv_pose *pose);
 /* Same with a CVPixelBufferRef (BGRA or 420 biplanar), retained while encoding. */
 int sv_send_frame_pixbuf(sv_ctx *s, void *cvpixelbuffer, const sv_pose *pose);
+/* The layout of the pictures sent from now on (SV_LAYOUT_SBS / SV_LAYOUT_MONO); a change starts with a keyframe. */
+void sv_set_layout(sv_ctx *s, int layout);
 /* Latest head pose; returns 0 if none was received on the current connection. */
 int sv_get_head_pose(sv_ctx *s, sv_pose *out);
 /* The phone's HELLO; returns 0 before it arrived. */

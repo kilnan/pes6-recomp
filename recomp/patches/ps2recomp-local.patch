@@ -10517,10 +10517,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..02c2185
+index 0000000..290401d
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2285 @@
+@@ -0,0 +1,2291 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -10630,9 +10630,14 @@ index 0000000..02c2185
 +    // 60 Hz latch of the newest finished snapshot
 +    {
 +        const char *l = std::getenv("PES6_LOWLAT");
-+        m_lowlat = !m_interp && l && std::strcmp(l, "0") != 0 && m_kPresentHiT;
-+        if (l && std::strcmp(l, "0") != 0)
-+            std::fprintf(stderr, "[lowlat] PES6_LOWLAT: %s\n", m_lowlat ? "on" : m_interp ? "off (PES6_INTERP has its own presentation)" : "off");
++        // PES6_STEREOVIEW (the phone viewer) needs this presenter: its eye views (PES6_STEREO, our target) and the frame
++        // sink live here, not in the window loop; so it turns low latency on unless PES6_LOWLAT=0 says otherwise
++        const char *sv = std::getenv("PES6_STEREOVIEW");
++        const bool forSv = !l && sv && *sv && std::strcmp(sv, "0") != 0;
++        m_lowlat = !m_interp && ((l && std::strcmp(l, "0") != 0) || forSv) && m_kPresentHiT;
++        if ((l && std::strcmp(l, "0") != 0) || forSv)
++            std::fprintf(stderr, "[lowlat] PES6_LOWLAT: %s%s\n", m_lowlat ? "on" : m_interp ? "off (PES6_INTERP has its own presentation)" : "off",
++                         forSv && m_lowlat ? " (for PES6_STEREOVIEW)" : "");
 +    }
 +    m_present = m_interp || m_lowlat;
 +    if (m_present)
@@ -11645,7 +11650,7 @@ index 0000000..02c2185
 +    [se drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 +    [se endEncoding];
 +    finalDumpOutput(cmd, dt, m_lastFrameVb.load());
-+    frameSinkOutput(cmd, dt);
++    frameSinkOutput(cmd, dt, 0); // (a movie: flat)
 +    if (d)
 +        [cmd presentDrawable:d];
 +    CVMetalTextureRef keepCt = ct;
@@ -11994,7 +11999,7 @@ index 0000000..02c2185
 +        finalDumpOutput(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        flightRecord(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        edgeWatch(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
-+        frameSinkOutput(cmd, dt);
++        frameSinkOutput(cmd, dt, m_otStereoPipe && gsHwStereoMode() == 1 && m_statStereoLast ? kGsHwSinkSbs : 0); // (menus, 2D frames, GS pictures: flat)
 +        if (d)
 +            [cmd presentDrawable:d];
 +        const double encMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
@@ -12561,15 +12566,16 @@ index 0000000..02c2185
 +// of luma; picture B between A and C is a spike when many blocks change A->B and B->C but few A->C. Each spike is
 +// logged ([edgewatch] ...); the first 10 are written as PNG strips (A B C left band | A B C right band, with h tags).
 +// PES6_STEREOVIEW (stereoview/README.md): the presented picture, scaled into a pooled IOSurface pixel buffer, to the sink
-+// registered with gsHwSetFrameSink (the game side streams it to a phone viewer); skipped while the previous two are pending
++// registered with gsHwSetFrameSink (the game side streams it to a phone viewer); skipped while the previous two are pending.
++// flags: kGsHwSinkSbs when the picture is the two eye views side by side (PES6_STEREO=sbs drew them), else it is flat
 +CVPixelBufferPoolRef m_sinkPool = nullptr;
 +CVMetalTextureCacheRef m_sinkCache = nullptr;
 +id<MTLRenderPipelineState> m_sinkPipe = nil;
 +int m_sinkW = 0, m_sinkH = 0;
 +std::atomic<int> m_sinkPending{0};
-+void frameSinkOutput(id<MTLCommandBuffer> cmd, id<MTLTexture> dt)
++void frameSinkOutput(id<MTLCommandBuffer> cmd, id<MTLTexture> dt, int flags)
 +{
-+    void (*fn)(void *, void *) = nullptr;
++    void (*fn)(void *, int, void *) = nullptr;
 +    void *user = nullptr;
 +    int w = 0, h = 0;
 +    if (!dt || !gsHwFrameSink(&fn, &user, &w, &h) || m_sinkPending.load() >= 2)
@@ -12624,7 +12630,7 @@ index 0000000..02c2185
 +    m_sinkPending.fetch_add(1);
 +    std::atomic<int> *pending = &m_sinkPending;
 +    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-+      fn(pb, user);
++      fn(pb, flags, user);
 +      CFRelease(ct);
 +      CVPixelBufferRelease(pb);
 +      pending->fetch_sub(1);
@@ -12917,10 +12923,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..49f02df
+index 0000000..648a71e
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,5552 @@
+@@ -0,0 +1,5590 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -13075,19 +13081,57 @@ index 0000000..49f02df
 +// pes6-recomp (PES6_STEREOVIEW, stereoview/README.md): a copy of every presented picture, scaled to w x h, handed to a
 +// sink as a BGRA CVPixelBuffer (IOSurface, ready for VideoToolbox) when the GPU is done with it. No sink: nothing done.
 +static std::mutex g_pes6SinkMutex;
-+static void (*g_pes6SinkFn)(void *, void *) = nullptr;
++static void (*g_pes6SinkFn)(void *, int, void *) = nullptr;
 +static void *g_pes6SinkUser = nullptr;
 +static int g_pes6SinkW = 0, g_pes6SinkH = 0;
-+void gsHwSetFrameSink(void (*fn)(void *cvpixelbuffer, void *user), void *user, int w, int h)
++void gsHwSetFrameSink(void (*fn)(void *cvpixelbuffer, int flags, void *user), void *user, int w, int h)
 +{
 +    std::lock_guard<std::mutex> lk(g_pes6SinkMutex);
 +    g_pes6SinkFn = fn, g_pes6SinkUser = user, g_pes6SinkW = w, g_pes6SinkH = h;
 +}
-+bool gsHwFrameSink(void (**fn)(void *, void *), void **user, int *w, int *h)
++bool gsHwFrameSink(void (**fn)(void *, int, void *), void **user, int *w, int *h)
 +{
 +    std::lock_guard<std::mutex> lk(g_pes6SinkMutex);
 +    *fn = g_pes6SinkFn, *user = g_pes6SinkUser, *w = g_pes6SinkW, *h = g_pes6SinkH;
 +    return g_pes6SinkFn != nullptr && g_pes6SinkW > 0 && g_pes6SinkH > 0;
++}
++// the window loop's picture (raylib presentation, ps2_runtime.cpp UploadHiResFrame): RGBA rows -> a BGRA pixel buffer
++// of the same size, flat (no eye views without our presenter)
++void gsHwFrameSinkPixels(const uint8_t *rgba, uint32_t w, uint32_t h)
++{
++    void (*fn)(void *, int, void *) = nullptr;
++    void *user = nullptr;
++    int sw = 0, sh = 0;
++    if (!rgba || w < 16u || h < 16u || !gsHwFrameSink(&fn, &user, &sw, &sh))
++        return;
++    static CVPixelBufferPoolRef pool = nullptr;
++    static uint32_t pw = 0, ph = 0;
++    if (!pool || pw != w || ph != h)
++    {
++        if (pool)
++            CVPixelBufferPoolRelease(pool);
++        pool = nullptr;
++        NSDictionary *attrs = @{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA), (id)kCVPixelBufferWidthKey : @(w & ~1u),
++                                (id)kCVPixelBufferHeightKey : @(h & ~1u), (id)kCVPixelBufferIOSurfacePropertiesKey : @{}};
++        CVPixelBufferPoolCreate(kCFAllocatorDefault, nullptr, (__bridge CFDictionaryRef)attrs, &pool);
++        pw = w, ph = h;
++    }
++    CVPixelBufferRef pb = nullptr;
++    if (!pool || CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pb) != kCVReturnSuccess)
++        return;
++    CVPixelBufferLockBaseAddress(pb, 0);
++    uint8_t *d = static_cast<uint8_t *>(CVPixelBufferGetBaseAddress(pb));
++    const size_t ds = CVPixelBufferGetBytesPerRow(pb), ow = CVPixelBufferGetWidth(pb), oh = CVPixelBufferGetHeight(pb);
++    for (size_t y = 0; y < oh; ++y)
++    {
++        const uint8_t *s = rgba + y * size_t(w) * 4u;
++        uint8_t *o = d + y * ds;
++        for (size_t x = 0; x < ow; ++x, s += 4, o += 4)
++            o[0] = s[2], o[1] = s[1], o[2] = s[0], o[3] = 255;
++    }
++    CVPixelBufferUnlockBaseAddress(pb, 0);
++    fn(pb, 0, user);
++    CVPixelBufferRelease(pb);
 +}
 +// pes6-recomp (phase 2c): set by the renderer at each copy to the display (FastRenderer::menuMark), read by the game
 +// side (recomp/runtime/pes6_menus.cpp) to anchor the 2D objects of the scenes that mix 2D and 3D frames only in 2D ones
@@ -21122,10 +21166,10 @@ index 0000000..5c28cd8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
 new file mode 100644
-index 0000000..4516c03
+index 0000000..1bea966
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,88 @@
 +// pes6-recomp patch (session 37): presentation that does not wait for the GPU. Private to the runtime (not seen by
 +// the generated code).
 +#pragma once
@@ -21190,9 +21234,14 @@ index 0000000..4516c03
 +int gsHwStereoMode();
 +void gsHwSetStereo(float vs00, float vs22, float vs32, float e, float wc);
 +bool gsHwStereoParams(float *p);
-+// PES6_STEREOVIEW (stereoview/README.md): every presented picture, scaled to w x h, to fn as a BGRA CVPixelBufferRef
-+void gsHwSetFrameSink(void (*fn)(void *cvpixelbuffer, void *user), void *user, int w, int h);
-+bool gsHwFrameSink(void (**fn)(void *, void *), void **user, int *w, int *h);
++// PES6_STEREOVIEW (stereoview/README.md): every presented picture, scaled to w x h, to fn as a BGRA CVPixelBufferRef;
++// flags bit 0 (kGsHwSinkSbs) = the picture is side by side (two eye views), else flat (menus, movies, GS pictures).
++// gsHwFrameSinkPixels: the window loop's own presentation (no PES6_INTERP / PES6_LOWLAT presenter) hands its RGBA
++// picture there; it is copied into a pixel buffer of its own size and passed on flat
++constexpr int kGsHwSinkSbs = 1;
++void gsHwSetFrameSink(void (*fn)(void *cvpixelbuffer, int flags, void *user), void *user, int w, int h);
++bool gsHwFrameSink(void (**fn)(void *, int, void *), void **user, int *w, int *h);
++void gsHwFrameSinkPixels(const uint8_t *rgba, uint32_t w, uint32_t h);
 +// pes6-recomp (phase 2c, PES6_MENUS): whether the newest game frame was a 2D frame (no draw of ours: menus, results)
 +bool gsHwLastFrame2D();
 +// pes6-recomp (phase 2c options, docs/GAME_MENUS.md §10): PES6_MENUS_TEXT/_FILTER/_MIXED/_TEX/_TEX_DUMP as bits (1 crisp
@@ -27919,7 +27968,7 @@ index 0000000..830ece8
 +}
 +} // namespace present_post
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..697f090 100644
+index 45cb9d2..a7c7f93 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,9 @@
@@ -28014,7 +28063,7 @@ index 45cb9d2..697f090 100644
              if (!first)
              {
                  oss << " -> ";
-@@ -373,6 +368,92 @@ namespace
+@@ -373,6 +368,93 @@ namespace
      }
  }
  
@@ -28098,6 +28147,7 @@ index 45cb9d2..697f090 100644
 +        UpdateTexture(g_hiTex, px.data());
 +        present_post::notePixels(g_hiTex.id, px.data(), w * 4u);
 +        lastSerial = serial;
++        gsHwFrameSinkPixels(px.data(), w, h); // pes6-recomp (PES6_STEREOVIEW): the picture to the phone viewer, flat
 +    }
 +    g_hiTexW = w;
 +    g_hiTexH = h;
@@ -28107,7 +28157,7 @@ index 45cb9d2..697f090 100644
  static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-@@ -390,7 +471,13 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -390,7 +472,13 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      const bool needsLatch = !s_hasLatchedInitialFrame || currentTick != s_lastPresentationTick;
      if (needsLatch)
      {
@@ -28121,7 +28171,7 @@ index 45cb9d2..697f090 100644
          s_lastPresentationTick = currentTick;
          s_hasLatchedInitialFrame = true;
      }
-@@ -471,12 +558,18 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -471,12 +559,18 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          }
      }
  
@@ -28140,7 +28190,7 @@ index 45cb9d2..697f090 100644
  PS2Runtime::PS2Runtime()
  {
      m_iopHost = std::make_unique<PS2IopHostAdapter>(*this);
-@@ -612,6 +705,7 @@ void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
+@@ -612,6 +706,7 @@ void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
  
  void PS2Runtime::resetIop()
  {
@@ -28148,7 +28198,7 @@ index 45cb9d2..697f090 100644
      m_iopSubsystem->reset();
  }
  
-@@ -668,42 +762,95 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -668,42 +763,95 @@ bool PS2Runtime::syncCoreSubsystems()
      m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
                                      { m_gs.processGIFPacket(data, size); });
      m_memory.setGifArbiter(&m_gifArbiter);
@@ -28260,7 +28310,7 @@ index 45cb9d2..697f090 100644
      resetIop();
      m_vu0.reset();
      m_vu1.reset();
-@@ -728,6 +875,12 @@ bool PS2Runtime::initialize(const char *title)
+@@ -728,6 +876,12 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to bind runtime core subsystems" << std::endl;
              return false;
          }
@@ -28273,7 +28323,7 @@ index 45cb9d2..697f090 100644
  #if defined(PLATFORM_VITA)
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
  #else
-@@ -1002,6 +1155,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1002,6 +1156,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
      }
  
      m_iopSubsystem->reset();
@@ -28281,7 +28331,7 @@ index 45cb9d2..697f090 100644
  
      ps2_game_overrides::applyMatching(*this,
                                        elfPath,
-@@ -1134,19 +1288,10 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1134,19 +1289,10 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
      }
  }
  
@@ -28304,7 +28354,7 @@ index 45cb9d2..697f090 100644
  
      std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
                << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
-@@ -1342,7 +1487,7 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+@@ -1342,7 +1488,7 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
      }
  }
  
@@ -28313,7 +28363,7 @@ index 45cb9d2..697f090 100644
                                       R5900Context *ctx,
                                       uint32_t targetPc,
                                       uint32_t sourcePc,
-@@ -1411,6 +1556,37 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1411,6 +1557,37 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      return ctx->pc == fallthroughPc;
  }
  
@@ -28351,7 +28401,7 @@ index 45cb9d2..697f090 100644
  void PS2Runtime::SignalException(R5900Context *ctx, PS2Exception exception)
  {
      if (exception == EXCEPTION_INTEGER_OVERFLOW)
-@@ -1975,6 +2151,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
+@@ -1975,6 +2152,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
      return m_guestHeapConfigured ? m_guestHeapLimit : m_guestHeapSuggestedBase;
  }
  
@@ -28376,7 +28426,7 @@ index 45cb9d2..697f090 100644
  uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
  {
      if (size == 0u)
-@@ -2209,7 +2403,7 @@ void PS2Runtime::postEeEvent(EeEvent event)
+@@ -2209,7 +2404,7 @@ void PS2Runtime::postEeEvent(EeEvent event)
      m_eeScheduler->postEvent(event);
  }
  
@@ -28385,7 +28435,7 @@ index 45cb9d2..697f090 100644
  {
      return m_eeScheduler->checkpointDue(cycles);
  }
-@@ -2339,6 +2533,193 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
+@@ -2339,6 +2534,193 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
      raiseCop0Exception(ctx, EXCEPTION_INTEGER_OVERFLOW);
  }
  
@@ -28579,7 +28629,7 @@ index 45cb9d2..697f090 100644
  void PS2Runtime::run()
  {
      m_stopRequested.store(false, std::memory_order_relaxed);
-@@ -2357,6 +2738,317 @@ void PS2Runtime::run()
+@@ -2357,6 +2739,331 @@ void PS2Runtime::run()
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
@@ -28773,6 +28823,20 @@ index 45cb9d2..697f090 100644
 +                    g_presentStats.add(PresentStats::Latch, std::chrono::duration<double, std::milli>(t1 - t0).count());
 +                    g_presentStats.add(PresentStats::Copy, msSince(t1));
 +                    ++g_presentStats.latches;
++                    // pes6-recomp (PES6_STEREOVIEW without our presenter): the window loop's picture to the sink, as
++                    // UploadHiResFrame does (tests of that path)
++                    void (*sinkFn)(void *, int, void *) = nullptr;
++                    void *sinkUser = nullptr;
++                    int sinkW = 0, sinkH = 0;
++                    static uint64_t sinkSerial = ~0ull;
++                    static std::vector<uint8_t> sinkPx;
++                    uint32_t sw = 0u, sh = 0u;
++                    uint64_t serial = 0;
++                    if (gsHwScale() > 1u && gsHwFrameSink(&sinkFn, &sinkUser, &sinkW, &sinkH) && gsHwHiResFrame(sinkPx, sw, sh, &serial) && serial != sinkSerial)
++                    {
++                        sinkSerial = serial;
++                        gsHwFrameSinkPixels(sinkPx.data(), sw, sh);
++                    }
 +                }
 +                ++g_presentStats.loops;
 +                g_presentStats.report(tick);
@@ -28897,7 +28961,7 @@ index 45cb9d2..697f090 100644
      // A blank image to use as a framebuffer
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
-@@ -2386,6 +3078,25 @@ void PS2Runtime::run()
+@@ -2386,6 +3093,25 @@ void PS2Runtime::run()
          gameThreadFinished.store(true, std::memory_order_release); });
  
      uint64_t tick = 0;
@@ -28923,7 +28987,7 @@ index 45cb9d2..697f090 100644
      while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
      {
          PS2_IF_AGRESSIVE_LOGS({
-@@ -2422,16 +3133,44 @@ void PS2Runtime::run()
+@@ -2422,16 +3148,44 @@ void PS2Runtime::run()
          });
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
@@ -28971,7 +29035,7 @@ index 45cb9d2..697f090 100644
          const float dstHeight = srcHeight * scale;
          const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
          const Rectangle dstRect{
-@@ -2439,12 +3178,42 @@ void PS2Runtime::run()
+@@ -2439,12 +3193,42 @@ void PS2Runtime::run()
              (screenHeight - dstHeight) * 0.5f,
              dstWidth,
              dstHeight};

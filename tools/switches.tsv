@@ -48,7 +48,9 @@ PES6_CAM_P3_HEIGHT	utente	430	Con player3rd: altezza dell'occhio, unità del gio
 PES6_CAM_P3_LAG	utente	0,3	Con player3rd: costante di tempo dello smorzamento, secondi (0 = nessuno).
 PES6_CAM_RAMP	prova	12	Con PES6_CAM: immagini per passare dalla camera del gioco alla nostra dopo un taglio (1 = subito).
 PES6_CAM_STADIUM	prova	1	Con PES6_CAM: mentre la nostra camera è accesa le parti dello stadio che il gioco nasconde secondo dove guarda la sua camera (0x20E3A0) restano visibili; `=0` come il gioco (docs/GAME_CAMERA.md §7).
-PES6_CAM_STICK	prova	acceso	Con player3rd/player1st: la levetta segue la camera (quarto 0x59274A dato ai comandi del pad 0x99E470: su = verso la porta attaccata); `=0` resta quella della camera del gioco.
+PES6_CAM_STICK	utente	acceso (prima persona: nel riferimento del giocatore)	Con player3rd/player1st: la levetta segue la camera (quarto 0x59274A dato ai comandi del pad 0x99E470: su = verso la porta attaccata); in prima persona, a gioco in corso, la levetta del pad del giocatore seguito è girata in più verso la direzione del corpo (su = avanti per il giocatore, riferimento fissato mentre la levetta è tenuta; 0x99EDE0, docs/GAME_CAMERA.md §11.1); `=goal` in prima persona resta verso la porta attaccata; `=0` resta quella della camera del gioco.
+PES6_CAM_STICK_LOG	diagnostica	spento	Con la levetta nel riferimento del giocatore: righe [pes6:stick] (angolo e forza grezzi delle due levette, corpo, riferimento, rotazione) ogni 50 tick con la levetta mossa; `=2` ogni 5.
+PES6_CAM_STICK_STEER	utente	0,6	Con PES6_CAM=player1st e la levetta nel riferimento del giocatore: costante di tempo (s) con cui il riferimento segue il corpo mentre la levetta è tenuta entro 30° da "su" (sterzare); `=0` il riferimento resta quello del momento in cui la levetta è stata spinta (GAME_CAMERA.md §11.1).
 PES6_CONFIG_PANEL	utente	acceso	In settings.txt: `=0` non mostra il pannello delle impostazioni all'avvio (Option lo riapre).
 PES6_DISPLAY_FILL	prova	acceso (con PES6_OWN_TARGET e PES6_WIDE)	`=0`: la copia al display torna a essere disegnata dal GS (un frame vuoto) invece di ricevere la nostra immagine; con 0 il fermo immagine dopo l'ingresso è nero (docs/GS_OFF.md §4).
 PES6_EDGE_WATCH	diagnostica	spento	`=<dir>`: cerca picchi di sfarfallio sui bordi laterali dell'immagine, li logga e salva i primi come PNG.
@@ -74,6 +76,12 @@ PES6_GS_READBACK_DUMP	diagnostica	spento	Fase 2e: `=<file>` accoda ogni lettura 
 PES6_GS_RECORD_SCENE	diagnostica	spento	`=<scena>[.<liv1>][+<vblank>]`: con PS2X_GS_RECORD_START=armed avvia la registrazione GS a quella scena.
 PES6_GS_RENDERER	utente	exact (app: fast)	Renderer GS: `fast` (stile PCSX2, buffer in texture GPU) o `exact` (riferimento, più lento).
 PES6_HARNESS_BUILD	prova	work/harness-build	play.sh: cartella di build dell'harness da usare (es. una build di prova).
+PES6_HEADLOOK	utente	comfort	Con PES6_STEREOVIEW in prima persona, quanto la testa gira lo sguardo: `=comfort` lo sguardo segue il corpo e la testa aggiunge uno scostamento ridotto (PES6_HEADLOOK_GAIN, _DEADZONE, _MAX, _PITCH, _RECENTER); `=free` la testa gira lo sguardo 1:1 rispetto al corpo (com'era); `=off` la testa è ignorata (docs/GAME_CAMERA.md §11.2).
+PES6_HEADLOOK_DEADZONE	utente	5	Con PES6_HEADLOOK=comfort: gradi di imbardata della testa che non girano lo sguardo.
+PES6_HEADLOOK_GAIN	utente	0,5	Con PES6_HEADLOOK=comfort: frazione dell'imbardata della testa (oltre la zona morta) che gira lo sguardo (0–2).
+PES6_HEADLOOK_MAX	utente	45	Con PES6_HEADLOOK=comfort: di quanto al massimo lo sguardo si scosta dal corpo, gradi (limite morbido).
+PES6_HEADLOOK_PITCH	utente	1	Con PES6_HEADLOOK=comfort: fattore sul beccheggio della testa (guardare in basso verso la palla).
+PES6_HEADLOOK_RECENTER	utente	0 (spento)	Con PES6_HEADLOOK=comfort: secondi con cui il "diritto davanti" della testa segue lentamente dove la testa punta (ricentratura automatica); 0 = solo il doppio tocco sul telefono.
 PES6_HUD	utente	spento (consigliato: own)	`=own` (settings.txt): HUD della partita fatto da noi dai dati del gioco (cronometro, punteggio, radar) con le texture del gioco, ogni quad ancorato al formato largo; il menu di pausa torna nel 4:3 centrale (docs/GAME_HUD.md §9).
 PES6_HUD_CHECK	diagnostica	spento	Controllore dell'HUD: quad del gioco contro quelli fatti da HudState, righe `[pes6:hud] check` (anche senza `PES6_HUD=own`).
 PES6_HUD_DUMP	diagnostica	spento	`=<vb>`: scrive nel log il pacchetto delle due liste dell'HUD al primo frame di partita da quel vblank.
@@ -110,10 +118,10 @@ PES6_LEAN_SPRITE_SHIFT	prova	-0.5	Spostamento delle coordinate texture degli spr
 PES6_LEAN_WHY	diagnostica	spento	Logga perché un draw non passa sul percorso lean.
 PES6_LEAN_ZSTATS	diagnostica	spento	Contatori dei frammenti lean con test Z (shader compilato con LEAN_ZSTATS).
 PES6_LOAD_TURBO	utente	spento	Caricamenti veloci: avvio e caricamento della partita accelerati, audio muto.
-PES6_LOCK	prova	spento	`=<pad>:<squadra>:<posto>[,...]`: blocca il cursore di un pad umano su un giocatore (prototipo undici umani).
+PES6_LOCK	utente	spento	`=<pad>:<squadra>:<posto>[,...]`: blocca il cursore di un pad umano su un giocatore (niente cambi automatici né con L1) a gioco in corso; `=<pad>:<posto>` la squadra del cursore; `=<pad>:auto` il giocatore sotto il cursore quando inizia il gioco (chi batte il calcio d'inizio), per tutta la partita. Sulle palle ferme il gioco sposta il cursore sul battitore e il blocco torna alla ripresa del gioco; le camere vicine seguono il giocatore bloccato (il battitore se è il cursore del pad alla palla). Pannello «Controlla un solo giocatore» = `0:auto` (docs/ELEVEN_HUMANS.md, GAME_CAMERA.md §11.3).
 PES6_LOCK_ALWAYS	prova	spento	Con PES6_LOCK: blocca anche durante i calci piazzati.
 PES6_LOCK_CLAIM	prova	spento	Con PES6_LOCK: crea il cursore per un pad che il menu del gioco non ha messo in partita.
-PES6_LOWLAT	utente	spento	Bassa latenza: ogni immagine va sullo schermo appena disegnata, alla frequenza dello schermo.
+PES6_LOWLAT	utente	spento (acceso da PES6_STEREOVIEW)	Bassa latenza: ogni immagine va sullo schermo appena disegnata, alla frequenza dello schermo. Con PES6_STEREOVIEW e senza PES6_INTERP si accende da sola (le viste per occhio e l'invio al telefono sono in quel presentatore); `=0` lo impedisce.
 PES6_MENUS	utente	spento (prova: own)	`=own` (settings.txt): menu e schermate 2D (title, memory card, selezione squadre, formazione, opzioni) disegnati nel nostro target in formato largo, ogni oggetto 2D ancorato dal gioco (sfondi allargati, pannelli ai lati o al centro); richiede PES6_OWN_TARGET (docs/GAME_MENUS.md §9).
 PES6_MENUS_CHECK	diagnostica	spento	`=<n>`: ogni n immagini 2D, nostro target contro immagine GS pixel per pixel (4:3, PES6_OT_MAXH = altezza del frame, PS2X_GS_SCALE=1): righe `[own:menus] check`.
 PES6_MENUS_CHECK_DUMP	diagnostica	spento	`=<dir>`: con PES6_MENUS_CHECK, le prime 3 immagini con più dell'1% di pixel diversi (nostra, GS, differenza ×4; mezza risoluzione).
@@ -200,13 +208,13 @@ PES6_STATE_MATCHREL	diagnostica	spento	Le finestre di PES6_STATE_* contano i fra
 PES6_STATE_POKE	diagnostica	spento	`=<da>:<a>:<addr>:<1/2/4/f>:<valore>[;...]`: scrive un valore a ogni inizio frame (esperimenti).
 PES6_STATE_RAMDUMP	diagnostica	spento	`=<dir>,<da>,<a>,<ogni>[,<burst>]`: immagini gzip della RAM agli inizi frame.
 PES6_STEREO	utente	spento	`=sbs` (affiancato, metà larghezza) / `=anaglyph` (rosso-ciano): 3D stereoscopico, le due viste ricavate dal colore e dalla profondità del nostro target (deformazione con la profondità, nel presentatore); HUD e menu sul piano dello schermo. Serve il target nostro (PES6_OWN_TARGET con PES6_INTERP o PES6_LOWLAT) (docs/GAME_CAMERA.md §9).
+PES6_STEREOVIEW	utente	spento	`=1`: l'immagine presentata va all'app iPhone StereoView in un visore per telefono, via cavo USB (usbmuxd): affiancata con PES6_STEREO=sbs, piatta (schermo virtuale) per menu, filmati e immagini senza viste per occhio; accende PES6_LOWLAT se PES6_INTERP è spento. La posa della testa torna indietro e in prima persona (PES6_CAM=player1st) gira lo sguardo rispetto al corpo (PES6_HEADLOOK) (stereoview/README.md, docs/GAME_CAMERA.md §10-§11).
+PES6_STEREOVIEW_HOST	diagnostica	spento	Con PES6_STEREOVIEW: prova anche questo host via TCP dopo l'USB (test: `127.0.0.1` con `stereoview/mac` `sv_test recv`, o l'app nel simulatore).
+PES6_STEREOVIEW_SIZE	utente	1920x1080	Con PES6_STEREOVIEW: dimensione dell'immagine inviata al telefono (`<w>x<h>`).
 PES6_STEREO_CONV	utente	4,5 m / 4 m (camere vicine), il bersaglio (altre)	Con PES6_STEREO: distanza della parallasse zero (il piano dello schermo), metri: più vicino esce dallo schermo, più lontano sta dietro.
 PES6_STEREO_DEPTH	utente	2	Con PES6_STEREO: distanza fra le due viste all'infinito, in % della larghezza dell'immagine (la profondità percepita, uguale con ogni camera).
 PES6_STEREO_IPD	prova	spento	Con PES6_STEREO: distanza vera fra gli occhi in metri al posto di PES6_STEREO_DEPTH (ortostereo, per un visore il cui campo visivo è quello della camera).
 PES6_STEREO_MAXDISP	prova	0,0125	Con PES6_STEREO: spostamento massimo di ciascun occhio, frazione della larghezza (0,0125 = 2,5% fra gli occhi): limita quanto escono le cose vicine.
-PES6_STEREOVIEW	utente	spento	`=1`: l'immagine presentata (affiancata con PES6_STEREO=sbs) va all'app iPhone StereoView in un visore per telefono, via cavo USB (usbmuxd); la posa della testa torna indietro e in prima persona (PES6_CAM=player1st) gira lo sguardo rispetto al corpo (stereoview/README.md, docs/GAME_CAMERA.md §10).
-PES6_STEREOVIEW_HOST	diagnostica	spento	Con PES6_STEREOVIEW: prova anche questo host via TCP dopo l'USB (test: `127.0.0.1` con `stereoview/mac` `sv_test recv`, o l'app nel simulatore).
-PES6_STEREOVIEW_SIZE	utente	1920x1080	Con PES6_STEREOVIEW: dimensione dell'immagine inviata al telefono (`<w>x<h>`).
 PES6_TEX_DEDUP	prova	spento	`=1` evita la scrittura CPU degli upload identici con pagine intatte. Mantiene l'ordine degli upload, l'invalidazione delle texture e le copie GPU per i piani ×N. `=verify` esegue le scritture e confronta le pagine (righe [gs:dedup]).
 PES6_TEX_DUMP	diagnostica	spento	`=<dir>`: salva una volta ogni texture usata dal nostro renderer come <hash>.png (texture pack).
 PES6_TEX_NATIVE	prova	acceso	Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove. `=0`: come prima (docs/GS_OFF.md §9).

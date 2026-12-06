@@ -50,6 +50,8 @@ namespace pes6
     // pes6_input.cpp
     SceneHandler skipIntroHandler();                 // PES6_SKIP_INTRO (nullptr when off)
     void installLock(PS2Runtime &runtime);           // PES6_LOCK, when game.ovl is activated (pes6_images.cpp)
+    int lockFollowPlayer(const uint8_t *rdram, float ballX, float ballZ); // the locked player for the close cameras (-1 none)
+    int lockPad();                                   // the first lock's pad (-1 none)
 
     // pes6_probes.cpp
     void installProbes(PS2Runtime &runtime);         // PES6_PROBE=hexaddr,hexaddr,...

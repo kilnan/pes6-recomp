@@ -42,15 +42,24 @@ Needs a build of `PES 6.app` that includes StereoView (the next app update). Eit
 PES6_STEREO=sbs
 PES6_STEREOVIEW=1
 PES6_CAM=player1st
+PES6_LOCK=0:auto
 ```
 
-or start it once from Terminal: `PES6_STEREO=sbs PES6_STEREOVIEW=1 PES6_CAM=player1st "PES 6.app/Contents/MacOS/PES6"`.
+(in the panel: Grafica → "3D stereoscopico" = Affiancato, "Visore iPhone" = Acceso, "Telecamera della partita" = Prima
+persona; Controlli → "Controlla un solo giocatore" = Sì), or start it once from Terminal:
+`PES6_STEREO=sbs PES6_STEREOVIEW=1 PES6_CAM=player1st PES6_LOCK=0:auto "PES 6.app/Contents/MacOS/PES6"`.
 
 - `PES6_STEREO=sbs` makes the side-by-side picture (docs/GAME_CAMERA.md §9); `PES6_STEREOVIEW=1` streams the
-  presented picture (1920×1080 by default, `PES6_STEREOVIEW_SIZE=WxH`) to the phone.
+  presented picture (1920×1080 by default, `PES6_STEREOVIEW_SIZE=WxH`) to the phone. It needs the low-latency or the
+  in-between-frames presenter and turns low latency on by itself when `PES6_INTERP` is off. Pictures without eye views
+  (menus, movies, results) are sent flat (`SV_LAYOUT_MONO`) and shown as a screen in front of you.
 - In first person (`PES6_CAM=player1st`, or "First person" in the game's camera menu) the head turns the view
-  relative to the player's body; the controls do not change (stick up = towards the goal you attack).
+  relative to the player's body; by default comfortably (`PES6_HEADLOOK=comfort`: half the head's turn, at most 45°,
+  small movements ignored; `=free` 1:1, `=off`). The stick is in the player's frame (up = forward where he faces;
+  `PES6_CAM_STICK=goal` = towards the goal you attack). `PES6_LOCK=0:auto` (panel "Control one player only") keeps
+  you on one player. docs/GAME_CAMERA.md §11.
 - Other cameras: the picture is streamed, the head pose is not used.
+- When the Mac side stops (the game quits), the app drops the last picture and shows the alignment grid again.
 - `PES6_STEREO_DEPTH` sets the depth; `PES6_STEREO_IPD=0.064` (a real eye distance) is worth trying in a viewer.
 
 ### With any side-by-side content
@@ -65,7 +74,9 @@ sv_pose p; if (sv_get_head_pose(sv, &p)) sv_pose_yaw_pitch(&p, &yaw, &pitch);
 ```
 
 Frameworks: CoreFoundation, CoreMedia, CoreVideo, VideoToolbox. The content must be half side-by-side (left eye in
-the left half) or `layout = SV_LAYOUT_MONO` (shown as a flat virtual screen that stays put when the head turns).
+the left half) or `layout = SV_LAYOUT_MONO` (shown as a flat virtual screen that stays put when the head turns);
+`sv_set_layout(sv, SV_LAYOUT_MONO)` switches it for the next pictures (the switch starts with a keyframe whose CONFIG
+carries the layout).
 A screen/window mirroring tool is planned, not in this version.
 
 ## Tests without an iPhone

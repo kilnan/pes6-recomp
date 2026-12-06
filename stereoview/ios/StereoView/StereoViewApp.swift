@@ -79,6 +79,7 @@ final class AppModel: ObservableObject {
         }
         receiver.helloProvider = { [unowned self] in self.helloPayload() }
         receiver.onFrame = { [weak r] pb, meta, layout in r?.submit(pb, meta, layout) }
+        receiver.onDisconnect = { [weak r] in r?.clear() }
         motion.onPose = { [unowned self] t, q, seq in
             guard self.receiver.connected else { return }
             var w = ByteWriter()

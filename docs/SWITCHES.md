@@ -12,9 +12,9 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 408: utente 76, prova 92, diagnostica 219, interno 10, da rimuovere 11.
+Totale 416: utente 85, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 
-## utente (76)
+## utente (85)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -34,11 +34,19 @@ Totale 408: utente 76, prova 92, diagnostica 219, interno 10, da rimuovere 11.
 | `PES6_CAM_P3_FOV` | 60 | Con player3rd: campo visivo orizzontale in gradi (in 4:3; il 16:9 lo allarga). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_HEIGHT` | 430 | Con player3rd: altezza dell'occhio, unità del gioco. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_LAG` | 0,3 | Con player3rd: costante di tempo dello smorzamento, secondi (0 = nessuno). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_STICK` | acceso (prima persona: nel riferimento del giocatore) | Con player3rd/player1st: la levetta segue la camera (quarto 0x59274A dato ai comandi del pad 0x99E470: su = verso la porta attaccata); in prima persona, a gioco in corso, la levetta del pad del giocatore seguito è girata in più verso la direzione del corpo (su = avanti per il giocatore, riferimento fissato mentre la levetta è tenuta; 0x99EDE0, docs/GAME_CAMERA.md §11.1); `=goal` in prima persona resta verso la porta attaccata; `=0` resta quella della camera del gioco. | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_CAM_STICK_STEER` | 0,6 | Con PES6_CAM=player1st e la levetta nel riferimento del giocatore: costante di tempo (s) con cui il riferimento segue il corpo mentre la levetta è tenuta entro 30° da "su" (sterzare); `=0` il riferimento resta quello del momento in cui la levetta è stata spinta (GAME_CAMERA.md §11.1). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CONFIG_PANEL` | acceso | In settings.txt: `=0` non mostra il pannello delle impostazioni all'avvio (Option lo riapre). | `recomp/app/launcher.sh` (+1) |
 | `PES6_FINAL` | spento | HUD della partita disegnato da noi alla risoluzione della finestra, immagine ingrandita con bicubico. | `rt/gs/hw/gs_fast_interp.inl` (+1) |
 | `PES6_FLIGHTREC` | spento | Registratore dei difetti: tiene le ultime ~3 s di immagini, F9 le salva come PNG con un estratto del log. | `rt/ps2_pad.cpp` (+2) |
 | `PES6_FRAME_INTERVAL_MAX` | spento | `=1`: partita disegnata a ogni vblank (50/60 immagini/s, stessa velocità); solo se il Mac regge. | `recomp/runtime/pes6_pacing.cpp` (+2) |
 | `PES6_GS_RENDERER` | exact (app: fast) | Renderer GS: `fast` (stile PCSX2, buffer in texture GPU) o `exact` (riferimento, più lento). | `rt/gs/hw/gs_fast_metal.mm` (+3) |
+| `PES6_HEADLOOK` | comfort | Con PES6_STEREOVIEW in prima persona, quanto la testa gira lo sguardo: `=comfort` lo sguardo segue il corpo e la testa aggiunge uno scostamento ridotto (PES6_HEADLOOK_GAIN, _DEADZONE, _MAX, _PITCH, _RECENTER); `=free` la testa gira lo sguardo 1:1 rispetto al corpo (com'era); `=off` la testa è ignorata (docs/GAME_CAMERA.md §11.2). | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_HEADLOOK_DEADZONE` | 5 | Con PES6_HEADLOOK=comfort: gradi di imbardata della testa che non girano lo sguardo. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_HEADLOOK_GAIN` | 0,5 | Con PES6_HEADLOOK=comfort: frazione dell'imbardata della testa (oltre la zona morta) che gira lo sguardo (0–2). | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_HEADLOOK_MAX` | 45 | Con PES6_HEADLOOK=comfort: di quanto al massimo lo sguardo si scosta dal corpo, gradi (limite morbido). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_HEADLOOK_PITCH` | 1 | Con PES6_HEADLOOK=comfort: fattore sul beccheggio della testa (guardare in basso verso la palla). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_HEADLOOK_RECENTER` | 0 (spento) | Con PES6_HEADLOOK=comfort: secondi con cui il "diritto davanti" della testa segue lentamente dove la testa punta (ricentratura automatica); 0 = solo il doppio tocco sul telefono. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_HUD` | spento (consigliato: own) | `=own` (settings.txt): HUD della partita fatto da noi dai dati del gioco (cronometro, punteggio, radar) con le texture del gioco, ogni quad ancorato al formato largo; il menu di pausa torna nel 4:3 centrale (docs/GAME_HUD.md §9). | `recomp/runtime/pes6_hud.cpp` |
 | `PES6_INTERP` | spento | Immagini intermedie alla frequenza dello schermo (es. 144 Hz) interpolando giocatori, palla e camera. | `rt/gs/hw/gs_fast_interp.inl` (+5) |
 | `PES6_INTERP_NOBACK` | spento | Immagini intermedie: mai mostrare un'immagine più vecchia dell'ultima (niente avanti e indietro). | `rt/gs/hw/gs_fast_interp.inl` (+1) |
@@ -46,7 +54,8 @@ Totale 408: utente 76, prova 92, diagnostica 219, interno 10, da rimuovere 11.
 | `PES6_JOBS` | 3 | Thread per ogni passo di build di setup.sh (build_app.py lo passa). | `recomp/setup.sh` (+1) |
 | `PES6_LANG` | lingua del sistema | Lingua del pannello delle impostazioni: `it` o `en`. | `recomp/app/config_panel.swift` |
 | `PES6_LOAD_TURBO` | spento | Caricamenti veloci: avvio e caricamento della partita accelerati, audio muto. | `recomp/runtime/pes6_pacing.cpp` (+1) |
-| `PES6_LOWLAT` | spento | Bassa latenza: ogni immagine va sullo schermo appena disegnata, alla frequenza dello schermo. | `rt/gs/hw/gs_fast_interp.inl` (+2) |
+| `PES6_LOCK` | spento | `=<pad>:<squadra>:<posto>[,...]`: blocca il cursore di un pad umano su un giocatore (niente cambi automatici né con L1) a gioco in corso; `=<pad>:<posto>` la squadra del cursore; `=<pad>:auto` il giocatore sotto il cursore quando inizia il gioco (chi batte il calcio d'inizio), per tutta la partita. Sulle palle ferme il gioco sposta il cursore sul battitore e il blocco torna alla ripresa del gioco; le camere vicine seguono il giocatore bloccato (il battitore se è il cursore del pad alla palla). Pannello «Controlla un solo giocatore» = `0:auto` (docs/ELEVEN_HUMANS.md, GAME_CAMERA.md §11.3). | `recomp/runtime/pes6_input.cpp` (+1) |
+| `PES6_LOWLAT` | spento (acceso da PES6_STEREOVIEW) | Bassa latenza: ogni immagine va sullo schermo appena disegnata, alla frequenza dello schermo. Con PES6_STEREOVIEW e senza PES6_INTERP si accende da sola (le viste per occhio e l'invio al telefono sono in quel presentatore); `=0` lo impedisce. | `rt/gs/hw/gs_fast_interp.inl` (+2) |
 | `PES6_MENUS` | spento (prova: own) | `=own` (settings.txt): menu e schermate 2D (title, memory card, selezione squadre, formazione, opzioni) disegnati nel nostro target in formato largo, ogni oggetto 2D ancorato dal gioco (sfondi allargati, pannelli ai lati o al centro); richiede PES6_OWN_TARGET (docs/GAME_MENUS.md §9). | `rt/gs/hw/gs_fast_own_class.inl` (+2) |
 | `PES6_MENUS_FILTER` | smooth (con PES6_MENUS=own) | `=smooth`: le texture degli sprite dei menu filtrate (bicubico su colori premoltiplicati) dentro i texel del proprio quad, niente bordi presi dai vicini dell'atlante; `=game`: il campionatore del gioco (docs/GAME_MENUS.md §10). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_MENUS_MIXED` | wide (con PES6_MENUS=own) | `=wide`: nelle immagini con il 3D (Edit col giocatore) il 2D dei menu disegnato nel nostro target segue le ancore come nelle immagini 2D (sfondo su tutto il 16:9); `=off`: come prima, 4:3 al centro (docs/GAME_MENUS.md §10). | `rt/gs/hw/gs_fast_metal.mm` |
@@ -63,7 +72,7 @@ Totale 408: utente 76, prova 92, diagnostica 219, interno 10, da rimuovere 11.
 | `PES6_RENDERER` | spento | `own:players[:msaa][:shadows][:stadium][:scene][:grain]`: giocatori e scena dal nostro renderer. | `rt/gs/hw/gs_fast_metal.mm` (+3) |
 | `PES6_SKIP_INTRO` | spento | `1` risponde al dialogo PAL e accorcia i loghi fino al titolo; `title` arriva al menu. Con tutti e due il filmato introduttivo (PES6_MOVIES=mac) si salta e, con PES6_LOAD_TURBO, il turbo vale anche nel dialogo PAL e aspetta 8 s (non 2) nella scena 2 prima di decidere che aspetta il giocatore. | `recomp/runtime/pes6_pacing.cpp` (+4) |
 | `PES6_STEREO` | spento | `=sbs` (affiancato, metà larghezza) / `=anaglyph` (rosso-ciano): 3D stereoscopico, le due viste ricavate dal colore e dalla profondità del nostro target (deformazione con la profondità, nel presentatore); HUD e menu sul piano dello schermo. Serve il target nostro (PES6_OWN_TARGET con PES6_INTERP o PES6_LOWLAT) (docs/GAME_CAMERA.md §9). | `rt/gs/hw/gs_fast_metal.mm` (+2) |
-| `PES6_STEREOVIEW` | spento | `=1`: l'immagine presentata (affiancata con PES6_STEREO=sbs) va all'app iPhone StereoView in un visore per telefono, via cavo USB (usbmuxd); la posa della testa torna indietro e in prima persona (PES6_CAM=player1st) gira lo sguardo rispetto al corpo (stereoview/README.md, docs/GAME_CAMERA.md §10). | `recomp/runtime/pes6_stereoview.cpp` (+1) |
+| `PES6_STEREOVIEW` | spento | `=1`: l'immagine presentata va all'app iPhone StereoView in un visore per telefono, via cavo USB (usbmuxd): affiancata con PES6_STEREO=sbs, piatta (schermo virtuale) per menu, filmati e immagini senza viste per occhio; accende PES6_LOWLAT se PES6_INTERP è spento. La posa della testa torna indietro e in prima persona (PES6_CAM=player1st) gira lo sguardo rispetto al corpo (PES6_HEADLOOK) (stereoview/README.md, docs/GAME_CAMERA.md §10-§11). | `rt/gs/hw/gs_fast_interp.inl` (+2) |
 | `PES6_STEREOVIEW_SIZE` | 1920x1080 | Con PES6_STEREOVIEW: dimensione dell'immagine inviata al telefono (`<w>x<h>`). | `recomp/runtime/pes6_stereoview.cpp` |
 | `PES6_STEREO_CONV` | 4,5 m / 4 m (camere vicine), il bersaglio (altre) | Con PES6_STEREO: distanza della parallasse zero (il piano dello schermo), metri: più vicino esce dallo schermo, più lontano sta dietro. | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_STEREO_DEPTH` | 2 | Con PES6_STEREO: distanza fra le due viste all'infinito, in % della larghezza dell'immagine (la profondità percepita, uguale con ogni camera). | `recomp/runtime/pes6_camera.cpp` (+1) |
@@ -95,7 +104,7 @@ Totale 408: utente 76, prova 92, diagnostica 219, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (92)
+## prova (90)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -113,7 +122,6 @@ Totale 408: utente 76, prova 92, diagnostica 219, interno 10, da rimuovere 11.
 | `PES6_CAM_P1_NEAR` | 12 | Con player1st: piano vicino del modulo camera, unità di render (12 ≈ 24 cm; il gioco usa 50 ≈ 1 m). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_RAMP` | 12 | Con PES6_CAM: immagini per passare dalla camera del gioco alla nostra dopo un taglio (1 = subito). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_STADIUM` | 1 | Con PES6_CAM: mentre la nostra camera è accesa le parti dello stadio che il gioco nasconde secondo dove guarda la sua camera (0x20E3A0) restano visibili; `=0` come il gioco (docs/GAME_CAMERA.md §7). | `recomp/runtime/pes6_camera.cpp` |
-| `PES6_CAM_STICK` | acceso | Con player3rd/player1st: la levetta segue la camera (quarto 0x59274A dato ai comandi del pad 0x99E470: su = verso la porta attaccata); `=0` resta quella della camera del gioco. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_DISPLAY_FILL` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | `=0`: la copia al display torna a essere disegnata dal GS (un frame vuoto) invece di ricevere la nostra immagine; con 0 il fermo immagine dopo l'ingresso è nero (docs/GS_OFF.md §4). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_GS_NORASTER` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | Fase 2e: mentre l'immagine più recente viene dal nostro target, il GS emulato non rasterizza la copia al display, il secondo disegno dei frame 2D (menu) né i draw a solo alfa; caricamenti, CLUT e trasferimenti restano; una lettura di pagine non disegnate (righe [gs:stale]) fa disegnare al GS le immagini dopo. `=0`: il GS li disegna come prima (docs/GS_OFF.md). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_HARNESS_BUILD` | work/harness-build | play.sh: cartella di build dell'harness da usare (es. una build di prova). | `recomp/play.sh` |
@@ -127,7 +135,6 @@ Totale 408: utente 76, prova 92, diagnostica 219, interno 10, da rimuovere 11.
 | `PES6_LEAN_EARLYZ` | acceso | `=0` spegne il test Z anticipato nello shader lean. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_LINES` | acceso | `=0`: linee e punti non texturizzati (pioggia) non diventano triangoli lean nel nostro target. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_SPRITE_SHIFT` | -0.5 | Spostamento delle coordinate texture degli sprite lean (in texel). | `rt/gs/hw/gs_fast_metal.mm` |
-| `PES6_LOCK` | spento | `=<pad>:<squadra>:<posto>[,...]`: blocca il cursore di un pad umano su un giocatore (prototipo undici umani). | `recomp/runtime/pes6_input.cpp` |
 | `PES6_LOCK_ALWAYS` | spento | Con PES6_LOCK: blocca anche durante i calci piazzati. | `recomp/runtime/pes6_input.cpp` |
 | `PES6_LOCK_CLAIM` | spento | Con PES6_LOCK: crea il cursore per un pad che il menu del gioco non ha messo in partita. | `recomp/runtime/pes6_input.cpp` |
 | `PES6_MENUS_TEX` | spento | `=<dir>`: `<dir>/<nome>.png` sostituisce la texture dei menu con quel nome nella banca di layout ("mo_main00"), qualsiasi dimensione, alfa come il gioco (128 = opaco); solo il meccanismo, nessun asset (docs/GAME_MENUS.md §10). | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
@@ -192,7 +199,7 @@ Totale 408: utente 76, prova 92, diagnostica 219, interno 10, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (219)
+## diagnostica (220)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -213,6 +220,7 @@ Totale 408: utente 76, prova 92, diagnostica 219, interno 10, da rimuovere 11.
 | `PES6_AUDIO_CRI_DUMP` | spento | Con PES6_AUDIO_CRI=native: `=<file>` il nostro flusso CRI a 48 kHz nel formato dell'AutoDMA (256 campioni sinistri e 256 destri), da confrontare con PS2X_SPU2_ADMA_DUMP della via emulata (tools/audio_compare.py stream). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_CAM_GAMETYPE` | spento | `=0..12`: forza il tipo di camera del gioco (0x592743) a ogni immagine della camera del menu, anche quelli bloccati (12 = Player, la camera che insegue il giocatore, GAME_CAMERA.md §8.1). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_LOG` | spento | Con le nostre camere: una riga [pes6:matchcam] a ogni cambio di stato della camera (camera del menu sì/no, ferma, stato 0x592730, sotto-stato 0x592742, tipo 0x592743, quarto 0x59274A) e, con player3rd/player1st, una riga [pes6:closecam] ogni 250 immagini (giocatore seguito, occhio, bersaglio); `=2` anche i cursori dei pad e occhio/bersaglio del modulo a ogni immagine; `=3` [pes6:closecam] ogni 25 immagini. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_STICK_LOG` | spento | Con la levetta nel riferimento del giocatore: righe [pes6:stick] (angolo e forza grezzi delle due levette, corpo, riferimento, rotazione) ogni 50 tick con la levetta mossa; `=2` ogni 5. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_EDGE_WATCH` | spento | `=<dir>`: cerca picchi di sfarfallio sui bordi laterali dell'immagine, li logga e salva i primi come PNG. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_THR` | 6 | Con PES6_EDGE_WATCH: soglia di blocchi cambiati per dichiarare un picco. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_VB` | 0 | Con PES6_EDGE_WATCH: vblank da cui iniziare a guardare. | `rt/gs/hw/gs_fast_interp.inl` |

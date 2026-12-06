@@ -94,11 +94,16 @@ namespace pes6
     // match tick the pad's cursor (0x592800 + pad*0x28, +0x10 = player id) is set to that player before the per-player
     // decision (0xAD0A20 -> 0xAD0720 writes +0x47 from it), and the player switches (0x9983C0 events, 0x999150 L1)
     // are undone for the locked pads. Player id = slot + 11*team (0x58E5B0 + id*0x240). Conflicts are logged.
+    // Short forms (6/12, "one player only", docs/GAME_CAMERA.md §11): <pad>:<slot> = the team the pad's cursor is on;
+    // <pad>:auto = the player under the pad's cursor when open play first starts in the match (the kick-off taker, or
+    // whoever the cursor is on then), kept for the whole match (found again at the next activation of game.ovl).
     namespace
     {
         struct LockEntry
         {
-            int pad, team, slot, id;
+            int pad, team, slot, id; // team -1 = the cursor's; slot 0 = auto (id 0 until found)
+            bool fromCursor = false; // a short form: team (and for auto the slot) found again in each match
+            int wantSlot = 0;        // (its slot as written, 0 = auto)
             uint64_t blocked = 0, wrongTeam = 0, inactive = 0;
         };
         std::vector<LockEntry> &locks()
@@ -114,11 +119,17 @@ namespace pes6
                         const size_t c = s.find(',', pos);
                         const std::string it = s.substr(pos, c == std::string::npos ? std::string::npos : c - pos);
                         int pad = -1, team = -1, slot = -1;
+                        char word[8] = {};
                         if (std::sscanf(it.c_str(), "%d:%d:%d", &pad, &team, &slot) == 3 && pad >= 0 && pad < 8 && (team == 0 || team == 1) &&
                             slot >= 1 && slot <= 11)
                             r.push_back(LockEntry{pad, team, slot, slot + 11 * team});
+                        else if (std::sscanf(it.c_str(), "%d:%7[a-z]", &pad, word) == 2 && pad >= 0 && pad < 8 && !std::strcmp(word, "auto"))
+                            r.push_back(LockEntry{pad, -1, 0, 0, true, 0});
+                        else if (team = -1, slot = -1, std::sscanf(it.c_str(), "%d:%d", &pad, &slot) == 2 && pad >= 0 && pad < 8 && slot >= 1 && slot <= 11 &&
+                                                         it.find(':') == it.rfind(':'))
+                            r.push_back(LockEntry{pad, -1, slot, 0, true, slot});
                         else
-                            std::fprintf(stderr, "[pes6:lock] ignored \"%s\" (pad 0..7 : team 0/1 : slot 1..11)\n", it.c_str());
+                            std::fprintf(stderr, "[pes6:lock] ignored \"%s\" (pad 0..7 : team 0/1 : slot 1..11, pad:slot or pad:auto)\n", it.c_str());
                         if (c == std::string::npos)
                             break;
                         pos = c + 1;
@@ -161,6 +172,21 @@ namespace pes6
             for (LockEntry &l : locks())
             {
                 uint8_t *cur = rdram + 0x00592800u + uint32_t(l.pad) * 0x28u;
+                // the short forms: the team (and for auto the player) from the pad's cursor, once per match
+                if (l.id == 0)
+                {
+                    if (after || cur[0] == 0xFFu || cur[1] > 1u)
+                        continue;
+                    const int team = cur[1], cid = cur[0x10];
+                    if (l.wantSlot > 0)
+                        l.team = team, l.id = l.slot + 11 * team;
+                    else if (cid >= 1 + 11 * team && cid <= 11 + 11 * team)
+                        l.team = team, l.slot = cid - 11 * team, l.id = cid;
+                    else
+                        continue;
+                    std::fprintf(stderr, "[pes6:lock] pad %d: locked on player %d (team %d slot %d%s)\n", l.pad, l.id, l.team, l.slot,
+                                 l.wantSlot == 0 ? ", the cursor's player at the start of open play" : "");
+                }
                 // a pad the game's menu left out of the match (PES6_LOCK_CLAIM=1): its cursor is created by the host,
                 // with the mode bytes (+2..+4) of the first cursor in use
                 static const bool claim = std::getenv("PES6_LOCK_CLAIM") != nullptr;
@@ -206,10 +232,38 @@ namespace pes6
             }
         }
     }
+    // The close cameras follow the locked player (pes6_camera.cpp): the first lock's player while it is on the pitch;
+    // during a set piece the player under that pad's cursor instead when it stands at the ball (the human takes the
+    // throw-in, corner or free kick: the view goes to the taker and comes back when play restarts). -1: no lock.
+    int lockFollowPlayer(const uint8_t *rdram, float ballX, float ballZ)
+    {
+        if (locks().empty())
+            return -1;
+        const LockEntry &l = locks().front();
+        if (l.id < 1 || !lockPlayerActive(rdram, l.id))
+            return -1;
+        const uint8_t *cur = rdram + 0x00592800u + uint32_t(l.pad) * 0x28u;
+        const int cid = cur[0x10];
+        if (rdram[0x00591F24u] != 0u && cur[0] != 0xFFu && cid >= 1 && cid <= 22 && cid != l.id && lockPlayerActive(rdram, cid))
+        {
+            float px = 0.0f, pz = 0.0f;
+            std::memcpy(&px, rdram + 0x0058E5B0u + uint32_t(cid) * 0x240u + 0xE0u, 4);
+            std::memcpy(&pz, rdram + 0x0058E5B0u + uint32_t(cid) * 0x240u + 0xE8u, 4);
+            if ((px - ballX) * (px - ballX) + (pz - ballZ) * (pz - ballZ) < 400.0f * 400.0f)
+                return cid;
+        }
+        return l.id;
+    }
+    // the pad of the first lock (-1 none): the pad whose stick the first-person view turns (pes6_camera.cpp)
+    int lockPad() { return locks().empty() ? -1 : locks().front().pad; }
+
     void installLock(PS2Runtime &runtime)
     {
         if (locks().empty())
             return;
+        for (LockEntry &l : locks()) // (a new match: the short forms are found again)
+            if (l.fromCursor)
+                l.team = -1, l.slot = l.wantSlot, l.id = 0;
         struct Hook
         {
             uint32_t addr;
@@ -246,7 +300,8 @@ namespace pes6
         }
         std::string list;
         for (const LockEntry &l : locks())
-            list += " pad" + std::to_string(l.pad) + "->team" + std::to_string(l.team) + " slot" + std::to_string(l.slot) + " (id " + std::to_string(l.id) + ")";
+            list += " pad" + std::to_string(l.pad) + (l.fromCursor ? std::string("->the cursor's team") + (l.wantSlot ? " slot " + std::to_string(l.wantSlot) : ", the player at the start of open play")
+                                                                     : "->team" + std::to_string(l.team) + " slot" + std::to_string(l.slot) + " (id " + std::to_string(l.id) + ")");
         std::cerr << "[pes6:lock] players locked (PES6_LOCK):" << list << std::endl;
     }
 }

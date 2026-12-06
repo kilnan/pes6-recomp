@@ -63,7 +63,10 @@ all'attivazione di `game.ovl`. Senza la variabile nulla cambia (`OUTHASH`/`heavy
   il log dice "player N not on the pitch: left to the game" e il blocco si sospende se il giocatore non è attivo),
   input reale dal secondo pad (con lo script i pad sono fermi), il lato dopo l'intervallo con più pad su squadre
   diverse.
-- **Nel pannello:** no, finché la creazione del cursore (`CLAIM`) e il menu dei controller non sono chiariti.
+- **Nel pannello (6/12):** sì per un pad solo: Controlli → «Controlla un solo giocatore» = `PES6_LOCK=0:auto` (forme
+  brevi nuove: `<pad>:auto` = il giocatore sotto il cursore del pad all'inizio del gioco, cioè chi batte il calcio
+  d'inizio, per tutta la partita; `<pad>:<posto>` = la squadra del cursore). Le camere vicine seguono il giocatore
+  bloccato (`GAME_CAMERA.md` §11.3). Più pad, `CLAIM` e `ALWAYS` restano da riga di comando.
 
 ### B. 11 umani in una squadra o 22 in totale: oltre gli 8
 

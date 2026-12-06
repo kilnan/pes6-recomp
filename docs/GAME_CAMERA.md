@@ -299,7 +299,8 @@ With a camera along the pitch the side cameras' stick frame is 90° off. The pad
 at each activation of the overlay) get the camera quarter `0x59274A` of the attacking axis on entry: **0 when the view
 looks towards +x, 0x8000 towards −x** [F: runs `st1` (0x8000 for +x: stick up ran towards the camera) and `st2` (0:
 up = +x, down = −x)]. It follows the attacking axis, not the view, so a first-person view that turns does not turn the
-controls (stick up = towards the goal the team attacks). `PES6_CAM_STICK=0` leaves the game's quarter.
+controls (stick up = towards the goal the team attacks). `PES6_CAM_STICK=0` leaves the game's quarter. Since 6/12 (§11.1)
+first person turns the stick further, into the player's frame (`PES6_CAM_STICK=goal` keeps the attacking axis).
 
 ### 8.4 Verified (6/12, private build `work/harness-build-cam3`, headless, our target 16:9 ×2, pictures looked at)
 - `p3a`, `p1a` (`mc_to_match_noentrance` + stick/shot script, vb4,300–6,000): camera behind/inside the cursor player
@@ -431,7 +432,8 @@ back. Self-contained code in `stereoview/` (protocol, Mac sender library, usbmux
   the head pose the camera last used.
 - **Head-look** (`pes6_camera.cpp`, `headLook`): in first person, with a phone pose, the look = the body's direction
   (`g_cs.face`) turned by the head's yaw, pitch = head pitch − 8° (±80°); the automatic turn towards the ball is left
-  out; eye on the body, unsmoothed, at every camera write. The stick keeps the attacking axis (§8.3). Other cameras
+  out; eye on the body, unsmoothed, at every camera write. Since 6/12 by default with the comfort mapping of §11.2, and
+  the stick in the player's frame (§11.1). Other cameras
   ignore the pose. Latency: the pose enters at the game's camera write (50 Hz) and goes through the presenter, the
   encoder, the cable and the phone's decoder; no timewarp yet (each frame carries its pose for one).
 - **Verified** (headless, private build `work/harness-build-sv`, `play.txt` on the port_check stadium, first person +
@@ -444,3 +446,84 @@ back. Self-contained code in `stereoview/` (protocol, Mac sender library, usbmux
   the scene change between the two pictures.)
 - **Not verified here**: a real iPhone over USB (the usbmux path, the phone's decoder and display, Core Motion's
   axes in the viewer), comfort of the 50 Hz head-look with no timewarp.
+
+## 11. First person that plays: the player's frame, comfortable head-look, one player (6/12) [F unless marked]
+
+The user played first person in a phone viewer (§10) and found it hard: stick up went towards the goal whatever the view
+showed, the free head-look kept turning the view, and the game kept switching the controlled player. Three changes, all
+in first person only; a fourth makes StereoView work with the user's presenter settings.
+
+### 11.1 The stick in the player's frame (`PES6_CAM_STICK`, default in first person)
+- **Where**: `0x99EDE0` (game.ovl, once per match tick) turns each pad's two analog sticks into the stick tables
+  `0xCB6390 + 4·pad` (the left stick, the one that moves the player [F: run `st1`, LX/LY]) and `0xCB6370 + 4·pad`
+  (u16 angle, u8 strength 0..8, u8 direction byte from the octant table `0xCAA2E0`). Right after it, for the pad whose
+  cursor is on the followed player, both angles are turned and the direction bytes recomputed from the game's table;
+  then the pad commands `0x99E470` turn them by the camera quarter as before (§8.3, attacking axis). Raw angles: right
+  = 0, up = 0x4000; the stick angle turns against our yaw (`atan2(z, x)`): turn = −(frame − attack) · 32768/π [F: `st1`].
+- **What "forward" is**: the body's direction (`g_cs.face`: the movement, smoothed 0.12 s, kept while standing), the
+  view's direction without the head. Not the view with the head (looking around would steer) and not a live body
+  direction (holding right would make the player run in circles: each turn would move "right" again). So the frame is
+  **latched** when the stick leaves the centre and kept while it is held; it is taken again after 0.1 s at rest (a flick
+  through the centre keeps it). Holding the stick within 30° of up, the frame follows the body with
+  `PES6_CAM_STICK_STEER` (0.6 s): a slight up-right then steers gently instead of running at a fixed angle. Push right =
+  run to the right as seen when pushing; let go and push up = run on where the player now faces.
+- **Restarts**: open play only (`0x591F24` = 0). Throw-ins, corners, free kicks and kick-offs keep the attacking axis:
+  the game's aiming and its set-piece cameras expect it, and the taker's body direction is not known (it is placed,
+  not moved). `PES6_CAM_STICK=goal`: first person keeps the attacking axis everywhere; `=0` the game's quarter.
+- **Not turned**: the d-pad / keyboard arrows (digital direction bits of the virtual pad) [I: only matters when no
+  stick is used]. Third person keeps the attacking axis (its view stays within 35° of it).
+- **Verified** (headless, private build `work/harness-build-fp`, `stick.txt`: kick-off, right 3 s, rest, up 5 s, rest,
+  left 4 s, rest, up 4 s; position of the locked player every 25 frames): `st2` (player frame): right → moved at +88°
+  (yaw of the attacking axis 0°), then up → **+83…+106°, along his facing** (frame latched at +96°) until the touch
+  line; a throw-in followed (left phase in the attacking frame, −90°), then up → **−93°, along the facing** (frame
+  −93°). `st2g` (`=goal`, same script): up → +3° both times (towards the goal), as before.
+
+### 11.2 Head-look comfort (`PES6_HEADLOOK`, default `comfort`)
+- **Mapping**: view yaw = body + f(head yaw), f(h) = sign(h) · M · tanh(G · max(0, |h| − D) / M): dead zone D
+  (`PES6_HEADLOOK_DEADZONE`, 5°), gain G (`_GAIN`, 0.5), soft limit M (`_MAX`, 45°: no wall at the end); pitch = head
+  pitch × `_PITCH` (1) − 8°, ±80°. `_RECENTER` (s, default off): the head's straight-ahead drifts to where it points.
+  `PES6_HEADLOOK=free`: 1:1 as before; `=off`: the head is ignored (the automatic look at the ball comes back).
+- **Why this default**: the view follows the body, so what is in front of you is where the stick takes you (§11.1); a
+  look over the shoulder still shows ±45° more, half the head's turn. The dead zone takes out the small head motions
+  that made the view swim; looking down at the ball (pitch) stays 1:1 because it does not change where you go. A
+  view that turns less than the head is a mismatch in a headset [I: comfort not measured; the phone has no timewarp
+  either way], so `free` stays one switch away. Gain 0.5 and 45° are a first guess to tune by playing.
+- **Verified** (fake phone `sv_test recv --yaw 40`, `hv_c40`/`hv_f40`/`hv_0`, view offset logged at every pose): comfort
+  head 40° → view 16.7° off the body (= 45·tanh(0.5·35/45)), free 40°, yaw 0 → 0. Picture pairs with a head turn were
+  not usable headless (the pair lands on a different moment in each real-time run); the direction of the turn is the
+  one verified in §10.
+
+### 11.3 One player only (`PES6_LOCK=0:auto`, panel «Controlla un solo giocatore»)
+- New short forms of the lock prototype (`ELEVEN_HUMANS.md`, `pes6_input.cpp`): `<pad>:auto` = the player under the
+  pad's cursor when open play first starts in the match (the kick-off taker; on the test card the CF, id 11), kept for
+  the match (found again at the next activation of game.ovl); `<pad>:<slot>` = that slot of the cursor's team. In open
+  play the cursor is set before each per-player decision and the switches (events `0x9983C0`, L1 `0x999150`) are undone.
+- **Restarts: the game takes over** (the lock is released while `0x591F24` ≠ 0, the prototype's default):
+  `PES6_LOCK_ALWAYS` would make a kick-off taken by someone else wait for ever (seen in the prototype). So on a
+  throw-in, corner or free kick of your team the game may give you the taker; you take it, and the cursor goes back to
+  your player when play restarts.
+- **Camera**: the close cameras follow the locked player (`lockFollowPlayer`); during a set piece they follow the
+  player under the pad's cursor instead when he stands within 400 units (1.6 m) of the ball (you are the taker: you see
+  what you aim), and the view starts facing a point 27 m out from the goal attacked (into the pitch for throw-ins and
+  corners) instead of along the attacking axis. Back to the locked player when play restarts.
+- **Verified**: `st2` locked on player 11 at the start of open play, L1/automatic switches undone (`[pes6:lock] ...
+  undone`), a throw-in released and restored the lock, play went on. Longer match: §11.5.
+
+### 11.4 StereoView with the user's presenter settings (`PES6_INTERP` off)
+- The frame sink lived in the presenter of `PES6_INTERP`/`PES6_LOWLAT` (`interpPresent`, ext); with both off the window
+  loop draws the GS picture through raylib, and our target, `PES6_FINAL` and the eye views are off too (they need that
+  presenter). So `PES6_STEREOVIEW` now turns **low latency on by itself** when `PES6_INTERP` is off
+  (`[lowlat] PES6_LOWLAT: on (for PES6_STEREOVIEW)`; `PES6_LOWLAT=0` prevents it): the user's 3D picture, HUD and
+  sink, at the display's refresh. With `PES6_LOWLAT=0` the window loop's picture (`UploadHiResFrame`, and the headless
+  `PS2X_HEADLESS_PRESENT` loop) goes to the sink flat (`gsHwFrameSinkPixels`, RGBA → BGRA pixel buffer of its own size).
+- **Flat pictures**: the sink now gets a flag (side by side or not): menus, 2D frames, GS pictures and movies are sent
+  as `SV_LAYOUT_MONO` (the phone shows a flat screen in front of you), the eye views as SBS. Flat after 3 flat pictures
+  in a row, SBS at once; the sender (`sv_set_layout`) starts each change with a keyframe whose CONFIG carries it.
+- **Phone app**: when the Mac disconnects the app drops the last picture and shows the waiting grid (with "Waiting for
+  the Mac") instead of keeping the frame (`Receiver.onDisconnect` → `Renderer.clear`).
+- **Verified** (headless, user-like settings without `PES6_INTERP`, offscreen presenter 1920×1080, fake phone):
+  `hv_0` 3,726 pictures received and decoded, title/menus mono from picture 2, SBS from the match (picture 3,201), a
+  short mono stretch (~20 pictures) at the kick-off cut; encode 9.3 ms, end-to-end 11 ms. `rl` (`PES6_LOWLAT=0`,
+  `PS2X_HEADLESS_PRESENT=1`): 4,446 pictures from the window loop's path, mono, at the GS sizes (1280×896, 1024×1024 ...).
+  The iOS app builds (`xcodebuild`, generic iOS, no signing); the disconnect path was not run on a phone [I].
+

@@ -13,6 +13,8 @@ final class Receiver: ObservableObject {
     var onFrame: ((CVPixelBuffer, FrameMeta, UInt32) -> Void)?
     /// HELLO payload provider (screen and lens parameters).
     var helloProvider: (() -> Data)?
+    /// Called on the main queue when the Mac is gone (the last picture must not stay on screen).
+    var onDisconnect: (() -> Void)?
 
     private let queue = DispatchQueue(label: "sv.receiver", qos: .userInteractive)
     private var listener: NWListener?
@@ -62,7 +64,10 @@ final class Receiver: ObservableObject {
         guard c === conn else { return }
         conn = nil
         resetDecoder()
-        DispatchQueue.main.async { self.connected = false; self.status = "Waiting for the Mac"; self.streamInfo = "" }
+        DispatchQueue.main.async {
+            self.connected = false; self.status = "Waiting for the Mac"; self.streamInfo = ""
+            self.onDisconnect?()
+        }
     }
 
     func send(_ type: SV.Msg, _ payload: Data) {

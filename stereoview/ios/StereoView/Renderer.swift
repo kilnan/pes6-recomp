@@ -66,6 +66,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         lock.lock(); pending = (pb, meta, layout); lock.unlock()
     }
 
+    /// The sender is gone: drop the picture, back to the waiting screen (the alignment grid).
+    func clear() {
+        lock.lock(); pending = nil; lock.unlock()
+        current = nil // (main queue, as draw)
+    }
+
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {

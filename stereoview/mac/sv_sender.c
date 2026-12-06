@@ -38,6 +38,8 @@ struct sv_ctx
     int enc_w, enc_h;
     atomic_int in_flight;
     atomic_int need_key;
+    atomic_int want_layout; // sv_set_layout: the layout of the next pictures
+    int enc_layout;         // the layout of the newest keyframe's CONFIG (enclock)
     uint32_t frame_no;
     int have_pose, have_hello;
     sv_pose pose;
@@ -52,6 +54,7 @@ typedef struct
     uint64_t t_us, submit_us;
     sv_pose pose;
     int gen;
+    int layout;
 } frame_ref;
 
 uint64_t sv_now_us(void)
@@ -159,7 +162,7 @@ static int tcp_connect(const char *host, int port)
 }
 
 // ---- encoder ---------------------------------------------------------------------------------------------------------
-static void send_config(sv_ctx *s, int fd, CMFormatDescriptionRef fmt)
+static void send_config(sv_ctx *s, int fd, CMFormatDescriptionRef fmt, int layout)
 {
     const int hevc = CMFormatDescriptionGetMediaSubType(fmt) == kCMVideoCodecType_HEVC;
     size_t count = 0;
@@ -183,7 +186,7 @@ static void send_config(sv_ctx *s, int fd, CMFormatDescriptionRef fmt)
         n += 4 + len;
     }
     CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions(fmt);
-    sv_config_msg m = {hevc ? SV_CODEC_HEVC : SV_CODEC_H264, (uint32_t)d.width, (uint32_t)d.height, (uint32_t)s->cfg.layout, (uint32_t)count};
+    sv_config_msg m = {hevc ? SV_CODEC_HEVC : SV_CODEC_H264, (uint32_t)d.width, (uint32_t)d.height, (uint32_t)layout, (uint32_t)count};
     send_msg(s, fd, SV_MSG_CONFIG, &m, sizeof m, buf, n, NULL, 0);
 }
 
@@ -213,7 +216,7 @@ static void enc_done(void *outRef, void *srcRef, OSStatus status, VTEncodeInfoFl
         key = !(ns && CFBooleanGetValue(ns));
     }
     if (key)
-        send_config(s, fd, CMSampleBufferGetFormatDescription(sb));
+        send_config(s, fd, CMSampleBufferGetFormatDescription(sb), fr->layout);
     CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
     size_t len = CMBlockBufferGetDataLength(bb), lenAtOff = 0;
     char *ptr = NULL;
@@ -293,6 +296,14 @@ static int encode(sv_ctx *s, CVPixelBufferRef pb, const sv_pose *pose, uint64_t 
     fr->t_us = t_us, fr->submit_us = sv_now_us(), fr->gen = gen;
     if (pose)
         fr->pose = *pose;
+    // a new layout starts with a keyframe, whose CONFIG carries it (the phone reads the layout from CONFIG)
+    const int lay = atomic_load(&s->want_layout);
+    if (lay != s->enc_layout)
+    {
+        s->enc_layout = lay;
+        atomic_store(&s->need_key, 1);
+    }
+    fr->layout = s->enc_layout;
     CFDictionaryRef opts = NULL;
     if (atomic_exchange(&s->need_key, 0))
     {
@@ -533,6 +544,8 @@ sv_ctx *sv_open(const sv_config *cfg)
     s->cfg.hevc = env_int("SV_HEVC", s->cfg.hevc);
     s->cfg.verbose = env_int("SV_VERBOSE", s->cfg.verbose);
     s->fd = -1;
+    atomic_store(&s->want_layout, s->cfg.layout);
+    s->enc_layout = s->cfg.layout;
     pthread_mutex_init(&s->lock, NULL);
     pthread_mutex_init(&s->wlock, NULL);
     pthread_mutex_init(&s->enclock, NULL);
@@ -560,6 +573,12 @@ void sv_close(sv_ctx *s)
     }
     pthread_mutex_unlock(&s->enclock);
     free(s);
+}
+
+void sv_set_layout(sv_ctx *s, int layout)
+{
+    if (s && (layout == SV_LAYOUT_SBS || layout == SV_LAYOUT_MONO))
+        atomic_store(&s->want_layout, layout);
 }
 
 int sv_connected(sv_ctx *s)

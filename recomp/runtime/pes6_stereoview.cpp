@@ -8,20 +8,29 @@
 #include <cstring>
 #include <mutex>
 
-void gsHwSetFrameSink(void (*fn)(void *cvpixelbuffer, void *user), void *user, int w, int h); // gs_fast_metal.mm
+void gsHwSetFrameSink(void (*fn)(void *cvpixelbuffer, int flags, void *user), void *user, int w, int h); // gs_fast_metal.mm
 
 namespace
 {
     sv_ctx *g_sv = nullptr;
     std::mutex g_poseMutex;
     sv_pose g_usedPose{{0, 0, 0, 1}, 0}; // the head pose of the newest camera pose (sent with the next picture)
-    void onFrame(void *pb, void *)
+    // flags bit 0: the picture is side by side (two eye views); else flat (menus, 2D frames, movies, the GS picture,
+    // the window loop's picture), sent as SV_LAYOUT_MONO so the phone shows it as a flat screen. Flat after 3 flat
+    // pictures in a row (a single GS fallback picture in the match does not cost two keyframes), side by side at once.
+    int g_flatRun = 0;
+    void onFrame(void *pb, int flags, void *)
     {
         sv_pose p;
         {
             std::lock_guard<std::mutex> lk(g_poseMutex);
             p = g_usedPose;
         }
+        g_flatRun = (flags & 1) ? 0 : g_flatRun + 1;
+        if (g_flatRun == 0)
+            sv_set_layout(g_sv, SV_LAYOUT_SBS);
+        else if (g_flatRun >= 3)
+            sv_set_layout(g_sv, SV_LAYOUT_MONO);
         sv_send_frame_pixbuf(g_sv, pb, &p);
     }
 }
