@@ -865,6 +865,9 @@ Group **`aibhv`** (`recomp/game/ai_behaviours.cpp`, `ai_behaviours.h`, part of `
 | `0xC68B80` | `Pes6AiBhv_GoalKick` | 4 | restart 6 layout, then 3 ticks |
 | `0x912460` | `Pes6AiMark_Spot` | 39 (marking) | image `training_free`; the smoothed distance +0x1D2 |
 | `0x90CDF0` | `Pes6AiMark_Distance` | 39 (marking) | image `training_free`; `MarkingTuning`; verified nested in `0x912460` (both legs run their own version of it) |
+| `0x970590` | `Pes6AiBhv_ChaseBall` | 37/41 (core) | `ai_chase.cpp` (sub-agent); `ChaseTuning`; 170/170 direct samples identical at the first build, 250/250 through the 37 wrapper, 29 edge cases (`chase_*`, `ground_*`) identical, all 31 paths |
+| `0x970BE0` | `Pes6AiBhv_ChaseGround` | 37/41 (ground) | verified nested under `0x970590` and `0x98BE90` (no direct samples); `GroundChaseTuning`; all 21 paths |
+| `0x98C460` | `Pes6AiBhv_ManMark` | 39 | `ai_marking.cpp` (sub-agent, 6/12); 17 call sites, 15 backward branches; `ManMarkTuning`; 219/219 samples identical at the first attempt, 25 edge cases (`mm_*`) identical, all 28 paths reached |
 | `0x98D350` | `Pes6AiBhv_HoldDefensiveShape` | 36 | 8 calls, 13 backward branches; the step-up block twice (sub-steps 2 and 3, own labels); t0-t2/a3/f-registers mirrored (they survive `0x9842D0`); `DefensiveRestTuning` |
 
 **Verification** (samples `work/unit/s1`, `tools/ai_unit_test.sh work/unit/s1 aibhv cases`): 250 + 250 + 148 + 250

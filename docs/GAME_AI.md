@@ -283,7 +283,7 @@ riprese).
 |---|---|---|---|---|
 | 37 | `0x98BE90` | 20.073 | 18,3 | senza palla (famiglia `0x98xxxx`) [?] |
 | 36 | `0x98D350` | 17.051 | 15,5 | **riposo senza palla**: `0x912530` + `0x9842D0` (§8) |
-| 39 | `0x98C460` | 12.784 | 11,6 | senza palla; salta il canale 3 di `0x9143D0` (§3) [?] |
+| 39 | `0x98C460` | **man-marking** [V] `aibhv` (`ai_marking.cpp`): every tick channel 3 is cleared unless his man is the opponents' first man with a threat, a pass is under way, or he has no man; he stops at once (-> 40 via `0x98AC30`) when he becomes his side's first man in play or is in class 26; (re)start when the sub-step does not match his marking type (1 -> 5, 2 -> 7, 3 -> 6 in front, 4 -> 10; none -> 1; throw-in -> 2), keenness +0x1F4 = 40 + ability(+0x6B)/2 (max 100); sub-steps 2/3 (throw-in / corner) take the restart spot `0x98C060`; marking proper (1, 5, 6, 7, 10; tight with tactics mode 2/3 or a strict sub-step): switch to a newly assigned man (`0x98CA50`), drop him when unassigned, free to drop (`0x910D80`), harmless (threat 0) or (threat 1, loose marking, role < 8, in play) unless channel 3; else the defensive point overridden by the goal-side spot `0x912460`; runs there (`0x9842D0`, dead ball `0x9840C0`). `ManMarkTuning`: keenness formula, the drop role | [V] |
 | 4 | `0xC68B80` | 11.613 | 10,6 | [?] |
 | 8 | `0xC66F20` | 10.842 | 9,9 | **riposo con la palla**: `0x912D50` + `0x9842D0`, inserimento a caso (§8) |
 | 12 | `0xC661A0` | 8.925 | 8,1 | [?] |
@@ -463,7 +463,7 @@ game's. Verification: REWRITE.md §29 (250/250 sampled calls and 11 edge cases i
 | player | `0xC6A440` | the rest decision 8 / 36 / restarts; frees the team-task byte (§8) | [R] |
 | player | `0x9E20D0`, `0x912D50`, `0x912530` | formation point, off-ball point with / without the ball (§7) | [V] `aipos` |
 | player | role adjusters `0x975950..0x978F00`, `0x974290..0x9777B0`, `0x922120`, `0x9842D0` | per-role touches of the point, run to it | [?] |
-| behaviours | table `0xCA9DF0` (§2) | one per decision; 37, 36, 39, 4, 8, 12 most frequent (§9) | 8, 36, 4, 37 (wrapper) [V] `aibhv`; 39, 41, 12, 7, 2, chase core `0x970590` [R]; see §13 |
+| behaviours | table `0xCA9DF0` (§2) | one per decision; 37, 36, 39, 4, 8, 12 most frequent (§9) | 8, 36, 4, 37 (wrapper, core, ground chase), 39 [V] `aibhv`; 41, 12, 7, 2, chase core `0x970590` [R]; see §13 |
 | transitions | `0x96B070` DecisionDispatch | who changes decision and why (§13.1) | [V] `aidec` |
 | transitions | `0x915EA0`, `0x916620` | the team-task bytes -> decisions (attacking / defending side, §13.1) | [R] |
 | on the ball | `0xC23AA0` | the carrier's choice (pass/shot/dribble) | [?] (AI_API.md: catalogue of its outputs) |
@@ -518,7 +518,7 @@ The graph from the two rests: **8** -> 9, 10, 11, 13, 15, 16, 17, 19, 20, 22, 23
 | Dec. | Function | What the player does | Status |
 |---|---|---|---|
 | 8 | `0xC66F20` | **attacking rest**: the off-ball point of the team with the ball (`0x912D50`), kept 2048 away from a nearby player (`0x914430`), run there. Ball just lost: the first man gives up (-> 36); a forward far up (dir * x > 7961, \|z\| < 4392) **stays up for the counter** if the ball is loose in his attacking zone and either squad flag +0x7A bit 7 or a dice `rand(50 - attack/5 + 5 * (+0x7E bit 7)) < 25` (attack = +0x81 above 40); else -> 36 (then the empty `0x9045E0`). Mode 5: 512 short of the offside line | [V] `aibhv` |
-| 37 | `0x98BE90` -> `0x970590` | **go for the ball** (the first man of the team without the ball, or a support man): stop marking, first tick resets the chase; while still a ball man and in play the core chases: ground mode (`0x970BE0`: steers like a pad, +0xB0 0x40000 + stick toward the ball through free 45 deg sectors `0xCB5374`, starts the ball-meeting classes 15/22/23) or air mode (`0x970F70`: a header state machine +0x210, defensive 1 / attacking 7, clearance or header pass/shot bits), switching with a hysteresis `0x5925E0` by the ball's height vs the player's head height (squad +0x8C: height), the predicted meeting point (`0xA14EC0`, table `0x591F44`) and the CPU level `0x591BBC` (< 3: always go up) | wrapper [V], core [R] |
+| 37 | `0x98BE90` -> `0x970590` | **go for the ball** (the first man of the team without the ball, or a support man) [V] `aibhv` (`ai_chase.cpp`): nothing when `0x962990` says no, out of play, or ball action 6 with his team on it; a CPU-kept man at level 0 in class 7 waits until the clock `0x5926D8` reaches 240 frames, then only for a loose ball. Modes +0x20F: 1 ground (`0x970BE0`), 2 air (`0x970F70`, headers [R]); every switch resets the header step and starts a 3-tick cooldown +0x20E. Up: a ball in the air (action 3) at path height >= -128 or +0x50 >= 4096; else the level test (`0x591BBC` < 3 always up; higher only with a meeting point `0xA14EC0` and the ball not low `0x9637C0`). Down: a low action-3 ball, or the path below his head height now or at the meeting step within 156 ticks (head = -(144 x (148 + squad +0x8C >> 2)) / 183, the height in cm), or the other side holds it. **Ground chase** by class: not on the ball -> a ball man starts class 15 (very close, `0xAA3540` < 0x14400) or 22, others 23, target = position + 32 x velocity, run button 0x40000; 23 -> 22 for a ball man; 22: the second man hands over to 23 when the first man is nearer; 27: shoot when `0xA37D50`/`0x970150`; then the stick toward the ball through free sectors (`0x951980`). `ChaseTuning`, `GroundChaseTuning` | wrapper, core, ground [V]; air [R] |
 | 4 | `0xC68B80` | **goal kick**: during restart 6 the restart layout (`0x96D1A0` -> `0x92BCA0`), then three ticks and the end | [V] `aibhv` |
 | 36 | `0x98D350` | **defensive rest**: ends when his team wins the ball (unless the last touch was the other side's, `0xA09950`) or he becomes the first man (not in break state 10 when in his own half and facing the ball's way); the defensive point (`0x912530`); **midfielders and forwards (role >= 10) never deeper than the line height `0xCB530E[side]`; defenders never ahead of it**, except the line defender (`0x591EE8`, roles 8-9, class 7) who **steps up** while the ball is owned or passed beyond the third-deepest player (`0x591EE0`); early in the possession (`0xCB52C8 < 0x5926EC`) defenders below role 8 in their own half pull z 6/10 toward the ball; sub-step 3 squeezes z to (z + ball z) / 3 until the breakaway flag and `0xCB5308` clear; kept 1024 from a nearby player (`0x914430`), run | [V] `aibhv` |
 | 39 | `0x98C460` | **man-marking**: +0x1E8 the man; the spot = the defensive point overridden by `0x912460`: **goal-side** `x = (man x + 3 x')/4 - d * dir` with d = 768 (3 m) in open play (896 at free kicks/throw-ins), ahead of a man running at goal; z: threat 3 = his z pulled to the centre and the ball, threat 1/2 = 1 m goal-side and his z + 32 * vz; strict marking by type (sub-steps 5/7/10, 6 = in front); drops the man when unassigned, free to drop (`0x910D80`), harmless (threat 0) or (threat 1, role < 8, loose marking); ends in 40 | [R] |
@@ -557,10 +557,16 @@ Mod points: `OffBallTuning`/`FormationTuning`/`DefensiveTuning` + `setOffBallHoo
 
 Next, in order of value:
 1. `0x915EA0` / `0x916620` (the team-task bytes -> decisions; samples in `work/unit/s3`) with a hook per task;
-2. the chase core `0x970590` with `0x970BE0` (ground) / `0x970F70` (headers) (samples `s2`), then decision 39
-   `0x98C460` (samples `s1`) and its spot `0x90BD80`, decision 41 `0x98B5B0`, 12 `0xC661A0`, 7 `0xC65990`, 2 `0xC68E00`;
+2. chase core, ground chase and decision 39 done; the header machine `0x970F70`, the marking spot `0x90BD80`, decision 41 `0x98B5B0`, 12 `0xC661A0`, 7 `0xC65990`, 2 `0xC68E00`;
 3. the team jobs that hand out tasks, most useful first: `0x918D80` MainPresser, `0x90D6F0` MarkingAssignment,
    `0x911160` ThreatRating, `0x918780` OverlapRunner, `0x91F2D0` (samples in `s3`);
 4. the role adjusters `0x975950..0x978F00`, `0x974290..0x9777B0`, `0x922120`, `0x9842D0` (the run to the point).
 Open [?]: who writes `0x591E67`; the +0xB0 bit 0x40000; the action classes 15/22/23/27/14; `0x591BBC` (a CPU level?);
 the role values +0x10 on a known team's formation.
+
+Correction (6/12, found by the chase rewrite): `0x2AE670(n)` is not a random generator but frames -> ticks (PAL n / 1.2);
+the bytes `0x5926DC..0x5926FF` are one frames -> ticks table ([0, 1, 2, 2, 3, ... 27]: `0x5926DC` = ticks(0), `0x5926E0`
+= ticks(4), `0x5926E4` = ticks(8), `0x5926E6` = ticks(10), `0x5926F0` = ticks(20), `0x5926FC` = ticks(32)). So the team
+tick's job "phases" and "periods" (§11.1) are tick counts derived from frame counts, and `aipos`'s "squeeze table" names
+for `0x5926E4/E7/EA` (§7.4) are such tick values; the [I] readings that took `0x2AE670` as a dice (§11.1: "dice
+`0x2AE670(64)`", "`0x2AE670(20)`") are frame -> tick conversions.

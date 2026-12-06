@@ -930,6 +930,10 @@ namespace pes6::rewrite
         addAiTeamRewrites();
         addAiBehaviourRewrites();
         addAiDecisionRewrites();
+        addAiMarkingRewrites();
+        addAiChaseRewrites();
+        addAiJobsRewrites();
+        addAiRolesRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);
