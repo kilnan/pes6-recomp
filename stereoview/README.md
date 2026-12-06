@@ -54,8 +54,8 @@ persona; Controlli → "Controlla un solo giocatore" = Sì), or start it once fr
   in-between-frames presenter and turns low latency on by itself when `PES6_INTERP` is off. Pictures without eye views
   (menus, movies, results) are sent flat (`SV_LAYOUT_MONO`) and shown as a screen in front of you.
 - In first person (`PES6_CAM=player1st`, or "First person" in the game's camera menu) the head turns the view
-  relative to the player's body; by default comfortably (`PES6_HEADLOOK=comfort`: half the head's turn, at most 45°,
-  small movements ignored; `=free` 1:1, `=off`). The stick is in the player's frame (up = forward where he faces;
+  relative to the view's calm base direction, adding to the right stick (which looks around too); by default comfortably (`PES6_HEADLOOK=comfort`: half the head's turn, at most 45°,
+  small movements ignored; `=free` 1:1, `=off`). The left stick is relative to the view (up = forward on the screen;
   `PES6_CAM_STICK=goal` = towards the goal you attack). `PES6_LOCK=0:auto` (panel "Control one player only") keeps
   you on one player. docs/GAME_CAMERA.md §11.
 - Other cameras: the picture is streamed, the head pose is not used.

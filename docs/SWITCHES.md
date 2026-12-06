@@ -12,9 +12,9 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 416: utente 85, prova 90, diagnostica 220, interno 10, da rimuovere 11.
+Totale 421: utente 90, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 
-## utente (85)
+## utente (90)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -24,18 +24,23 @@ Totale 416: utente 85, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 | `PES6_CAM_FOV` | 1,4 | Con PES6_CAM=superwide: fattore sul campo visivo (la focale del gioco divisa per questo; 0,5–3). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_HEIGHT` | 1,25 | Con PES6_CAM=superwide: fattore sull'altezza dell'occhio sopra il bersaglio (0,5–4). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_MENU` | acceso | Le voci "Super wide", "Close behind", "First person" nel menu "Camera Type" del gioco (pausa), fra Wide e Bird's-eye, col font del gioco; la scelta (CROSS) accende la nostra camera dal calcio d'inizio (e subito, come anteprima, nella pausa). Nel salvataggio del gioco resta "Normal Long"; la scelta sta in PES6_CAM_MENU_FILE. `=0`: niente voci (docs/GAME_MENUS.md §11.5). | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_CAM_P1_DEADBAND` | 20 | Con player1st: la direzione della vista ignora i cambi di direzione del corpo sotto questi gradi (dribbling, animazioni); oltre, gira fino alla nuova direzione di corsa (§11.5). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P1_FOV` | 75 | Con player1st: campo visivo orizzontale in gradi (in 4:3). | `recomp/runtime/pes6_camera.cpp` |
-| `PES6_CAM_P1_HEAD` | 60 | Con player1st: di quanto al massimo la testa si gira verso la palla rispetto alla direzione del corpo, gradi. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_P1_HEAD` | 0 | Con player1st: di quanto al massimo lo sguardo si gira da solo verso la palla (e la segue in alto/basso) rispetto alla direzione della vista, gradi; 0 = mai (predefinito dal 6/12: una camera che si muove da sola non si gioca, GAME_CAMERA.md §11.5). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P1_HEIGHT` | 440 | Con player1st: altezza degli occhi, unità del gioco. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P1_LAG` | 0,15 | Con player1st: costante di tempo dello smorzamento dello sguardo, secondi. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_P1_LOOK` | 100 | Con player1st: la levetta destra guarda attorno fino a questi gradi a destra/sinistra (torna al centro lasciandola; la corsa non cambia); la levetta destra non arriva al gioco. `=0`: la levetta destra resta al gioco (§11.5). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_P1_LOOK_LAG` | 0,12 | Con player1st: costante di tempo (s) dello sguardo con la levetta destra (anche del ritorno al centro). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_P1_LOOK_PITCH` | 35 | Con player1st: la levetta destra guarda in alto/basso fino a questi gradi. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_P1_TURN` | 0,4 | Con player1st: costante di tempo (s) con cui la vista gira verso la nuova direzione di corsa. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_AHEAD` | 1400 | Con player3rd: quanto avanti (verso la porta attaccata) guarda la camera, unità del gioco. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_BALL` | 0,35 | Con player3rd: quanto il punto guardato è tirato verso la palla (0–1). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_DIST` | 900 | Con player3rd: occhio dietro il giocatore, unità del gioco (~255 per metro). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_FOV` | 60 | Con player3rd: campo visivo orizzontale in gradi (in 4:3; il 16:9 lo allarga). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_HEIGHT` | 430 | Con player3rd: altezza dell'occhio, unità del gioco. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_LAG` | 0,3 | Con player3rd: costante di tempo dello smorzamento, secondi (0 = nessuno). | `recomp/runtime/pes6_camera.cpp` |
-| `PES6_CAM_STICK` | acceso (prima persona: nel riferimento del giocatore) | Con player3rd/player1st: la levetta segue la camera (quarto 0x59274A dato ai comandi del pad 0x99E470: su = verso la porta attaccata); in prima persona, a gioco in corso, la levetta del pad del giocatore seguito è girata in più verso la direzione del corpo (su = avanti per il giocatore, riferimento fissato mentre la levetta è tenuta; 0x99EDE0, docs/GAME_CAMERA.md §11.1); `=goal` in prima persona resta verso la porta attaccata; `=0` resta quella della camera del gioco. | `recomp/runtime/pes6_camera.cpp` (+1) |
-| `PES6_CAM_STICK_STEER` | 0,6 | Con PES6_CAM=player1st e la levetta nel riferimento del giocatore: costante di tempo (s) con cui il riferimento segue il corpo mentre la levetta è tenuta entro 30° da "su" (sterzare); `=0` il riferimento resta quello del momento in cui la levetta è stata spinta (GAME_CAMERA.md §11.1). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_STICK` | acceso (prima persona: rispetto a ciò che vedi) | Con player3rd/player1st: la levetta segue la camera (quarto 0x59274A dato ai comandi del pad 0x99E470: su = verso la porta attaccata); in prima persona, a gioco in corso, la levetta sinistra, la croce e le frecce della tastiera del pad del giocatore seguito sono girate in più verso la direzione della vista (su = avanti sullo schermo, destra = destra; la vista senza testa né levetta destra, arrotondata alle 8 direzioni in cui il gioco fa correre; riferimento fissato mentre la levetta è tenuta; 0x99EDE0, docs/GAME_CAMERA.md §11.1, §11.5); `=goal` in prima persona resta verso la porta attaccata; `=0` resta quella della camera del gioco. | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_CAM_STICK_STEER` | 0 (spento) | Con PES6_CAM=player1st e la levetta rispetto alla vista: costante di tempo (s) con cui il riferimento segue la vista mentre la levetta è tenuta entro 30° da "su" (sterzare); 0 = il riferimento resta quello del momento in cui la levetta è stata spinta (GAME_CAMERA.md §11.5). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CONFIG_PANEL` | acceso | In settings.txt: `=0` non mostra il pannello delle impostazioni all'avvio (Option lo riapre). | `recomp/app/launcher.sh` (+1) |
 | `PES6_FINAL` | spento | HUD della partita disegnato da noi alla risoluzione della finestra, immagine ingrandita con bicubico. | `rt/gs/hw/gs_fast_interp.inl` (+1) |
 | `PES6_FLIGHTREC` | spento | Registratore dei difetti: tiene le ultime ~3 s di immagini, F9 le salva come PNG con un estratto del log. | `rt/ps2_pad.cpp` (+2) |
@@ -220,7 +225,7 @@ Totale 416: utente 85, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 | `PES6_AUDIO_CRI_DUMP` | spento | Con PES6_AUDIO_CRI=native: `=<file>` il nostro flusso CRI a 48 kHz nel formato dell'AutoDMA (256 campioni sinistri e 256 destri), da confrontare con PS2X_SPU2_ADMA_DUMP della via emulata (tools/audio_compare.py stream). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_CAM_GAMETYPE` | spento | `=0..12`: forza il tipo di camera del gioco (0x592743) a ogni immagine della camera del menu, anche quelli bloccati (12 = Player, la camera che insegue il giocatore, GAME_CAMERA.md §8.1). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_LOG` | spento | Con le nostre camere: una riga [pes6:matchcam] a ogni cambio di stato della camera (camera del menu sì/no, ferma, stato 0x592730, sotto-stato 0x592742, tipo 0x592743, quarto 0x59274A) e, con player3rd/player1st, una riga [pes6:closecam] ogni 250 immagini (giocatore seguito, occhio, bersaglio); `=2` anche i cursori dei pad e occhio/bersaglio del modulo a ogni immagine; `=3` [pes6:closecam] ogni 25 immagini. | `recomp/runtime/pes6_camera.cpp` |
-| `PES6_CAM_STICK_LOG` | spento | Con la levetta nel riferimento del giocatore: righe [pes6:stick] (angolo e forza grezzi delle due levette, corpo, riferimento, rotazione) ogni 50 tick con la levetta mossa; `=2` ogni 5. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_STICK_LOG` | spento | In prima persona: righe [pes6:stick] (pad virtuale, levette grezze, direzione del corpo +0x26/+0x28, corpo, vista, riferimento) a ogni cambio dei comandi; `=2` anche ogni 10 vblank. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_EDGE_WATCH` | spento | `=<dir>`: cerca picchi di sfarfallio sui bordi laterali dell'immagine, li logga e salva i primi come PNG. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_THR` | 6 | Con PES6_EDGE_WATCH: soglia di blocchi cambiati per dichiarare un picco. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_VB` | 0 | Con PES6_EDGE_WATCH: vblank da cui iniziare a guardare. | `rt/gs/hw/gs_fast_interp.inl` |

@@ -453,7 +453,7 @@ The user played first person in a phone viewer (§10) and found it hard: stick u
 showed, the free head-look kept turning the view, and the game kept switching the controlled player. Three changes, all
 in first person only; a fourth makes StereoView work with the user's presenter settings.
 
-### 11.1 The stick in the player's frame (`PES6_CAM_STICK`, default in first person)
+### 11.1 The stick in the player's frame (`PES6_CAM_STICK`, default in first person; revised in §11.5)
 - **Where**: `0x99EDE0` (game.ovl, once per match tick) turns each pad's two analog sticks into the stick tables
   `0xCB6390 + 4·pad` (the left stick, the one that moves the player [F: run `st1`, LX/LY]) and `0xCB6370 + 4·pad`
   (u16 angle, u8 strength 0..8, u8 direction byte from the octant table `0xCAA2E0`). Right after it, for the pad whose
@@ -478,7 +478,7 @@ in first person only; a fourth makes StereoView work with the user's presenter s
   line; a throw-in followed (left phase in the attacking frame, −90°), then up → **−93°, along the facing** (frame
   −93°). `st2g` (`=goal`, same script): up → +3° both times (towards the goal), as before.
 
-### 11.2 Head-look comfort (`PES6_HEADLOOK`, default `comfort`)
+### 11.2 Head-look comfort (`PES6_HEADLOOK`, default `comfort`; the base is the view's yaw of §11.5)
 - **Mapping**: view yaw = body + f(head yaw), f(h) = sign(h) · M · tanh(G · max(0, |h| − D) / M): dead zone D
   (`PES6_HEADLOOK_DEADZONE`, 5°), gain G (`_GAIN`, 0.5), soft limit M (`_MAX`, 45°: no wall at the end); pitch = head
   pitch × `_PITCH` (1) − 8°, ±80°. `_RECENTER` (s, default off): the head's straight-ahead drifts to where it points.
@@ -526,4 +526,37 @@ in first person only; a fourth makes StereoView work with the user's presenter s
   short mono stretch (~20 pictures) at the kick-off cut; encode 9.3 ms, end-to-end 11 ms. `rl` (`PES6_LOWLAT=0`,
   `PS2X_HEADLESS_PRESENT=1`): 4,446 pictures from the window loop's path, mono, at the GS sizes (1280×896, 1024×1024 ...).
   The iOS app builds (`xcodebuild`, generic iOS, no signing); the disconnect path was not run on a phone [I].
+
+### 11.5 Second round: a calm view, the stick relative to the screen, the right stick looks (6/12 midday)
+The user played first person on the screen: "can't tell what I'm doing, the camera moves by itself". Causes: the view's
+yaw was the movement direction smoothed 0.12 s (every dribble swung it), the automatic look at the ball (60°, and its
+pitch), and the jump at each player switch without the lock.
+- **The view's base yaw** (`g_cs.viewYaw`): the movement direction is averaged over ~0.5 s (`heading`); the view stays
+  put while that heading is within `PES6_CAM_P1_DEADBAND` (20°) of it, and once past, turns all the way to it with
+  `PES6_CAM_P1_TURN` (0.4 s), then rests again (hysteresis). The eye sits on that yaw too. No look at the ball
+  (`PES6_CAM_P1_HEAD` default 0; >0 brings it back), pitch fixed at −8°.
+- **Left stick relative to the screen**: the frame of §11.1 is now the view's base yaw (no head, no right stick), still
+  latched while the stick is held (no running in circles), taken again after 0.1 s at rest; steering off by default
+  (`PES6_CAM_STICK_STEER=0`: with it, a body turned by the game dragged "up" along). The game runs players in 45° steps of
+  the pitch [F: `dr4`: frame 68°, stick up → ran at 42°], so the frame is snapped to the nearest of the 8 directions: up =
+  the one nearest to where you look, and the view then settles on it. **D-pad and arrow keys**: with the stick at rest,
+  the held direction bits of the virtual pad (`0xCB62B0 + 0x18·pad`, +0 pressed / +8 held: up 0x10, right 0x20, down
+  0x40, left 0x80 [F: `dp1`]) become a full left-stick push (angle, strength 8, octant byte) and are cleared, so they turn
+  the same way. Set pieces unchanged (attacking axis).
+- **Right stick looks around** (`PES6_CAM_P1_LOOK` 100° yaw, `_LOOK_PITCH` 35°, `_LOOK_LAG` 0.12 s): read from
+  `0xCB6370 + 4·pad` after `0x99EDE0` and cleared there, for the followed player's pad only, whenever the first-person
+  camera is on; the game would otherwise take it as a second direction (`0xA70990`: the wanted direction from +0xFE for a
+  pad with the option `0x591972`) [I]. Springs back when released. It adds to the headset pose (§11.2); neither touches
+  the running frame. `PES6_CAM_P1_LOOK=0` leaves the right stick to the game.
+- **Player switch without the lock**: the view snaps to the new player's own body direction (`MatchPlayer` +0x26, u16;
+  yaw = −a·π/32768 [F: `dp1`, +0x26 = 0xD000 ↔ movement 68°]); in a set piece towards the pitch as before. A cut, not a
+  swing. The lock (§11.3) stays the recommended way.
+- **Verified** (headless, `dr.txt`: kick-off, 6 s of dribbling "up" with the stick wiggled ±20° every 0.6 s, then up +
+  right stick right 2 s, up + right stick left 2 s, up 2 s): `dr5` view base **68° constant for 2.5 s of dribbling**, one
+  real turn to 86° (the run settled on the 90° direction), then **86° steady** while the right stick looked −100° and
+  +100° (offset logged) and sprang back to 0 within ~0.5 s; the run kept 83…105° throughout (up = forward). Before the
+  change (`dr1`) the base wandered 62…85° in the same dribble. `dp1`: d-pad up ran along the view (±25°), d-pad right
+  at 130° with the view at 40° (right of the view), right stick alone: view −100°, the player stood still. `ul1` (no
+  lock): kick-off switch 10 → 11 snapped to 68° (11's body direction), throw-in switch to player 8 snapped to the
+  pitch-facing direction; no swing.
 

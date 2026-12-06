@@ -581,7 +581,13 @@ namespace
         // player1st: the controlled player's eyes
         float height1 = 440.0f;  // PES6_CAM_P1_HEIGHT eye height (1.73 m)
         float fwd1 = 25.0f;      // (eye in front of the body's centre)
-        float head1 = 60.0f;     // PES6_CAM_P1_HEAD   the head turns towards the ball at most this much off the body's direction
+        float head1 = 0.0f;      // PES6_CAM_P1_HEAD   the head turns towards the ball at most this much off the view's direction
+                                 // (0 = never, the default since 6/12: a camera that moves by itself is hard to play, §11.5)
+        float dead1 = 20.0f;     // PES6_CAM_P1_DEADBAND the view's yaw ignores body-direction changes below this (degrees)
+        float turn1 = 0.4f;      // PES6_CAM_P1_TURN   time constant (s) of the view turning to a new running direction
+        float rsYaw = 100.0f;    // PES6_CAM_P1_LOOK   right stick: look this far left/right (degrees; 0 = the right stick stays the game's)
+        float rsPitch = 35.0f;   // PES6_CAM_P1_LOOK_PITCH right stick: look this far up/down (degrees)
+        float rsLag = 0.12f;     // PES6_CAM_P1_LOOK_LAG time constant (s) of the look following the stick and springing back
         float fov1 = 75.0f;      // PES6_CAM_P1_FOV    horizontal field of view in 4:3
         float lag1 = 0.15f;      // PES6_CAM_P1_LAG    smoothing time constant of the look (s)
         float near1 = 12.0f;     // PES6_CAM_P1_NEAR   near plane, render units (12 = 60 game units, ~24 cm; the game's 50)
@@ -589,7 +595,7 @@ namespace
         float eyeOffset = 0.0f;  // PES6_CAM_EYE_OFFSET per-eye offset along the camera's x axis, game units (stereo, §8.6)
         bool stick = true;       // PES6_CAM_STICK=0: the stick stays in the game's camera frame
         bool stickPlayer = true; // first person: stick up = where the player faces (PES6_CAM_STICK=goal: towards the goal, §11.1)
-        float stickSteer = 0.6f; // PES6_CAM_STICK_STEER: time constant (s) of the frame following the body while the stick is
+        float stickSteer = 0.0f; // PES6_CAM_STICK_STEER: time constant (s) of the frame following the view while the stick is
                                  // held near "up" (steering); 0 = the frame stays as it was when the stick was pushed
     };
     // PES6_STEREOVIEW head-look in first person (§11.2): view yaw = body + f(head yaw), f = soft-limited
@@ -622,6 +628,9 @@ namespace
         ClosePose pose{};   // the last pose (re-applied while the camera is frozen)
         int quarter = -1;   // the camera quarter to give the pad commands (-1 none)
         float baseYaw = 0;  // the attacking direction's yaw (the stick's frame is turned from it)
+        float viewYaw = 0;  // first person: the view's base yaw (slow, dead band) = the stick's "up" (§11.5)
+        float heading = 0;  // ... the body's slow heading it follows (the movement direction averaged over ~0.5 s)
+        bool turning = false;
         int mode = 0;       // the close mode of the last pose
     };
     CloseState g_cs;
@@ -634,6 +643,14 @@ namespace
     constexpr uint32_t kMatchPlayers = 0x0058E5B0u, kMatchPlayerSize = 0x240u;
     constexpr uint32_t kCameraQuarter = 0x0059274Au; // u16: 0 / 0x4000 / 0x8000, the stick's frame (GAME_PLAYERS.md §4)
 
+    float wrapAngleF(float a)
+    {
+        while (a > 3.14159265f)
+            a -= 6.2831853f;
+        while (a < -3.14159265f)
+            a += 6.2831853f;
+        return a;
+    }
     V3 playerPos(uint8_t *rdram, int id)
     {
         const uint32_t p = kMatchPlayers + uint32_t(id % 23) * kMatchPlayerSize;
@@ -644,6 +661,14 @@ namespace
     {
         const uint32_t info = game::guestRead<uint32_t>(rdram, kMatchPlayers + uint32_t(id % 23) * kMatchPlayerSize + 4u) & 0x01FFFFFFu;
         return info >= 0x00100000u && info < 0x01FF0000u && game::guestRead<uint32_t>(rdram, info + 0x2Cu) != 0u;
+    }
+    // the game's body direction +0x26 (u16, 0x10000 = a turn) as our yaw: the game's angles run against ours (world
+    // angle = atan2(-dz, dx), §11.1)
+    constexpr bool kBodyDirKnown = true;
+    float bodyYaw(uint8_t *rdram, int id)
+    {
+        const uint16_t a = game::guestRead<uint16_t>(rdram, kMatchPlayers + uint32_t(id % 23) * kMatchPlayerSize + 0x26u);
+        return wrapAngleF(-float(a) * (3.14159265f / 32768.0f));
     }
     bool ballPos(uint8_t *rdram, V3 &b)
     {
@@ -724,7 +749,11 @@ namespace
             g_cs.face = base;
             if (rdram[0x00591F24u] != 0u)
                 g_cs.face = norm(V3{base.x * 7000.0f - P.x, 0.0f, -P.z}, base);
+            else if (kBodyDirKnown) // (open play, e.g. a player switch: the new player's own body direction)
+                g_cs.face = dirOf(bodyYaw(rdram, id));
             g_cs.prevPos = P;
+            g_cs.viewYaw = g_cs.heading = yawOf(g_cs.face);
+            g_cs.turning = false;
         }
         // the body's direction: from its movement (kept while it stands)
         {
@@ -737,6 +766,19 @@ namespace
                 g_cs.face = norm(g_cs.face + (mv * (1.0f / ml) - g_cs.face) * a, g_cs.face);
             }
             g_cs.prevPos = P;
+            // first person: the view's base yaw follows the body with a dead band and hysteresis: wobble below dead1
+            // (dribbling, animation, small corrections) leaves it still; past it, it turns all the way to the new running
+            // direction with time constant turn1, then rests again (§11.5)
+            g_cs.heading = wrapAngle(g_cs.heading + wrapAngle(yawOf(g_cs.face) - g_cs.heading) * (1.0f - std::exp(-dt / 0.5f)));
+            const float e = wrapAngle(g_cs.heading - g_cs.viewYaw);
+            if (!g_cs.turning && std::fabs(e) > rad(g_close.dead1))
+                g_cs.turning = true;
+            if (g_cs.turning)
+            {
+                g_cs.viewYaw = wrapAngle(g_cs.viewYaw + e * (1.0f - std::exp(-dt / std::max(g_close.turn1, 0.01f))));
+                if (std::fabs(e) < rad(2.0f))
+                    g_cs.turning = false;
+            }
         }
         V3 toBall = B - P;
         toBall.y = 0.0f;
@@ -761,14 +803,14 @@ namespace
         }
         else
         {
-            // the eyes: on the body's direction, the head turned towards the ball (at most head1), looking at it when it
-            // can, else slightly down
-            const float fy = yawOf(g_cs.face);
+            // the eyes: on the view's base yaw (calm, §11.5), slightly down; with head1 > 0 the head also turns towards the
+            // ball (at most head1) and looks at it when it can
+            const float fy = g_cs.viewYaw;
             const float by = yawOf(toBall), bd = len(toBall);
             const float turn = wrapAngle(by - fy);
-            const bool sees = bd > 60.0f && std::fabs(turn) <= rad(g_close.head1 + 30.0f);
+            const bool sees = g_close.head1 > 0.0f && bd > 60.0f && std::fabs(turn) <= rad(g_close.head1 + 30.0f);
             const float yaw = fy + (bd > 60.0f ? std::min(std::max(turn, -rad(g_close.head1)), rad(g_close.head1)) : 0.0f);
-            eye = P + g_cs.face * g_close.fwd1;
+            eye = P + dirOf(fy) * g_close.fwd1;
             eye.y = P.y - g_close.height1; // (P.y: ~0 on the ground; a jump lifts the eyes)
             float pitch = -rad(8.0f);
             if (sees)
@@ -803,37 +845,50 @@ namespace
         return true;
     }
 
-    // PES6_STEREOVIEW (§10, §11.2): in first person the viewer's head pose turns the look, relative to the body's
-    // direction (the automatic turn towards the ball is left out while a head pose comes in); the eye stays on the body.
-    // Comfort (default): the view follows the body, the head adds a smaller, limited offset (PES6_HEADLOOK_*). Applied at
-    // every camera write, unsmoothed.
+    // First person, looking around (§10, §11.2, §11.5): the view = the base yaw (g_cs.viewYaw, the stick's "up") turned by
+    // the right stick (g_rs*, taken from the pad in stickFrame, springing back when released) plus the viewer's head pose
+    // (PES6_STEREOVIEW, comfort mapping PES6_HEADLOOK_*); pitch -8 degrees plus both. The running frame never sees these.
     float g_headCentre = 0.0f; // PES6_HEADLOOK_RECENTER: the head yaw taken as straight ahead
-    float g_headYawLog = 0.0f, g_viewOffLog = 0.0f; // (PES6_CAM_LOG: the last head yaw and the view's offset from the body)
+    float g_headYawLog = 0.0f, g_viewOffLog = 0.0f; // (PES6_CAM_LOG: the last head yaw and the view's offset from the base)
+    float g_rsWantYaw = 0.0f, g_rsWantPitch = 0.0f; // the right stick's look (radians, + = left / up), per tick
+    float g_rsYaw = 0.0f, g_rsPitch = 0.0f;         // ... smoothed (the spring)
     void headLook(ClosePose &pose)
     {
-        float hy = 0.0f, hp = 0.0f;
-        if (g_head.mode == 0 || !pes6::stereoviewHeadLook(&hy, &hp))
+        static double last = 0.0;
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const float dt = last > 0.0 ? float(std::min(0.2, now - last)) : 0.0f;
+        last = now;
+        const float k = 1.0f - std::exp(-dt / std::max(g_close.rsLag, 0.01f));
+        g_rsYaw += (g_rsWantYaw - g_rsYaw) * k;
+        g_rsPitch += (g_rsWantPitch - g_rsPitch) * k;
+        float hy = 0.0f, hp = 0.0f, vy = 0.0f, vp = 0.0f;
+        const bool head = g_head.mode != 0 && pes6::stereoviewHeadLook(&hy, &hp);
+        if (head)
+        {
+            if (g_head.recenter > 0.0f)
+            {
+                g_headCentre += wrapAngle(hy - g_headCentre) * (1.0f - std::exp(-dt / g_head.recenter));
+                g_headCentre = wrapAngle(g_headCentre);
+                hy = wrapAngle(hy - g_headCentre);
+            }
+            vy = hy;
+            vp = hp;
+            if (g_head.mode == 1)
+            {
+                const float a = std::max(0.0f, std::fabs(hy) - rad(g_head.dead)) * g_head.gain, m = rad(g_head.max);
+                vy = std::copysign(m > 0.0f ? m * std::tanh(a / m) : 0.0f, hy); // (soft limit: no wall at the end)
+                vp = hp * g_head.pitch;
+            }
+        }
+        g_headYawLog = hy;
+        const float offY = vy + g_rsYaw, offP = vp + g_rsPitch;
+        g_viewOffLog = offY;
+        // with the automatic look at the ball (PES6_CAM_P1_HEAD > 0) and nothing turning the view: closePose's look
+        if (!head && g_close.head1 > 0.0f && std::fabs(offY) < 1e-3f && std::fabs(offP) < 1e-3f)
             return;
-        if (g_head.recenter > 0.0f)
-        {
-            static double last = 0.0;
-            const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-            const float dt = last > 0.0 ? float(std::min(0.5, now - last)) : 0.0f;
-            last = now;
-            g_headCentre += wrapAngle(hy - g_headCentre) * (1.0f - std::exp(-dt / g_head.recenter));
-            g_headCentre = wrapAngle(g_headCentre);
-            hy = wrapAngle(hy - g_headCentre);
-        }
-        float vy = hy;
-        if (g_head.mode == 1)
-        {
-            const float a = std::max(0.0f, std::fabs(hy) - rad(g_head.dead)) * g_head.gain, m = rad(g_head.max);
-            vy = std::copysign(m > 0.0f ? m * std::tanh(a / m) : 0.0f, hy); // (soft limit: no wall at the end)
-        }
-        g_headYawLog = hy, g_viewOffLog = vy;
         const V3 d = pose.target - pose.eye;
-        const float yaw = yawOf(g_cs.face) - vy; // (yaw grows towards the screen's right [F: probe sv_probe, runs sv_k0/sv_k40, §10])
-        const float pitch = std::min(std::max(hp * (g_head.mode == 1 ? g_head.pitch : 1.0f) - rad(8.0f), -rad(80.0f)), rad(80.0f));
+        const float yaw = g_cs.viewYaw - offY; // (yaw grows towards the screen's right [F: probe sv_probe, runs sv_k0/sv_k40, §10])
+        const float pitch = std::min(std::max(offP - rad(8.0f), -rad(80.0f)), rad(80.0f));
         const V3 f = dirOf(yaw);
         pose.target = pose.eye + V3{f.x * std::cos(pitch), -std::sin(pitch), f.z * std::cos(pitch)} * std::max(len(d), 100.0f);
     }
@@ -858,31 +913,79 @@ namespace
         game::guestWrite<uint16_t>(rdram, a, ang);
         rdram[a + 3u] = uint8_t(game::guestRead<uint32_t>(rdram, kStickOctants + 4u * (((uint32_t(ang) + 0x1000u) >> 13) & 7u)));
     }
+    // the virtual pad's direction bits (0xCB62B0 + 0x18*pad: +0 pressed this tick, +8 held) [F: run dp1]
+    constexpr uint32_t kVirtualPads = 0x00CB62B0u;
+    constexpr uint32_t kDpadUp = 0x10u, kDpadRight = 0x20u, kDpadDown = 0x40u, kDpadLeft = 0x80u, kDpadAll = 0xF0u;
     void stickFrame(uint8_t *rdram, uint64_t vb)
     {
         static const int log = std::getenv("PES6_CAM_STICK_LOG") ? std::atoi(std::getenv("PES6_CAM_STICK_LOG")) : 0;
         const float dt = g_sf.vb && vb > g_sf.vb ? std::min(0.2f, float(vb - g_sf.vb) / 50.0f) : 0.02f;
         g_sf.vb = vb;
-        if (!g_closeOn || g_cs.mode != kModePlayer1st || !g_cs.valid || rdram[0x00591F24u] != 0u)
-        {
-            g_sf.active = false;
-            return;
-        }
         int pad = -1;
-        for (int i = 0; i < 8 && pad < 0; ++i)
-        {
-            const auto c = game::guestRead<game::PadCursor>(rdram, game::kPadCursors + uint32_t(i) * sizeof(game::PadCursor));
-            if (c.pad < 8u && c.player == g_cs.player)
-                pad = c.pad;
-        }
+        if (g_closeOn && g_cs.mode == kModePlayer1st && g_cs.valid)
+            for (int i = 0; i < 8 && pad < 0; ++i)
+            {
+                const auto c = game::guestRead<game::PadCursor>(rdram, game::kPadCursors + uint32_t(i) * sizeof(game::PadCursor));
+                if (c.pad < 8u && c.player == g_cs.player)
+                    pad = c.pad;
+            }
         if (pad < 0)
         {
             g_sf.active = false;
+            g_rsWantYaw = g_rsWantPitch = 0.0f;
             return;
         }
-        const uint32_t mv = kStickMove + 4u * uint32_t(pad), ot = kStickOther + 4u * uint32_t(pad);
+        const uint32_t mv = kStickMove + 4u * uint32_t(pad), ot = kStickOther + 4u * uint32_t(pad), vp = kVirtualPads + 0x18u * uint32_t(pad);
+        if (log)
+        {
+            static uint32_t lastKey = ~0u;
+            const uint32_t key = game::guestRead<uint32_t>(rdram, vp + 8u) ^ game::guestRead<uint32_t>(rdram, mv) ^ (game::guestRead<uint32_t>(rdram, ot) << 1);
+            if (key != lastKey || (log > 1 && vb % 10u == 0u))
+                std::fprintf(stderr, "[pes6:stick] vb%llu pad %d player %d raw: pressed %08x held %08x left %04x/%u/%02x right %04x/%u/%02x body +26 %04x +28 %04x face %.0f view %.0f frame %.0f%s\n",
+                             (unsigned long long)vb, pad, g_cs.player, game::guestRead<uint32_t>(rdram, vp), game::guestRead<uint32_t>(rdram, vp + 8u),
+                             game::guestRead<uint16_t>(rdram, mv), rdram[mv + 2u], rdram[mv + 3u], game::guestRead<uint16_t>(rdram, ot), rdram[ot + 2u], rdram[ot + 3u],
+                             game::guestRead<uint16_t>(rdram, kMatchPlayers + uint32_t(g_cs.player % 23) * kMatchPlayerSize + 0x26u),
+                             game::guestRead<uint16_t>(rdram, kMatchPlayers + uint32_t(g_cs.player % 23) * kMatchPlayerSize + 0x28u), yawOf(g_cs.face) * 57.2958f,
+                             g_cs.viewYaw * 57.2958f, g_sf.yaw * 57.2958f, g_sf.active ? " latched" : "");
+            lastKey = key;
+        }
+        // the right stick looks around (§11.5): taken from the pad before the game reads it (the game would take it as a
+        // second direction, 0xA70990), springing back when released (headLook)
+        if (g_close.rsYaw > 0.0f)
+        {
+            const float s = std::min(1.0f, float(rdram[ot + 2u]) / 8.0f), a = float(game::guestRead<uint16_t>(rdram, ot)) * (kPi / 32768.0f);
+            g_rsWantYaw = -std::cos(a) * s * rad(g_close.rsYaw); // (right = 0: look right = negative, the head's convention)
+            g_rsWantPitch = std::sin(a) * s * rad(g_close.rsPitch); // (up = 0x4000: look up)
+            game::guestWrite<uint16_t>(rdram, ot, 0);
+            rdram[ot + 2u] = 0;
+            rdram[ot + 3u] = 0;
+        }
+        if (!g_close.stickPlayer || rdram[0x00591F24u] != 0u) // (set pieces: the attacking axis, the game's aiming)
+        {
+            g_sf.active = false;
+            return;
+        }
+        // the d-pad / keyboard arrows as the left stick, so they turn the same way: with the stick at rest, the held
+        // direction bits become a full stick push (angle, strength 8, octant byte) and are taken off the virtual pad
+        const uint32_t held = game::guestRead<uint32_t>(rdram, vp + 8u) & kDpadAll;
+        if (held && rdram[mv + 2u] == 0u)
+        {
+            const int x = ((held & kDpadRight) ? 1 : 0) - ((held & kDpadLeft) ? 1 : 0), y = ((held & kDpadUp) ? 1 : 0) - ((held & kDpadDown) ? 1 : 0);
+            if (x || y)
+            {
+                const uint16_t ang = uint16_t(std::lround(std::atan2(float(y), float(x)) * (32768.0f / kPi)));
+                game::guestWrite<uint16_t>(rdram, mv, ang);
+                rdram[mv + 2u] = 8;
+                rdram[mv + 3u] = uint8_t(game::guestRead<uint32_t>(rdram, kStickOctants + 4u * (((uint32_t(ang) + 0x1000u) >> 13) & 7u)));
+                game::guestWrite<uint32_t>(rdram, vp, game::guestRead<uint32_t>(rdram, vp) & ~kDpadAll);
+                game::guestWrite<uint32_t>(rdram, vp + 8u, game::guestRead<uint32_t>(rdram, vp + 8u) & ~kDpadAll);
+            }
+        }
         const uint16_t raw = game::guestRead<uint16_t>(rdram, mv);
-        const float faceYaw = yawOf(g_cs.face);
+        // the view's base yaw (without the head or the right stick), snapped to the 8 pitch directions: the game runs a
+        // player in 45-degree steps of the pitch [F: run dr4, frame 68 -> ran at 42], so "up" = the one nearest the view
+        // (the view then settles on it); the stick's own angle still adds its fine part
+        const float viewYaw = std::round(g_cs.viewYaw / (kPi / 4.0f)) * (kPi / 4.0f);
         if (g_sf.player != g_cs.player)
             g_sf.active = false, g_sf.player = g_cs.player;
         if (rdram[mv + 2u] == 0u)
@@ -894,21 +997,16 @@ namespace
         {
             g_sf.neutral = 0;
             if (!g_sf.active)
-                g_sf.active = true, g_sf.yaw = faceYaw;
+                g_sf.active = true, g_sf.yaw = viewYaw;
             else if (g_close.stickSteer > 0.0f && std::abs(int16_t(uint16_t(raw - kStickUp))) < 0x1555) // (within 30 deg of up: steering)
-                g_sf.yaw = wrapAngle(g_sf.yaw + wrapAngle(faceYaw - g_sf.yaw) * (1.0f - std::exp(-dt / g_close.stickSteer)));
+                g_sf.yaw = wrapAngle(g_sf.yaw + wrapAngle(viewYaw - g_sf.yaw) * (1.0f - std::exp(-dt / g_close.stickSteer)));
         }
         if (!g_sf.active)
-            g_sf.yaw = faceYaw;
+            g_sf.yaw = viewYaw;
         const int du = int(std::lround(float(kStickSign) * wrapAngle(g_sf.yaw - g_cs.baseYaw) * (32768.0f / kPi)));
-        if (log && (rdram[mv + 2u] || rdram[ot + 2u]) && (g_sf.turned % (log > 1 ? 5u : 50u)) == 0u)
-            std::fprintf(stderr, "[pes6:stick] vb%llu pad %d player %d move %04x/%u other %04x/%u face %.0f frame %.0f base %.0f turn %+d%s\n", (unsigned long long)vb, pad,
-                         g_cs.player, raw, rdram[mv + 2u], game::guestRead<uint16_t>(rdram, ot), rdram[ot + 2u], faceYaw * 57.2958f, g_sf.yaw * 57.2958f,
-                         g_cs.baseYaw * 57.2958f, du, g_sf.active ? " latched" : "");
-        if (rdram[mv + 2u] || rdram[ot + 2u])
-            ++g_sf.turned;
         turnStick(rdram, mv, du);
-        turnStick(rdram, ot, du);
+        if (g_close.rsYaw <= 0.0f)
+            turnStick(rdram, ot, du);
     }
 
     // Writes a pose into the camera module. The game's own matrix gives the axis conventions: the rotation that takes the
@@ -1393,6 +1491,11 @@ namespace pes6
         g_close.fov1 = envF("PES6_CAM_P1_FOV", g_close.fov1, 20.0f, 120.0f);
         g_close.lag1 = envF0("PES6_CAM_P1_LAG", g_close.lag1, 0.0f, 3.0f);
         g_close.near1 = envF("PES6_CAM_P1_NEAR", g_close.near1, 1.0f, 200.0f);
+        g_close.dead1 = envF0("PES6_CAM_P1_DEADBAND", g_close.dead1, 0.0f, 90.0f);
+        g_close.turn1 = envF0("PES6_CAM_P1_TURN", g_close.turn1, 0.0f, 5.0f);
+        g_close.rsYaw = envF0("PES6_CAM_P1_LOOK", g_close.rsYaw, 0.0f, 170.0f);
+        g_close.rsPitch = envF0("PES6_CAM_P1_LOOK_PITCH", g_close.rsPitch, 0.0f, 80.0f);
+        g_close.rsLag = envF0("PES6_CAM_P1_LOOK_LAG", g_close.rsLag, 0.0f, 2.0f);
         g_close.eyeOffset = envF0("PES6_CAM_EYE_OFFSET", 0.0f, -200.0f, 200.0f);
         g_close.stick = !(std::getenv("PES6_CAM_STICK") && std::strcmp(std::getenv("PES6_CAM_STICK"), "0") == 0);
         g_close.stickPlayer = !(std::getenv("PES6_CAM_STICK") && std::strcmp(std::getenv("PES6_CAM_STICK"), "goal") == 0);
@@ -1491,7 +1594,7 @@ namespace pes6
             }
             ClosePose pose = g_cs.pose;
             if (mode == kModePlayer1st)
-                headLook(pose); // (PES6_STEREOVIEW: the phone's head pose turns the look, §10)
+                headLook(pose); // (the right stick and the phone's head pose turn the look, §10, §11.5)
             g_closeOn = applyPose(rdram, pose, g_close.eyeOffset);
             if (!g_closeOn)
                 g_camBlend = 0.0f;
@@ -1505,10 +1608,10 @@ namespace pes6
                                  (unsigned long long)g_padCmdCalls);
                 }
                 const ClosePose &p = g_cs.pose;
-                std::fprintf(stderr, "[pes6:closecam] vb%llu %s player %d (%s) eye %.0f %.0f %.0f target %.0f %.0f %.0f focal %.0f near %.0f quarter %d (set %llu) frames %llu poses %llu full-clip objects %llu body %.0f head %.1f view offset %.1f\n",
+                std::fprintf(stderr, "[pes6:closecam] vb%llu %s player %d (%s) eye %.0f %.0f %.0f target %.0f %.0f %.0f focal %.0f near %.0f quarter %d (set %llu) frames %llu poses %llu full-clip objects %llu view base %.0f head %.1f view offset %.1f\n",
                              (unsigned long long)vb, modeName(mode), g_cs.player, g_followLock ? "locked" : g_followPad ? "pad cursor" : "nearest the ball", p.eye.x, p.eye.y, p.eye.z, p.target.x, p.target.y, p.target.z, p.focal,
                              p.zNear, g_cs.quarter, (unsigned long long)g_quarterSet, (unsigned long long)g_closeFrames, (unsigned long long)g_closePoses, (unsigned long long)g_fullClipObjects,
-                             yawOf(g_cs.face) * 57.2958f, g_headYawLog * 57.2958f, g_viewOffLog * 57.2958f);
+                             g_cs.viewYaw * 57.2958f, g_headYawLog * 57.2958f, g_viewOffLog * 57.2958f);
             }
         });
         // Full clipping for the stadium's objects under a close camera (GAME_CAMERA.md §8.4). The stadium/pitch objects
@@ -1574,8 +1677,9 @@ namespace pes6
                      g_cam.fov, g_cam.ramp, g_close.dist3, g_close.height3, g_close.ahead3, g_close.ball3, g_close.fov3, g_close.lag3, g_close.height1,
                      g_close.head1, g_close.fov1, g_close.lag1, g_close.near1, g_close.eyeOffset, int(g_close.stick),
                      g_gameType >= 0 ? (std::string("; game camera type forced to ") + std::to_string(g_gameType)).c_str() : "");
-        std::fprintf(stderr, "[pes6] first person: stick %s (steer %.2f s); head-look %s (gain %.2f, dead zone %.0f, max %.0f, pitch %.2f, recentre %.0f s)\n",
-                     !g_close.stick ? "in the game's frame" : g_close.stickPlayer ? "in the player's frame" : "towards the goal attacked", g_close.stickSteer,
+        std::fprintf(stderr, "[pes6] first person: view dead band %.0f deg, turn %.2f s, right stick looks %.0f/%.0f deg; stick %s (steer %.2f s); head-look %s (gain %.2f, dead zone %.0f, max %.0f, pitch %.2f, recentre %.0f s)\n",
+                     g_close.dead1, g_close.turn1, g_close.rsYaw, g_close.rsPitch,
+                     !g_close.stick ? "in the game's frame" : g_close.stickPlayer ? "relative to the view" : "towards the goal attacked", g_close.stickSteer,
                      g_head.mode == 0 ? "off" : g_head.mode == 2 ? "free" : "comfort", g_head.gain, g_head.dead, g_head.max, g_head.pitch, g_head.recenter);
     }
 
@@ -1593,7 +1697,7 @@ namespace pes6
         // right after it, for the pad of the followed player, both angles are turned by the angle between the frame
         // (the body's direction, latched while the stick is held) and the attacking axis that the camera quarter gives
         // the pad commands, so stick up = forward. Open play only (0x591F24 = 0): set pieces keep the attacking axis.
-        if (g_close.stickPlayer && runtime.hasFunction(0x0099EDE0u))
+        if ((g_close.stickPlayer || g_close.rsYaw > 0.0f) && runtime.hasFunction(0x0099EDE0u))
         {
             static PS2Runtime::RecompiledFunction s_sticks;
             s_sticks = runtime.lookupFunction(0x0099EDE0u);
