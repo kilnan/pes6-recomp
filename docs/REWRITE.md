@@ -852,3 +852,25 @@ identical in all 11 edge cases; 51 of 52 paths reached over samples + cases (not
 
 **The "Classic AI, deciphered" variant**: `PES6_REWRITE=aiclassic` selects every readable AI group (`aipos`, `aiteam`,
 `aibhv`; `isClassicAi` in `rewrite.cpp`). The original stays the default.
+
+## 30. Group 17: the behaviours, readable (6/12)
+
+Group **`aibhv`** (`recomp/game/ai_behaviours.cpp`, `ai_behaviours.h`, part of `aiclassic`); game terms in
+**`docs/GAME_AI.md` §13**. Same writing as §29; all resumable, `wholeRam`, image `game`.
+
+| Address | Name | Decision | Notes |
+|---|---|---|---|
+| `0xC66F20` | `Pes6AiBhv_HoldAttackingShape` | 8 | 9 calls, 7 backward branches; can end in the empty `0x9045E0`, so every scratch write mirrored; `HoldShapeTuning` |
+| `0x98BE90` | `Pes6AiBhv_GoToBall` | 37 | wrapper of the chase core `0x970590` |
+| `0xC68B80` | `Pes6AiBhv_GoalKick` | 4 | restart 6 layout, then 3 ticks |
+| `0x98D350` | `Pes6AiBhv_HoldDefensiveShape` | 36 | 8 calls, 13 backward branches; the step-up block twice (sub-steps 2 and 3, own labels); t0-t2/a3/f-registers mirrored (they survive `0x9842D0`); `DefensiveRestTuning` |
+
+**Verification** (samples `work/unit/s1`, `tools/ai_unit_test.sh work/unit/s1 aibhv cases`): 250 + 250 + 148 + 250
+calls identical (36: at the first attempt); edge cases `bhv8_lost` (both teams "without the ball": the lost-ball branch), `bhv8_lost_owner0`,
+`bhv8_lost_flag` (squad +0x7A bit 7 everywhere), `bhv8_mode5`, `bhv4_goalkick`: identical; coverage of `0xC66F20` 13 of
+14 paths over samples + cases (not: the mode-5 clamp itself, `0xB29640` false in these states), `0x98BE90` and
+`0xC68B80` all paths; `0x98D350` 18 of 19 over samples + cases `bhv36_hasball_keep`, `bhv36_sub3`, `bhv36_sub3_busy`
+(not: a sub-step above 3, never set). Comparisons "where both stopped" all stop at `0x9143D0` (a tail jump reached
+through the decision's end `0xC6A440` -> `0x9832C0`), after the behaviour's own logic; the replay prints the stop pcs
+(`stopped at 0x... xN` in the final `[rewrite]` line). Found by the test: the dice of decision 8 is `attack / 5` (`0x66666667` with `sra 1`), not
+`/ 10` as first read.

@@ -96,6 +96,7 @@ namespace pes6::rewrite
             uint64_t vAtCall = 0;                      // compared where both legs called a stop target (Rewrite::stopAt)
             uint64_t nsOrig = 0, nsRew = 0;
             std::vector<std::string> scratchSeen;
+            std::vector<std::pair<uint32_t, uint64_t>> stopPcs; // where the comparisons "where both stopped" stopped
         };
         struct Entry
         {
@@ -306,6 +307,12 @@ namespace pes6::rewrite
                                  s.vCompared ? double(s.nsRew) / double(s.vCompared) : 0.0);
                     if (final)
                         std::fprintf(stderr, "; most cycles of one call %llu (bound %u)", (unsigned long long)s.vMaxCycles, e.r.maxCycles);
+                    if (final && !s.stopPcs.empty())
+                    {
+                        std::fprintf(stderr, "; stopped at");
+                        for (const auto &q : s.stopPcs)
+                            std::fprintf(stderr, " 0x%X x%llu", q.first, (unsigned long long)q.second);
+                    }
                     if (final && !s.scratchSeen.empty())
                     {
                         std::fprintf(stderr, "; scratch registers that differed at least once:");
@@ -622,6 +629,14 @@ namespace pes6::rewrite
                 s.vAtCall += origAtCall;
                 s.vFull += full;
                 s.vAtStop += origStopped;
+                if (origStopped)
+                {
+                    auto it = std::find_if(s.stopPcs.begin(), s.stopPcs.end(), [&](const auto &q) { return q.first == ctxOrig.pc; });
+                    if (it != s.stopPcs.end())
+                        ++it->second;
+                    else if (s.stopPcs.size() < 16u)
+                        s.stopPcs.push_back({ctxOrig.pc, 1u});
+                }
                 s.nsOrig += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
                 s.nsRew += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t2r).count());
                 bool result = false, stack = false, time = false, calls = false, undeclared = false;
@@ -913,6 +928,7 @@ namespace pes6::rewrite
         addSwitchRewrites();
         addAiPositioningRewrites();
         addAiTeamRewrites();
+        addAiBehaviourRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);

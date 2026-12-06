@@ -463,6 +463,69 @@ game's. Verification: REWRITE.md §29 (250/250 sampled calls and 11 edge cases i
 | player | `0xC6A440` | the rest decision 8 / 36 / restarts; frees the team-task byte (§8) | [R] |
 | player | `0x9E20D0`, `0x912D50`, `0x912530` | formation point, off-ball point with / without the ball (§7) | [V] `aipos` |
 | player | role adjusters `0x975950..0x978F00`, `0x974290..0x9777B0`, `0x922120`, `0x9842D0` | per-role touches of the point, run to it | [?] |
-| behaviours | table `0xCA9DF0` (§2) | one per decision; 37, 36, 39, 4, 8, 12 most frequent (§9) | see §13 |
+| behaviours | table `0xCA9DF0` (§2) | one per decision; 37, 36, 39, 4, 8, 12 most frequent (§9) | 8, 36, 4, 37 (wrapper) [V] `aibhv`; 39, 41, 12, 7, 2, chase core `0x970590` [R]; see §13 |
+| transitions | `0x96B070`, `0x915EA0`, `0x916620` | who changes decision and why (§13.1) | [R] |
 | on the ball | `0xC23AA0` | the carrier's choice (pass/shot/dribble) | [?] (AI_API.md: catalogue of its outputs) |
 | keeper | `0x9E02F0` + choosers | keeper state machine (AI_API.md §9) | [R] |
+
+## 13. The behaviours and how a player changes decision (6/12)
+
+### 13.1 Who sets a decision [R: every call site of the setters `0x9832C0`, `0x983260`, `0x9832A0(p, d, sub-step)` in
+`game.ovl` and `training_free`; meaning [I]]
+
+The behaviours almost never choose the next decision: they only end themselves (`0xC6A440`, §8). **The transitions are
+made by `0x96B070`**, which `0x96F290` runs for every CPU player every tick (§3 step 3; it returns 1 after a change,
+the caller then clears the player's orders, or 2 = skip the player this tick):
+1. the keeper holds the ball (`0x591F14` != 0) -> **7** for everybody;
+2. in play, **the first man to the ball** (`0x591E4F + 2 * side`): on the ball or receiving it (`0x967560`: classes
+   2/11/14/19/25/27) -> **12**; else his team has the ball -> **14**; else -> **37** (go for the ball);
+3. the second man or a support man (`0x591E50`, `0x591F16/17`): `0xA17240`/`0xA1A5C0` -> 0 (re-pick); team without
+   the ball and `0xC5EAB0` (the ball target in his half, the carrier close or coming, phase 2..5) -> **41** (close down);
+4. not his turn (`id % 0x5926F2`) and nothing new -> keep;
+5. by the current decision: 1..3 (restarts) with a marked opponent -> **39**; 8..35 -> `0x915EA0`; 36..54 (not 40) ->
+   `0x916620`.
+
+`0x915EA0` (team with the ball, from 8..35; class 7, not the first man, gate G): `0xCB52BE` -> 45; a marked opponent ->
+39; then the team-task bytes in this priority: `0xCB5301/02/03` -> 9/10/11, `52BD` -> 19, `52A4` -> 20, `52AB` -> 28,
+`52AA` -> 22, `52AC` -> 23, `52B4` -> 13, `5309 + side` -> 15, `52D4[0..3]` -> 17, `52B5` -> 31, `0x910CE0` -> 27,
+`52B0 + side` -> 16; **only from 8** the player's own checks: `0x917F90` -> 34, `0x917390` -> 32, `0x916F00` -> 26,
+`0x916B10` -> 24, ball at feet + role 1/2/6-9 + fewer than 2 team-mates in 29 -> 29.
+`0x916620` (team without the ball, from 36..54): `0xCB52AE` -> **51** (the presser), `52BE` -> 45; 43/44 stay;
+`0x9193D0` (tactics bytes `0x5A2021/2073`) 2 -> 44, 1 -> 43; a marked opponent -> **39**; gate G, then `52A5` -> 53,
+`52AF` -> 52, `52B0 + side` -> 16.
+Restarts: `0xBEAA80` and the restart set-ups give everybody 2 (free kick, restart 1), 3 (throw-in, 2), 1 (corner, 3),
+4 (goal kick, 6), 6 (kick-off?); `0xC6A440` gives the same by restart; 39 ends through `0x98AC30` in **40** in open
+play (2/3/1/4 at restarts).
+**Never set**: 18, 21, 25, 30, 33, 35, 38, 42, 46, 47, 48, 49, 50, 54 (so the task bytes of 47 and 50 never become
+decisions; `GiveAndGoChaser` works through an order). Correction to §7.2 / §2: restart 6 is the **goal kick** (its
+focus `(±12057, ±2344)` is the goal-area corner), not the corner; restart 3 is the corner.
+
+The graph from the two rests: **8** -> 9, 10, 11, 13, 15, 16, 17, 19, 20, 22, 23, 27, 28, 31, 45, 39 and (only from 8)
+24, 26, 29, 32, 34; **36** -> 51, 52, 53, 16, 45, 39, 43/44; both -> 12/14/37/41/7 forced by `0x96B070`.
+
+### 13.2 The behaviours read so far [R, meaning I]
+
+| Dec. | Function | What the player does | Status |
+|---|---|---|---|
+| 8 | `0xC66F20` | **attacking rest**: the off-ball point of the team with the ball (`0x912D50`), kept 2048 away from a nearby player (`0x914430`), run there. Ball just lost: the first man gives up (-> 36); a forward far up (dir * x > 7961, \|z\| < 4392) **stays up for the counter** if the ball is loose in his attacking zone and either squad flag +0x7A bit 7 or a dice `rand(50 - attack/5 + 5 * (+0x7E bit 7)) < 25` (attack = +0x81 above 40); else -> 36 (then the empty `0x9045E0`). Mode 5: 512 short of the offside line | [V] `aibhv` |
+| 37 | `0x98BE90` -> `0x970590` | **go for the ball** (the first man of the team without the ball, or a support man): stop marking, first tick resets the chase; while still a ball man and in play the core chases: ground mode (`0x970BE0`: steers like a pad, +0xB0 0x40000 + stick toward the ball through free 45 deg sectors `0xCB5374`, starts the ball-meeting classes 15/22/23) or air mode (`0x970F70`: a header state machine +0x210, defensive 1 / attacking 7, clearance or header pass/shot bits), switching with a hysteresis `0x5925E0` by the ball's height vs the player's head height (squad +0x8C: height), the predicted meeting point (`0xA14EC0`, table `0x591F44`) and the CPU level `0x591BBC` (< 3: always go up) | wrapper [V], core [R] |
+| 4 | `0xC68B80` | **goal kick**: during restart 6 the restart layout (`0x96D1A0` -> `0x92BCA0`), then three ticks and the end | [V] `aibhv` |
+| 36 | `0x98D350` | **defensive rest**: ends when his team wins the ball (unless the last touch was the other side's, `0xA09950`) or he becomes the first man (not in break state 10 when in his own half and facing the ball's way); the defensive point (`0x912530`); **midfielders and forwards (role >= 10) never deeper than the line height `0xCB530E[side]`; defenders never ahead of it**, except the line defender (`0x591EE8`, roles 8-9, class 7) who **steps up** while the ball is owned or passed beyond the third-deepest player (`0x591EE0`); early in the possession (`0xCB52C8 < 0x5926EC`) defenders below role 8 in their own half pull z 6/10 toward the ball; sub-step 3 squeezes z to (z + ball z) / 3 until the breakaway flag and `0xCB5308` clear; kept 1024 from a nearby player (`0x914430`), run | [V] `aibhv` |
+| 39 | `0x98C460` | **man-marking**: +0x1E8 the man; the spot = the defensive point overridden by `0x912460`: **goal-side** `x = (man x + 3 x')/4 - d * dir` with d = 768 (3 m) in open play (896 at free kicks/throw-ins), ahead of a man running at goal; z: threat 3 = his z pulled to the centre and the ball, threat 1/2 = 1 m goal-side and his z + 32 * vz; strict marking by type (sub-steps 5/7/10, 6 = in front); drops the man when unassigned, free to drop (`0x910D80`), harmless (threat 0) or (threat 1, role < 8, loose marking); ends in 40 | [R] |
+| 41 | `0x98B5B0` | **close down** (second man): the chase core in sub-step 1, a point 1024 off the carrier at 45 deg or the ball + 2048; sub-step 2 shadows during a pass | [R] |
+| 12 | `0xC661A0` | **on the ball (movement)**: dribble heading toward `0xCB5386[side]` in 45/90 deg steps when the space score `0x952A50` allows, blocked by pressure tests; the pass/shot choice is `0xC23AA0`; ends off the ball | [R] |
+| 7 | `0xC65990` | **keeper holds the ball**: shape for the distribution (defenders drop 4096 / push 2048, others clamped to the lines) | [R] |
+| 2 | `0xC68E00` | **free kick**: the free-kick layout `0x928A50`, attackers' run patterns (`0xCB4B00`, 8 patterns by abilities and dice), defenders on the line and marking a nearby man | [R] |
+
+The fields of the marking and chase: +0x1E8 the marked man, +0x1EC..+0x1F4 marking scratch, +0x1E0/+0x1E4 the player
+`0x914430` keeps the point away from (36 / 8), +0x20E chase cooldown, +0x20F chase mode (1 ground, 2 air), +0x210 the
+header state.
+
+### 13.3 Rewrite, tuning
+
+`recomp/game/ai_behaviours.cpp` (group `aibhv`), `ai_behaviours.h`: `HoldShapeTuning` (decision 8: stay-up depth and
+width, the dice, the keep-apart distance), `DefensiveRestTuning` (decision 36: the keep-apart distance, the role that
+splits "never deeper" / "never ahead" of the line height, the early z pull toward the ball, the squeeze divisor),
+`kShortWaitTicks`. Customisation examples: a higher block = `midfieldRole` lower (more players held in front of the
+line) together with `defensiveTuning()` (§7.6); a narrower defence = `ballZPull` up; a more patient forward = the
+decision-8 dice. Verification REWRITE.md §30.

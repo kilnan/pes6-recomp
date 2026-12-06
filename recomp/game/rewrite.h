@@ -181,6 +181,7 @@ namespace pes6::rewrite
     void addSwitchRewrites(); // game_switch.cpp
     void addAiPositioningRewrites(); // ai_positioning.cpp
     void addAiTeamRewrites();        // ai_team.cpp
+    void addAiBehaviourRewrites();   // ai_behaviours.cpp
 
     // unit_test.cpp: unit-level differential tests (docs/REWRITE.md §29). Capture of real inputs during a run
     // (PES6_UNIT_CAPTURE), replayed offline through the differential check (pes6_headless --unit)
