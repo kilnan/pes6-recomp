@@ -573,3 +573,23 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
 - **Control match** (as §7.12, `new_p1fix`, `PES6_CAM=player1st`): vb14,000 in 282 s, CPU 118 + 13 s (third person
   §7.12: 122 + 12 s), audio 100% of real time, 0 underruns, no crash; 120,855 stadium objects drawn with full
   clipping, 535,571 stadium parts clipped on the GPU (`PES6_NATIVE_ZCLIP`).
+
+### 7.14 App updated: stereoscopic 3D prototype (6/12 morning) [F unless marked]
+
+- **Binary**: `PES 6.app/Contents/MacOS/pes6-game` = build of **d630e28** (`PES6_STEREO=sbs|anaglyph`, opt-in,
+  `GAME_CAMERA.md` §9), clean worktree `work/cam3-wt` at that commit, `work/harness-build-cam3` linked to a private
+  runtime build `work/ps2runtime-build-stereo` of the same sources as `ext/` (the shared `work/ps2runtime-build` is not
+  rebuilt by me; its next build picks the renderer change up). **Panel** rebuilt: Grafica → «3D stereoscopico» (Spento /
+  Affiancato / Anaglifo rosso-ciano); `--save` on a copy of `settings.txt`: the same lines. Previous in
+  `work/app-backups/pes6-game.20261206-0613` (42226b9) and `pes6-config.20261206-0613`; the oldest pair removed.
+- **port_check** with stereo off: base user wide hud menus menushd gsoff native replay noraster audio **IDENTICO**
+  (binary on 42226b9 + the stereo work), base user wide **IDENTICO** with the installed binary; local patch regenerated
+  and reproduced, 405 switches catalogued.
+- **Control match** (as §7.12, `PES6_CAM=player1st PES6_STEREO=sbs`): vb14,000 in 280 s, audio 100%, 0 underruns, no
+  crash; CPU 142 + 14 s (first person without stereo, §7.13: 118 + 13 s; live runs share the machine with the other
+  agent's emulators, so the difference is not attributed [I]). The headless presenter of this run does not take the
+  in-between-frame path, so the eye views themselves were checked in the offscreen runs of §9.2.
+- **For the user**: panel → Grafica → «3D stereoscopico» → Affiancato (a 3D TV/monitor in SBS mode, a headset or video
+  glasses that take half side-by-side, parallel free viewing) or Anaglifo rosso-ciano (red-cyan glasses, red on the
+  left eye); best with the camera «Prima persona» or «Dietro il giocatore». Depth: `PES6_STEREO_DEPTH` (default 2),
+  screen distance `PES6_STEREO_CONV` (metres) in `settings.txt`.
