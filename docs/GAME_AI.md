@@ -286,10 +286,10 @@ riprese).
 | 39 | `0x98C460` | **man-marking** [V] `aibhv` (`ai_marking.cpp`): every tick channel 3 is cleared unless his man is the opponents' first man with a threat, a pass is under way, or he has no man; he stops at once (-> 40 via `0x98AC30`) when he becomes his side's first man in play or is in class 26; (re)start when the sub-step does not match his marking type (1 -> 5, 2 -> 7, 3 -> 6 in front, 4 -> 10; none -> 1; throw-in -> 2), keenness +0x1F4 = 40 + ability(+0x6B)/2 (max 100); sub-steps 2/3 (throw-in / corner) take the restart spot `0x98C060`; marking proper (1, 5, 6, 7, 10; tight with tactics mode 2/3 or a strict sub-step): switch to a newly assigned man (`0x98CA50`), drop him when unassigned, free to drop (`0x910D80`), harmless (threat 0) or (threat 1, loose marking, role < 8, in play) unless channel 3; else the defensive point overridden by the goal-side spot `0x912460`; runs there (`0x9842D0`, dead ball `0x9840C0`). `ManMarkTuning`: keenness formula, the drop role | [V] |
 | 4 | `0xC68B80` | 11.613 | 10,6 | [?] |
 | 8 | `0xC66F20` | 10.842 | 9,9 | **riposo con la palla**: `0x912D50` + `0x9842D0`, inserimento a caso (§8) |
-| 12 | `0xC661A0` | 8.925 | 8,1 | [?] |
-| 7 | `0xC65990` | 6.814 | 6,2 | [?] |
+| 12 | `0xC661A0` | **carry the ball (movement)** [V]: first tick set-up and a first steer toward the free direction; ends when he is neither on the ball nor receiving it; "may turn toward goal" unless pressed (`0xC050E0`, three pressure cones `0x952420` of 4096/8192/16384 wide, 1792/1408/1024 long), a low dribble level `0x962BC0` (< 2, or 2 with squad +0x72 < 80), button 0x800 or no space; receiving: steer to the free heading if >= 6145 off the goal direction; on the ball: 12288..20480 off goal -> turn 45 deg if the space score < 99, 20480..28672 -> turn 90 deg if it beats straight at goal. Pass/shot choice is `0xC23AA0`. `CarryTuning` | [V] (30/31 paths) |
+| 7 | `0xC65990` | **keeper holds the ball** [V]: opponents (sub-step 2/3) from the defensive point, defenders 4096 deeper, the others x 1/10 toward their own line then 2048 deeper, z x 0.8; keeper's team (4/5) from the off-ball point, non-defenders 2048 higher but 512 short of the opponents' offside line; "settled" within 2048 x a pace factor; everybody to sub-step 6 (end) when the keeper releases or for the man on the ball. `KeeperShapeTuning` | [V] |
 | 2 | `0xC68E00` | 6.654 | 6,1 | [?] (2 = riposo dopo la ripresa 1) |
-| 41 | `0x98B5B0` | 5.213 | 4,7 | senza palla [?] |
+| 41 | `0x98B5B0` | **close down** (the side's second man) [V] `aibhv` (`ai_behaviours2.cpp`): ends when `0xC5EAB0` fails, he is no longer the second man, becomes the first man, or his team wins the ball (unless break state 10 in his own half facing the ball's way); sub-step 1: the chase core, then in class 7 a cover spot 1024 from the first man (turned toward his own heading by at most 45 deg) when near him, else 2048 ahead of the ball along his heading; a pass under way -> sub-step 2: shadow at the first man's x - 2560 x dir (\|x\| <= 9241), z from the ball or the landing point (5/10 toward his own z, 1/10 to the middle, 1024 apart from the first man). `CloseDownTuning` | [V] |
 | 14, 29, 9, 3, 31, 53, 51, 20, 15, 10, 28 | | 2.172 .. 370 | 2,0 .. 0,3 | |
 | 40, 17, 32, 24, 13, 45, 22, 19, 26 | | 272 .. 10 | < 0,3 | |
 | 1, 5, 6, 11, 16, 18, 23, 25, 27, 33, 34, 43, 44, 46, 47, 49, 52 | | 0 | | mai in questa partita |
@@ -463,7 +463,7 @@ game's. Verification: REWRITE.md §29 (250/250 sampled calls and 11 edge cases i
 | player | `0xC6A440` | the rest decision 8 / 36 / restarts; frees the team-task byte (§8) | [R] |
 | player | `0x9E20D0`, `0x912D50`, `0x912530` | formation point, off-ball point with / without the ball (§7) | [V] `aipos` |
 | player | role adjusters `0x975950..0x978F00`, `0x974290..0x9777B0`, `0x922120`, `0x9842D0` | per-role touches of the point, run to it | [?] |
-| behaviours | table `0xCA9DF0` (§2) | one per decision; 37, 36, 39, 4, 8, 12 most frequent (§9) | 8, 36, 4, 37 (wrapper, core, ground chase), 39 [V] `aibhv`; 41, 12, 7, 2, chase core `0x970590` [R]; see §13 |
+| behaviours | table `0xCA9DF0` (§2) | one per decision; 37, 36, 39, 4, 8, 12 most frequent (§9) | 8, 36, 4, 37 (wrapper, core, ground chase), 39, 41, 12, 7 [V] `aibhv`; 2, the header machine `0x970F70` [R]; see §13 |
 | transitions | `0x96B070` DecisionDispatch | who changes decision and why (§13.1) | [V] `aidec` |
 | transitions | `0x915EA0`, `0x916620` | the team-task bytes -> decisions (attacking / defending side, §13.1) | [R] |
 | on the ball | `0xC23AA0` | the carrier's choice (pass/shot/dribble) | [?] (AI_API.md: catalogue of its outputs) |
@@ -557,7 +557,7 @@ Mod points: `OffBallTuning`/`FormationTuning`/`DefensiveTuning` + `setOffBallHoo
 
 Next, in order of value:
 1. `0x915EA0` / `0x916620` (the team-task bytes -> decisions; samples in `work/unit/s3`) with a hook per task;
-2. chase core, ground chase and decision 39 done; the header machine `0x970F70`, the marking spot `0x90BD80`, decision 41 `0x98B5B0`, 12 `0xC661A0`, 7 `0xC65990`, 2 `0xC68E00`;
+2. chase core, ground chase, 39, 41, 12, 7 done; next the header machine `0x970F70`, the marking spot `0x90BD80`, decision 2 `0xC68E00`, decision 41 `0x98B5B0`, 12 `0xC661A0`, 7 `0xC65990`, 2 `0xC68E00`;
 3. the team jobs: MainPresser and OverlapRunner done; next `0x90D6F0` MarkingAssignment, `0x911160` ThreatRating,
    `0x91F2D0` (samples in `s3`);
 4. the role adjusters `0x975950..0x978F00`, `0x974290..0x9777B0`, `0x922120`, `0x9842D0` (the run to the point).
