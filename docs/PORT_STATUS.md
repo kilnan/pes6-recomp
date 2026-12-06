@@ -612,3 +612,29 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
   checked in the `82e5001` runs (fake phone) [the flapping is attributed to the second sender, not verified].
 - **For the user**: panel → Grafica → «Visore iPhone (StereoView)» → Acceso, with 3D «Affiancato» and «Prima persona»;
   iPhone on the USB cable with the StereoView app open; close any other sender (`sv_test`) first.
+
+### 7.16 App updated: first person that plays, StereoView with the user's settings (6/12 late morning) [F unless marked]
+
+- **Binary**: `PES 6.app/Contents/MacOS/pes6-game` = build of **2f24aa3** (`GAME_CAMERA.md` §11): first person with the
+  stick in the player's frame (default in first person, `PES6_CAM_STICK=goal` = as before), head-look `comfort` by
+  default (`PES6_HEADLOOK`), `PES6_LOCK=0:auto` (one player), `PES6_STEREOVIEW` turning low latency on without
+  `PES6_INTERP`, flat menus to the phone. Clean worktree `work/fp-wt` at that commit, `work/harness-build-fp` linked to
+  a private runtime build `work/ps2runtime-build-fp` of `work/fp-ext` (= `ext/` with the regenerated patch; options as
+  `work/ps2runtime-build`, FFmpeg off). **Panel** rebuilt: Grafica → «Sguardo con la testa (visore)» (Comodo / Libero /
+  Spento); Controlli → «Controlla un solo giocatore» (No / Sì = `PES6_LOCK=0:auto`), «Levetta in prima persona» (Avanti
+  per il giocatore / Verso la porta avversaria); `--save` on a copy of `settings.txt`: the same lines. Launcher, dylibs,
+  `settings.txt` unchanged. Previous in `work/app-backups/pes6-game.20261206-1123` (f940f47) and
+  `pes6-config.20261206-1123`; the oldest pair removed (keep 3).
+- **port_check** (new switches off) with the build: base user wide hud menus menushd gsoff native replay noraster audio
+  patch **IDENTICO**; base user wide **IDENTICO** again with the installed binary.
+- **Control matches** (`work/app-ctl/ctl.sh`, the user's `settings.txt`, copy of the card, real time, to vb11,000):
+  `fp_ctl_old` (old binary) 220 s wall, CPU 125 + 14 s; `fp_ctl_new` (new, the user's settings) 222 s, CPU 87 + 9 s;
+  `fp_ctl_fp1` (new + `PES6_CAM=player1st PES6_LOCK=0:auto`) 222 s, CPU 92 + 9 s, locked on player 11 at the start of
+  open play; all audio 100% of real time, 0 underruns, no crash [the two new runs ran side by side, the old alone: CPU
+  times not comparable]. StereoView itself was checked with the fake phone only (§11.4), not in a control match (it
+  would stream to a phone left on the cable).
+- **For the user**: panel → Grafica: «3D stereoscopico» = Affiancato, «Visore iPhone (StereoView)» = Acceso,
+  «Telecamera della partita» = Prima persona, «Sguardo con la testa» = Comodo; Controlli: «Controlla un solo
+  giocatore» = Sì, «Levetta in prima persona» = Avanti per il giocatore. «Immagini intermedie» can stay off (low latency
+  comes on by itself with the viewer). The iPhone app: Xcode → Run once to install the new version (it now clears to the
+  waiting grid when the game quits).
