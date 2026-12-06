@@ -405,7 +405,7 @@ cross-checked on the decision table), football meaning [I]; none rewritten yet.
 | 1 / E6 | `0x90D6F0` | MarkingAssignment | pairs free defenders with the dangerous (3) attackers by distance, drops stale marks; "all covered?" `0xCB53C5`, "someone free" `0xCB53C6` | +0x1D5, `0xCB5348[10]`, `0xCB52D8/DC` |
 | 1 / E8 | `0x9193C0` | EmptyJob | empty | |
 | 1 / EE | `0x920030` | LastManCover | the deepest defender in decision 8/36 becomes the last man | `0xCB52AF` (dec. 52) |
-| 2 / DC | `0x918780` | OverlapRunner | the overlapping full-back (roles 8/9 via their partner), abilities | `0xCB52AB` (dec. 28) |
+| 2 / DC | `0x918780` | OverlapRunner | **[V]** with gate G and nobody already in 28: the last of the 10 outfield players passing `0x91A380` **[V]** (on the pitch, not the first man, keenness dice +0x1CA, a full-back's partner not already running, nobody coming short (22) or overlapping (28), 1536..4096 behind his side's most advanced man for the +0x7C/+0x7D bonus, the ball within 6732.5 + 32 x ability +0x6A, has squad flag +0x7C or +0x7D); `OverlapTuning` | `0xCB52AB` (dec. 28) |
 | 2 / DD | `0x904E20` | CoverNeed | the team's cover value from the defenders' fatigue and the level | `0xCB530B[team]` (read by `0x912530`) |
 | | `0x91F2D0` | MidfieldRunPress | a midfielder's late run into the box (level < 4, attacking third, dice `5 * level`); a wide player's high press on the build-up | `0xCB52A4` (dec. 20), `0xCB52A5` (dec. 53) |
 | | `0x91C9C0` | ForwardRunner | a forward run per side by role, the +0x1DC "arrow" class, abilities +0x81/+0x6A, level and dice | `0xCB5309 + side` (dec. 15) |
@@ -416,7 +416,7 @@ cross-checked on the decision table), football meaning [I]; none rewritten yet.
 | 2 / E0 | `0x918680` | BehindRunner | a forward (role >= 29) goes in behind (possession old enough, dice +0x1CA/10 %) | `0xCB52AC` (dec. 23) |
 | 2 / E1 | `0x918880` | SupportCalls | support events for players at a good angle to the carrier; a forward comes short | events type 6, `0xCB52AA` (dec. 22) |
 | 2 / E2 | `0x91C6F0` | EdgeOfBoxRunner | a midfielder arrives at the edge of the box (attacking third) | `0xCB52B5` (dec. 31) |
-| | `0x918D80` | MainPresser | **the team without the ball's presser**: goal-side and close to the ball, phase 5, when the carrier is free or breaking | `0xCB52AE` (dec. 51) |
+| | `0x918D80` | MainPresser | **[V] the team without the ball's presser**: with gate G and urgency (a breakaway, `0xCB5308` = 5, the carrier has room, or a sweeper role 4), every dangerous attacker marked (`0xCB53C5`), the ball central (\|z\| <= 5160 broken through / 4392 with a sweeper / 3368 with fewer than 3 in his cone), not phase 4, nobody in 51 yet: among the centre-backs of `0x9192A0` the lowest time-to-ball minus (ball ahead)² (the deepest goal-side man); `PresserTuning` | `0xCB52AE` (dec. 51) |
 | | `0x918350` | SupportRunners | how many team-mates run to support the carrier (level, tactics `0x5A216C`), the nearest ones | events type 4 |
 | | `0x913F80` | OccupancyGrid | a 27 x 17 grid of both teams | `0xCB5462`, +0x204/+0x205 |
 | 2 / E3 | `0x91DC30` | OneTwoRunner | a run off the carrier (level 1-3: one, 4: two), abilities +0x82/+0x74/+0x7B/+0xEE | `0xCB52B4` (dec. 13) |
@@ -456,7 +456,7 @@ game's. Verification: REWRITE.md §29 (250/250 sampled calls and 11 edge cases i
 | Level | Function | What it decides | Status |
 |---|---|---|---|
 | team, per tick | `0x989920` TeamTick | stamina, ball target, lines, team phase, the job scheduler (§11) | [V] `aiteam` |
-| team jobs | `0x911160` .. `0x915120` | who marks whom, who presses, who makes which run (§11.1) | [R] |
+| team jobs | `0x911160` .. `0x915120` | who marks whom, who presses, who makes which run (§11.1) | `0x918780`, `0x91A380`, `0x918D80` [V] `aiteam` (`ai_jobs.cpp`); the rest [R] |
 | team lines | `0x907230`, `0x906220`, `0x98ED90` | offside lines, defending line height, team phase | [R] |
 | ball men | `0x988E10`, `0x983660` | first/second man to the ball, two support men | [R] |
 | player, per tick | `0x96F290` PlayerTick | set pieces, channels, positioning turn, takeover on the ball, decision dispatch (§3) | [V] `ai` |
@@ -558,8 +558,8 @@ Mod points: `OffBallTuning`/`FormationTuning`/`DefensiveTuning` + `setOffBallHoo
 Next, in order of value:
 1. `0x915EA0` / `0x916620` (the team-task bytes -> decisions; samples in `work/unit/s3`) with a hook per task;
 2. chase core, ground chase and decision 39 done; the header machine `0x970F70`, the marking spot `0x90BD80`, decision 41 `0x98B5B0`, 12 `0xC661A0`, 7 `0xC65990`, 2 `0xC68E00`;
-3. the team jobs that hand out tasks, most useful first: `0x918D80` MainPresser, `0x90D6F0` MarkingAssignment,
-   `0x911160` ThreatRating, `0x918780` OverlapRunner, `0x91F2D0` (samples in `s3`);
+3. the team jobs: MainPresser and OverlapRunner done; next `0x90D6F0` MarkingAssignment, `0x911160` ThreatRating,
+   `0x91F2D0` (samples in `s3`);
 4. the role adjusters `0x975950..0x978F00`, `0x974290..0x9777B0`, `0x922120`, `0x9842D0` (the run to the point).
 Open [?]: who writes `0x591E67`; the +0xB0 bit 0x40000; the action classes 15/22/23/27/14; `0x591BBC` (a CPU level?);
 the role values +0x10 on a known team's formation.

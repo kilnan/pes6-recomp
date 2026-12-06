@@ -903,3 +903,16 @@ CPU-vs-CPU match (`aiclassic_full`, `cpu_vs_cpu_full.txt` to vb63.000): **`[stat
 on all 1.257 samples**; calls rewritten: `0x96B070` 163.293, `0x9E20D0` 95.717, `0x912530` 50.024, `0x989920`
 41.238, `0x912D50` 34.451, `0x98BE90` 20.073, `0x98D350` 17.051, `0x912460`/`0x90CDF0` 12.442, `0xC68B80` 11.613,
 `0xC66F20` 10.842 (resumed from a checkpoint into the original: 0-16 %, as designed).
+
+## 32. Group 16 continued: team jobs (6/12)
+
+`recomp/game/ai_jobs.cpp` (`ai_jobs.h`, group `aiteam`, image `training_free`, written by a sub-agent and checked here):
+
+| Address | Name | Notes |
+|---|---|---|
+| `0x918780` | `Pes6AiJob_OverlapRunner` | 65 samples (`s3`) |
+| `0x91A380` | `Pes6AiJob_OverlapEligible` | role jump table `0x92E4E0` read from RAM (Declined if unknown); verified nested in `0x918780` and 43 direct calls through `0x915EA0`; `OverlapTuning` |
+| `0x918D80` | `Pes6AiJob_MainPresser` | 65 samples; `PresserTuning` |
+
+**Verification**: samples + 12 edge cases (`overlap_*`, `presser_*`): 443 comparisons per run, 0 different in every class;
+coverage 7/7, 28/29 (not: the `0x905170` veto, an empty function), 26/26.
