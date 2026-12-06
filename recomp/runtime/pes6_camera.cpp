@@ -22,6 +22,8 @@
 #include <string>
 
 void gsHwSetWideSource(float k); // gs_fast_metal.mm (runtime, private header gs_hw_present.h)
+int gsHwStereoMode();             // PES6_STEREO (gs_fast_metal.mm): 0 off, 1 side by side, 2 red-cyan
+void gsHwSetStereo(float vs00, float vs22, float vs32, float e, float wc);
 
 // 16:9/wide culling (30/11): the margin past the picture's sides by default (PES6_WIDE_CULL_MARGIN), and the current
 // culling x factor (set when the override is installed)
@@ -1136,6 +1138,78 @@ namespace
     }
 }
 
+// =====================================================================================================================
+// PES6_STEREO=sbs|anaglyph (docs/GAME_CAMERA.md §9): the renderer makes the two eye views from our target's colour and
+// depth (gs_fast_metal.mm, own_tstereo_fs); this side gives it, per frame, the scene projection (0x4FDFD0 vs00/vs32,
+// 0x4FDFE0 vs22, read after 0x142B80 builds them for the scene camera, from 0x142A60 in the match), the half eye distance and the
+// convergence depth (render units = 0.2 game units). Convergence (zero parallax, PES6_STEREO_CONV metres): close cameras
+// 4.5 m behind the player / 4 m in first person (the controlled player sits about at the screen), other cameras (the
+// game's, superwide) the camera's target. Depth: infinity PES6_STEREO_DEPTH % of the picture's width behind the screen
+// (2) whatever the camera, or a real eye distance with PES6_STEREO_IPD (metres).
+// =====================================================================================================================
+namespace
+{
+    float g_stereoIpd = 0.0f, g_stereoConv = 0.0f, g_stereoDepth = 2.0f;
+    uint64_t g_stereoPushes = 0;
+    void stereoPush(uint8_t *rdram)
+    {
+        const game::Vec4 k28 = game::guestRead<game::Vec4>(rdram, 0x004FDFD0u), k29 = game::guestRead<game::Vec4>(rdram, 0x004FDFE0u);
+        constexpr float kUnit = 255.0f * 0.2f; // render units per metre
+        float wc = 0.0f;
+        if (g_closeOn)
+        {
+            const bool first = g_swLastMode == kModePlayer1st || g_camForced == kModePlayer1st;
+            wc = (g_stereoConv > 0.0f ? g_stereoConv : first ? 4.0f : 4.5f) * kUnit;
+        }
+        else
+        {
+            // the module's eye to the game camera's target
+            const uint32_t work = game::guestRead<uint32_t>(rdram, game::kCameraCurrent);
+            if ((work & 0x01FFFFFFu) < 0x00100000u)
+                return;
+            const game::Vec4 te = game::guestRead<game::Vec4>(rdram, work + offsetof(game::CameraWork, target));
+            const game::Mat4 M = game::guestRead<game::Mat4>(rdram, game::kCameraModule + offsetof(game::CameraModule, camera));
+            V3 ax[3];
+            for (int c = 0; c < 3; ++c)
+                ax[c] = {M.m[0][c], M.m[1][c], M.m[2][c]};
+            const V3 t{M.m[3][0], M.m[3][1], M.m[3][2]};
+            const V3 eo{-(t.x * ax[0].x + t.y * ax[1].x + t.z * ax[2].x), -(t.x * ax[0].y + t.y * ax[1].y + t.z * ax[2].y),
+                        -(t.x * ax[0].z + t.y * ax[1].z + t.z * ax[2].z)};
+            wc = g_stereoConv > 0.0f ? g_stereoConv * kUnit : len(toRender({te.x, te.y, te.z}) - eo);
+        }
+        // the half eye distance: a real one (PES6_STEREO_IPD, metres: orthostereo, for a headset whose field of view
+        // matches the camera's), else the one that puts infinity PES6_STEREO_DEPTH % of the picture's width behind the
+        // screen (each eye moves e: the separation at infinity is 2 * vs00 * e / (512 * Wc) of the width): any camera alike
+        float e = g_stereoIpd > 0.0f ? 0.5f * g_stereoIpd * kUnit : 0.5f * g_stereoDepth / 100.0f * 512.0f * wc / std::max(k28.x, 1.0f);
+        if (!(wc > 1.0f) || !std::isfinite(wc))
+            return;
+        gsHwSetStereo(k28.x, k29.z, k28.z, e, wc);
+        if (g_cam.log && (g_stereoPushes++ % 1000u) == 0u)
+            std::fprintf(stderr, "[pes6:stereo] vs00 %.1f vs22 %.1f vs32 %.1f e %.2f Wc %.1f (render units, %s)\n", k28.x, k29.z, k28.z, e, wc,
+                         g_closeOn ? "close camera" : "game camera");
+    }
+    void installStereo(PS2Runtime &runtime)
+    {
+        if (!gsHwStereoMode() || !runtime.hasFunction(0x00142B80u))
+            return;
+        g_stereoIpd = envF0("PES6_STEREO_IPD", 0.0f, 0.0f, 2.0f);
+        g_stereoConv = envF0("PES6_STEREO_CONV", 0.0f, 0.0f, 500.0f);
+        g_stereoDepth = envF("PES6_STEREO_DEPTH", 2.0f, 0.1f, 10.0f);
+        static PS2Runtime::RecompiledFunction s_proj = runtime.lookupFunction(0x00142B80u);
+        runtime.replaceFunction(0x00142B80u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            // (the scene's camera: from 0x142A60, ra 0x142A8C, in the match [F: run st_dbg]; 0x17B010 the other caller)
+            const uint32_t ra = GPR_U32(ctx, 31);
+            const bool scene = ra == 0x00142A8Cu || ra == 0x0017B03Cu;
+            s_proj(rdram, ctx, rt);
+            if (scene)
+                stereoPush(rdram);
+        });
+        std::fprintf(stderr, "[pes6] PES6_STEREO: %s, convergence %s\n",
+                     g_stereoIpd > 0.0f ? ("eye distance " + std::to_string(g_stereoIpd) + " m").c_str() : ("infinity " + std::to_string(g_stereoDepth) + "% of the width behind the screen").c_str(),
+                     g_stereoConv > 0.0f ? (std::to_string(g_stereoConv) + " m").c_str() : "4.5/4 m (close cameras), the camera's target (others)");
+    }
+}
+
 namespace pes6
 {
     void installMatchCamera(PS2Runtime &runtime)
@@ -1143,6 +1217,7 @@ namespace pes6
         // Precedence (docs/GAME_CAMERA.md §8.5): PES6_CAM=superwide|player3rd|player1st forces that camera in every
         // match (the menu entries are there but do not change it); PES6_CAM=off keeps the game's camera and adds no
         // entries; unset: the game's camera menu decides (entries on unless PES6_CAM_MENU=0)
+        installStereo(runtime); // PES6_STEREO (any camera; §9)
         const char *mode = std::getenv("PES6_CAM");
         g_camForced = modeFromName(mode);
         if (mode && *mode && g_camForced == 0)

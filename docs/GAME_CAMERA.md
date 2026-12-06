@@ -357,3 +357,62 @@ The stored menu choice (`pes6_camera.txt`, `mode=...`) only counts while the opt
   1440 on the M3): two eyes at half width ≈ the same pixels (side by side ~ +10–20%, the vertex work twice); two
   full eyes ≈ ×2 GPU (≈17 ms at 1080 lines: 50 Hz game frames fit, in-between frames at 144 Hz do not). EE work
   unchanged (one game frame).
+
+## 9. Stereoscopic 3D prototype (`PES6_STEREO=sbs|anaglyph`, 6/12 night) [F unless marked]
+
+Opt-in, off by default; panel Grafica → «3D stereoscopico» (Spento / Affiancato / Anaglifo rosso-ciano). Needs our
+target (`PES6_OWN_TARGET` with `PES6_INTERP` or `PES6_LOWLAT`): the user's settings have it.
+
+### 9.1 How: two eye views from one frame (depth-image warp in the presenter)
+§8.6 named two ways: re-play each tick twice with a per-eye matrix, or shift what has no per-eye view by its depth.
+The prototype does the second for the whole scene, because it covers everything drawn into our target alike (native
+parts, the parts still drawn the console way, effects, glare, sky), with one cheap pass and no change to the game frame:
+- **Depth**: our target keeps its resolved depth (`resD`, Depth32Float, max filter); at each publish it is copied with
+  the picture (`m_otPubD[3]`, `gs_fast_own_class.inl`); an in-between frame uses its own target's depth (`m_otRep.resD`).
+  Depth d = GS Z / zdiv (zdiv of the newest run: 65,536 in the match, a Z16 buffer [F: vs32 = 65,727 × near]).
+- **Projection** [F, `pes6_native_objects.cpp` `project`]: screen x = cx + vs00·X/W, GS Z = vs22 + vs32/W, so
+  1/W = (d·zdiv − vs22)/vs32 is linear in the depth.
+- **Eye shift**: an eye moved by s·e along the camera's x axis sees a point shifted by −s·k·(1/W − 1/Wc) of the width,
+  k = vs00·e/512 (the GS frame is 512 columns; with the 16:9 projection vs00 already holds the squeeze); zero at the
+  convergence depth Wc. The source column of each output column comes from 4 fixed-point steps
+  (`own_tstereo_fs`, `gs_fast_own.inl`); the shift is limited per eye (`PES6_STEREO_MAXDISP`, 1.25% of the width).
+- **Game side** (`pes6_camera.cpp`, `installStereo`): after `0x142B80` builds the scene's constants (called from
+  `0x142A60`, ra 0x142A8C, in the match [F: run `st_dbg`]) it hands the renderer vs00, vs22, vs32, e, Wc
+  (`gsHwSetStereo`). Wc: 4.5 m behind the player / 4 m in first person (the controlled player about at the screen),
+  the camera's target for the game's cameras and superwide (`PES6_STEREO_CONV` overrides). e: the one that puts infinity
+  `PES6_STEREO_DEPTH` % (2) of the width between the eyes, the same depth feel with any camera; `PES6_STEREO_IPD`
+  (metres) gives a real eye distance instead (orthostereo for a headset whose field of view matches the camera's).
+- **Outputs**: `sbs` = left eye in the left half, both squeezed to half width (the usual half-SBS input of headsets,
+  3D TVs and glasses); `anaglyph` = red from the left eye's luminance, green/blue from the right eye (half-colour
+  red-cyan, less retinal rivalry than full colour).
+- **HUD/2D at screen depth**: the HUD of `PES6_FINAL` is drawn after the eye views, so it has no parallax; with `sbs`
+  it is drawn once in each half, squeezed like the views. Menus (2D frames) and the GS fallback picture are shown flat.
+
+### 9.2 Verified (headless, `play.txt` on the port_check stadium, offscreen presenter 1920×1080, `PES6_FINAL_DUMP`)
+- `s1_p1` (first person, sbs), `s1_p3` (third person, sbs), `s1_sw` (superwide, sbs), `s1_ana` (first person,
+  anaglyph): every frame of our target shown as two eye views (688 / 908 / 623 / 383 frames), no fallback, no error.
+- **Depth looked at and measured** (horizontal shift of the right half against the left that matches best):
+  third person: the controlled player 0 px (at the convergence), a player farther down the pitch +5 px, the stands +9 px of 480
+  (1.9% of the width, the 2% target), uncrossed = behind the screen; first person: stands +9 px, a player close to
+  the eye in front of the screen (crossed; seen doubled in the anaglyph picture [I: not measured]); superwide: everything far from the camera, small differences (+0…2 px): little
+  depth, as expected from a far camera with the convergence on its target.
+- HUD (clock, score, radar, names) identical in both halves (screen depth).
+- **Cost** (`[interp:live]` GPU per presented frame, same script, different moments so noisy [I]): off 10.4 ms,
+  first person sbs 12.7, anaglyph 11.6, superwide sbs 10.6 (third person sbs 17.2 in a heavier stretch). The eye pass is
+  one full-screen pass with ~10 texture reads per output pixel and a depth copy per published frame (a few MB):
+  ≤ 1–2 ms [I]. The game frame and the EE are unchanged (no second render).
+- `port_check` all profiles with stereo off: PORT_STATUS §7.14.
+
+### 9.3 Limits and next steps
+- A warp, not two renders: where the near eye sees behind an object (its edges) the background is stretched from the
+  neighbouring pixels (thin ghost edges on the near players in anaglyph); reflections and transparent parts (net,
+  glare, particles) take the depth of what is behind them [I]. Fine for side-by-side at 2%; larger depth shows it.
+- Menus and the GS fallback picture are flat; the side bands of the 16:9 picture have no depth (far).
+- Not a headset path: no head tracking, no per-eye distortion; a headset that takes SBS video (or an SBS player on a
+  phone viewer) shows it.
+- The true double render (§8.6, re-play of the tick with two per-eye matrices) is the next step if the warp's edges
+  bother: it fixes occlusions for the native parts; the rest would keep this warp.
+
+**What the user needs**: red-cyan glasses (red over the left eye) for `anaglyph`; for `sbs` a 3D TV/monitor in
+side-by-side mode, a headset or video glasses that take half-SBS from a Mac (e.g. as an external display), a phone
+viewer with an SBS screen mirror, or parallel free viewing (eyes relaxed, each looking at its half).

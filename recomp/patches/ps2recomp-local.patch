@@ -10517,10 +10517,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..4d9d878
+index 0000000..e8647dd
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2175 @@
+@@ -0,0 +1,2213 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -11929,6 +11929,7 @@ index 0000000..4d9d878
 +                r[0] = (float(dw) - r[2]) * 0.5f;
 +                r[1] = (float(dh) - r[3]) * 0.5f;
 +            }
++            m_statStereoLast = false;
 +            if (showTex)
 +            {
 +                MTLRenderPassDescriptor *sp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -11947,11 +11948,48 @@ index 0000000..4d9d878
 +                    [se setRenderPipelineState:m_otShowPipe];
 +                [se setFragmentTexture:showTex atIndex:0];
 +                [se setFragmentBytes:r length:sizeof(float) * 4 atIndex:0];
++                // PES6_STEREO (docs/GAME_CAMERA.md §9): the two eye views from the shown frame's colour and depth; the HUD
++                // drawn after this stays at screen depth
++                {
++                    id<MTLTexture> depthTex = nil;
++                    if (m_otStereoPipe && fade >= 1.0f)
++                    {
++                        const int ps = m_otPubLatest.load(std::memory_order_acquire);
++                        if (showTex == m_otRep.res)
++                            depthTex = m_otRep.resD;
++                        else if (ps >= 0 && showTex == m_otPub[ps])
++                            depthTex = m_otPubD[ps];
++                    }
++                    float sp[8];
++                    m_statStereoLast = false;
++                    if (depthTex && depthTex.width == showTex.width && gsHwStereoParams(sp))
++                    {
++                        sp[4] = m_otZdivLast; // (Z16 in the match: 65536)
++                        m_statStereoLast = true;
++                        [se setRenderPipelineState:m_otStereoPipe];
++                        [se setFragmentTexture:depthTex atIndex:1];
++                        [se setFragmentBytes:sp length:sizeof(float) * 4 atIndex:1];
++                        [se setFragmentBytes:sp + 4 length:sizeof(float) * 4 atIndex:2];
++                        ++m_statStereoFrames;
++                    }
++                }
 +                [se drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 +                [se endEncoding];
 +            }
 +        }
-+        finalDrawHud(cmd, dt, r, pes6WideSource() ? r43 : r);
++        if (m_otStereoPipe && gsHwStereoMode() == 1 && m_statStereoLast)
++        {
++            // PES6_STEREO=sbs: the HUD in each half, squeezed like the eye views (at screen depth for both eyes)
++            for (int half = 0; half < 2; ++half)
++            {
++                const float *src = pes6WideSource() ? r43 : r;
++                const float rh[4] = {r[0] + (half ? r[2] * 0.5f : 0.0f) + (src[0] - r[0]) * 0.5f, src[1], src[2] * 0.5f, src[3]};
++                const float rw[4] = {r[0] + (half ? r[2] * 0.5f : 0.0f), r[1], r[2] * 0.5f, r[3]};
++                finalDrawHud(cmd, dt, rw, rh);
++            }
++        }
++        else
++            finalDrawHud(cmd, dt, r, pes6WideSource() ? r43 : r);
 +        finalDumpOutput(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        flightRecord(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        edgeWatch(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
@@ -12807,10 +12845,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..6079184
+index 0000000..c3b4fca
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,5489 @@
+@@ -0,0 +1,5535 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -12915,6 +12953,52 @@ index 0000000..6079184
 +    const float old = g_pes6WideSourceK.exchange(k);
 +    if (old != k)
 +        std::fprintf(stderr, "[gs:fast] wide picture from the game's projection %s (k %.4f)\n", k > 0.0f ? "on" : "off", k);
++}
++// pes6-recomp (PES6_STEREO=sbs|anaglyph, docs/GAME_CAMERA.md §9): the presenter shows our target as two eye views made
++// from its colour and depth; the game side (pes6_camera.cpp) gives the per-frame constants: the projection's vs00,
++// vs22, vs32 (0x4FDFD0/0x4FDFE0), the half eye distance e and the convergence depth Wc in render units
++static std::atomic<int> g_pes6StereoMode{-1};
++int gsHwStereoMode()
++{
++    int m = g_pes6StereoMode.load();
++    if (m < 0)
++    {
++        const char *e = std::getenv("PES6_STEREO");
++        m = e && !std::strcmp(e, "sbs") ? 1 : e && !std::strcmp(e, "anaglyph") ? 2 : 0;
++        g_pes6StereoMode.store(m);
++    }
++    return m;
++}
++static std::mutex g_pes6StereoMutex;
++static float g_pes6StereoIn[5] = {0, 0, 0, 0, 0}; // vs00, vs22, vs32, e, Wc
++static bool g_pes6StereoValid = false;
++void gsHwSetStereo(float vs00, float vs22, float vs32, float e, float wc)
++{
++    std::lock_guard<std::mutex> lk(g_pes6StereoMutex);
++    g_pes6StereoIn[0] = vs00, g_pes6StereoIn[1] = vs22, g_pes6StereoIn[2] = vs32, g_pes6StereoIn[3] = e, g_pes6StereoIn[4] = wc;
++    g_pes6StereoValid = vs00 > 0.0f && vs32 != 0.0f && wc > 0.0f;
++}
++// p[0..7] for own_tstereo_fs: mode, k = vs00 * e / 512, vs22, vs32, zdiv (Z24), 1/Wc, the disparity limit (u)
++bool gsHwStereoParams(float *p)
++{
++    const int m = gsHwStereoMode();
++    std::lock_guard<std::mutex> lk(g_pes6StereoMutex);
++    if (!m || !g_pes6StereoValid)
++        return false;
++    static const float lim = [] {
++        const char *e = std::getenv("PES6_STEREO_MAXDISP");
++        const float v = e ? float(std::atof(e)) : 0.0f;
++        return v > 0.0f ? std::min(v, 0.2f) : 0.0125f; // (per eye: 2.5% of the width between the eyes)
++    }();
++    p[0] = float(m);
++    p[1] = g_pes6StereoIn[0] * g_pes6StereoIn[3] / 512.0f;
++    p[2] = g_pes6StereoIn[1];
++    p[3] = g_pes6StereoIn[2];
++    p[4] = 16777216.0f;
++    p[5] = 1.0f / g_pes6StereoIn[4];
++    p[6] = lim;
++    p[7] = 0.0f;
++    return true;
 +}
 +// pes6-recomp (phase 2c): set by the renderer at each copy to the display (FastRenderer::menuMark), read by the game
 +// side (recomp/runtime/pes6_menus.cpp) to anchor the 2D objects of the scenes that mix 2D and 3D frames only in 2D ones
@@ -18302,10 +18386,10 @@ index 0000000..6079184
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
 new file mode 100644
-index 0000000..7755b98
+index 0000000..9687650
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
-@@ -0,0 +1,688 @@
+@@ -0,0 +1,724 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1, PES6_RENDERER=own:players): our shading for the lit model parts the GPU
 +// transforms (native_skin): light per pixel with the game's formula and the interpolated normal, float colour, mipmapped
 +// trilinear/anisotropic texture; then the same GS pixel pipeline as lean_fs (alpha test, emulated Z, GS blend) on the
@@ -18981,6 +19065,42 @@ index 0000000..7755b98
 +    const float2 q = (in.pos.xy - r.xy) / r.zw;
 +    return float4(t.sample(s, q).xyz, 1.0);
 +}
++// pes6-recomp (PES6_STEREO, docs/GAME_CAMERA.md §9): the published target shown as two eye views made from its colour and
++// depth (a depth-image warp). Depth d = GS Z / zdiv; GS Z = vs22 + vs32 / W (the kernels' projection, W = view depth),
++// so 1/W is linear in d. An eye moved by s * e along the camera's x axis sees a point at 1/W shifted by
++// -s * k * (1/W - 1/Wc) in u (k = vs00 * e / 512: the GS frame is 512 columns), zero at the convergence depth Wc. The
++// source column of an output column is found by a few fixed-point steps (u_src = u + s * D(1/W(u_src))). p: x mode
++// (1 side by side, 2 red-cyan), y k, z vs22, w vs32; q: x zdiv, y 1/Wc, z the disparity limit (u), w unused.
++static float stereo_disp(texture2d<float> dt, float2 uv, float4 p, float4 q)
++{
++    constexpr sampler sn(filter::nearest, address::clamp_to_edge);
++    const float d = dt.sample(sn, uv).x;
++    const float invW = max((d * q.x - p.z) / p.w, 0.0);
++    return clamp(p.y * (invW - q.y), -q.z, q.z);
++}
++static float3 stereo_eye(texture2d<float> t, texture2d<float> dt, float2 uv, float s, float4 p, float4 q)
++{
++    constexpr sampler sl(filter::linear, address::clamp_to_edge);
++    float2 src = uv;
++    for (int i = 0; i < 4; ++i)
++        src.x = uv.x + s * stereo_disp(dt, src, p, q);
++    return t.sample(sl, src).xyz;
++}
++fragment float4 own_tstereo_fs(OwnTri in [[stage_in]], texture2d<float> t [[texture(0)]], texture2d<float> dt [[texture(1)]],
++                               constant float4 &r [[buffer(0)]], constant float4 &p [[buffer(1)]], constant float4 &q [[buffer(2)]])
++{
++    float2 uv = (in.pos.xy - r.xy) / r.zw;
++    if (p.x < 1.5)
++    {
++        // side by side, half width: the left eye in the left half
++        const float s = uv.x < 0.5 ? -1.0 : 1.0;
++        uv.x = uv.x < 0.5 ? uv.x * 2.0 : uv.x * 2.0 - 1.0;
++        return float4(stereo_eye(t, dt, uv, s, p, q), 1.0);
++    }
++    // red-cyan (half colour: the left eye's luminance in red, the right eye's green and blue)
++    const float3 L = stereo_eye(t, dt, uv, -1.0, p, q), R = stereo_eye(t, dt, uv, 1.0, p, q);
++    return float4(dot(L, float3(0.299, 0.587, 0.114)), R.g, R.b, 1.0);
++}
 +// phase 2e (PES6_GS_NORASTER): the published target into a GS target (R32Uint, the pixel packed in the target's format:
 +// 16-bit 5551 or 32-bit RGBA, alpha 1.0 = 0x80), rectangle r as above
 +fragment uint nr_fill_fs(OwnTri in [[stage_in]], texture2d<float> t [[texture(0)]], constant float4 &r [[buffer(0)]],
@@ -18996,10 +19116,10 @@ index 0000000..7755b98
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
 new file mode 100644
-index 0000000..22ab3db
+index 0000000..64a1b71
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own_class.inl
-@@ -0,0 +1,1582 @@
+@@ -0,0 +1,1612 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 3.1): our renderer, host side (included inside FastRenderer)
 +public:
 +id<MTLRenderPipelineState> m_ownPipe = nil;
@@ -19432,6 +19552,8 @@ index 0000000..22ab3db
 +std::atomic<uint32_t> m_otWantH{1440};
 +id<MTLRenderPipelineState> m_otSeedPipe = nil, m_otShowPipe = nil, m_otReseedPipe = nil, m_otShowFadePipe = nil;
 +id<MTLTexture> m_otPub[3] = {nil, nil, nil};
++id<MTLTexture> m_otPubD[3] = {nil, nil, nil}; // (PES6_STEREO: the depth of each published frame)
++id<MTLRenderPipelineState> m_otStereoPipe = nil;
 +std::atomic<int> m_otPubLatest{-1};
 +std::atomic<uint64_t> m_otPubSerial{0};
 +int m_otPubNext = 0;
@@ -19482,6 +19604,14 @@ index 0000000..22ab3db
 +    v.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
 +    v.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorZero;
 +    m_otShowFadePipe = [m_dev newRenderPipelineStateWithDescriptor:v error:&e];
++    if (gsHwStereoMode())
++    {
++        v.colorAttachments[0].blendingEnabled = NO;
++        v.fragmentFunction = [lib newFunctionWithName:@"own_tstereo_fs"];
++        m_otStereoPipe = [m_dev newRenderPipelineStateWithDescriptor:v error:&e];
++        std::fprintf(stderr, "[own:stereo] PES6_STEREO=%s: two eye views from our target's colour and depth: %s\n",
++                     gsHwStereoMode() == 1 ? "sbs" : "anaglyph", m_otStereoPipe ? "ready" : (e ? [[e localizedDescription] UTF8String] : "failed"));
++    }
 +    std::fprintf(stderr, "[own:target] our scene target: %s\n", (m_otSeedPipe && m_otShowPipe) ? "ready" : (e ? [[e localizedDescription] UTF8String] : "failed"));
 +}
 +void ownTargetSize(OwnTarget &T, uint32_t w, uint32_t h, bool pub)
@@ -19506,6 +19636,13 @@ index 0000000..22ab3db
 +    if (pub)
 +        for (auto &t : m_otPub)
 +            t = [m_dev newTextureWithDescriptor:r];
++    if (pub && gsHwStereoMode())
++    {
++        r.pixelFormat = MTLPixelFormatDepth32Float;
++        for (auto &t : m_otPubD)
++            t = [m_dev newTextureWithDescriptor:r];
++        r.pixelFormat = MTLPixelFormatRGBA8Unorm;
++    }
 +    T.w = w;
 +    T.h = h;
 +    std::fprintf(stderr, "[own:target] %ux%u\n", w, h);
@@ -19527,6 +19664,7 @@ index 0000000..22ab3db
 +    const uint32_t W = ownWide() ? uint32_t(double(H) * pes6WideAspect() + 0.5) : uint32_t(double(H) * double(ftex.width) / double(ftex.height) + 0.5);
 +    if (m_ot.w != W || m_ot.h != H)
 +        m_otFresh = true;
++    m_otZdivLast = zdiv;
 +    ownTargetSize(m_ot, W, H, pub);
 +    // the frame's target resolves straight into the next publish slot (no copy at the publish): the slot the presenter
 +    // shows (the newest) and the one before it are not written
@@ -20188,8 +20326,17 @@ index 0000000..22ab3db
 +        std::fprintf(stderr, "[own:target] frames shown from our target %llu, fallen back to the GS picture %llu, draws after the runs taken in %llu, side triangles kept (16:9) %llu, full-screen flat draws widened %llu (textured %llu), lines as quads %llu\n",
 +                     (unsigned long long)m_statOtFrames, (unsigned long long)m_statOtFallback, (unsigned long long)m_statOtTrail,
 +                     (unsigned long long)m_statWideKept, (unsigned long long)m_statWideFull, (unsigned long long)m_statWideFullTex, (unsigned long long)m_statLeanLines);
++    if ((m_statOtFrames + m_statOtFallback) % 500u == 0u && m_otStereoPipe)
++        std::fprintf(stderr, "[own:stereo] presented frames shown as two eye views %llu\n", (unsigned long long)m_statStereoFrames);
 +    const int slot = m_otPubNext;
 +    m_otPubNext = (m_otPubNext + 1) % 3;
++    if (m_otPubD[slot] && m_ot.resD && m_otPubD[slot].width == m_ot.resD.width && m_otPubD[slot].height == m_ot.resD.height)
++    {
++        // (PES6_STEREO: the frame's depth with its picture)
++        id<MTLBlitCommandEncoder> b = [cmd blitCommandEncoder];
++        [b copyFromTexture:m_ot.resD toTexture:m_otPubD[slot]];
++        [b endEncoding];
++    }
 +    m_nrLastPub = m_ot.res; // (PES6_GS_NORASTER: the picture the display buffer gets)
 +    m_nrFilled = false;
 +    ownTargetDebugDump(cmd);
@@ -20296,6 +20443,9 @@ index 0000000..22ab3db
 +    }
 +}
 +uint64_t m_statOwnTargetRuns = 0;
++uint64_t m_statStereoFrames = 0; // (PES6_STEREO: presented frames shown as two eye views)
++bool m_statStereoLast = false;    // (the frame being presented was shown as two eye views: the HUD per eye with sbs)
++float m_otZdivLast = 16777216.0f; // (the depth divisor of our target's newest run: GS Z = depth * this)
 +// test: PES6_OT_DUMP=<dir>: every PES6_OT_DUMP_EVERY-th published frame (default 250) from PES6_OT_DUMP_FROM (default
 +// 400), our target (ot_<n>.png) and the GS frame target of the same game frame (gs_<n>.png), half size, at most 4 pairs
 +// (PES6_OT_DUMP_MAX); PES6_OT_DUMP_VB=1: at the game-frame boundary, our published target only
@@ -20883,10 +21033,10 @@ index 0000000..5c28cd8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
 new file mode 100644
-index 0000000..8a99afe
+index 0000000..9f63f9b
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,80 @@
 +// pes6-recomp patch (session 37): presentation that does not wait for the GPU. Private to the runtime (not seen by
 +// the generated code).
 +#pragma once
@@ -20945,6 +21095,12 @@ index 0000000..8a99afe
 +// pes6-recomp phase 2a (gs_fast_metal.mm): the game layer says the game's projection is widened at the source by k
 +// (4/3 / aspect; 0 = not now), so our wide target stretches the 3D instead of widening it (docs/GAME_CAMERA.md §5)
 +void gsHwSetWideSource(float k);
++// pes6-recomp (PES6_STEREO, gs_fast_metal.mm): the stereo mode (0 off, 1 side by side, 2 red-cyan), the game layer's
++// per-frame constants (projection vs00/vs22/vs32, half eye distance and convergence depth in render units) and the
++// presenter's shader parameters
++int gsHwStereoMode();
++void gsHwSetStereo(float vs00, float vs22, float vs32, float e, float wc);
++bool gsHwStereoParams(float *p);
 +// pes6-recomp (phase 2c, PES6_MENUS): whether the newest game frame was a 2D frame (no draw of ours: menus, results)
 +bool gsHwLastFrame2D();
 +// pes6-recomp (phase 2c options, docs/GAME_MENUS.md §10): PES6_MENUS_TEXT/_FILTER/_MIXED/_TEX/_TEX_DUMP as bits (1 crisp

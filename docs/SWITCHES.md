@@ -12,9 +12,9 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 400: utente 71, prova 90, diagnostica 218, interno 10, da rimuovere 11.
+Totale 405: utente 74, prova 92, diagnostica 218, interno 10, da rimuovere 11.
 
-## utente (71)
+## utente (74)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -62,6 +62,9 @@ Totale 400: utente 71, prova 90, diagnostica 218, interno 10, da rimuovere 11.
 | `PES6_PRESENT_FRAME` | spento | Mostra direttamente l'immagine a 32 bit della partita, senza buffer a 16 bit e filtro antisfarfallio. | `rt/gs/gs_frontend.cpp` (+1) |
 | `PES6_RENDERER` | spento | `own:players[:msaa][:shadows][:stadium][:scene][:grain]`: giocatori e scena dal nostro renderer. | `rt/gs/hw/gs_fast_metal.mm` (+3) |
 | `PES6_SKIP_INTRO` | spento | `1` risponde al dialogo PAL e accorcia i loghi fino al titolo; `title` arriva al menu. Con tutti e due il filmato introduttivo (PES6_MOVIES=mac) si salta e, con PES6_LOAD_TURBO, il turbo vale anche nel dialogo PAL e aspetta 8 s (non 2) nella scena 2 prima di decidere che aspetta il giocatore. | `recomp/runtime/pes6_pacing.cpp` (+4) |
+| `PES6_STEREO` | spento | `=sbs` (affiancato, metà larghezza) / `=anaglyph` (rosso-ciano): 3D stereoscopico, le due viste ricavate dal colore e dalla profondità del nostro target (deformazione con la profondità, nel presentatore); HUD e menu sul piano dello schermo. Serve il target nostro (PES6_OWN_TARGET con PES6_INTERP o PES6_LOWLAT) (docs/GAME_CAMERA.md §9). | `rt/gs/hw/gs_fast_metal.mm` (+1) |
+| `PES6_STEREO_CONV` | 4,5 m / 4 m (camere vicine), il bersaglio (altre) | Con PES6_STEREO: distanza della parallasse zero (il piano dello schermo), metri: più vicino esce dallo schermo, più lontano sta dietro. | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_STEREO_DEPTH` | 2 | Con PES6_STEREO: distanza fra le due viste all'infinito, in % della larghezza dell'immagine (la profondità percepita, uguale con ogni camera). | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_TEX_REPLACE` | spento | `=<dir>`: texture pack, <hash>.png in quella cartella sostituisce la texture del gioco. | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
 | `PES6_WIDE` | spento | Partita larga (16:9 o PES6_WIDE_ASPECT; richiede PES6_OWN_TARGET): dal 30/11 la vista larga la fa la proiezione del gioco (PES6_WIDE_SOURCE). | `rt/gs/hw/gs_fast_own_class.inl` (+2) |
 | `PES6_WIDE_ASPECT` | 16:9 | Formato della partita larga: `16:9` (default), `16:10`, `auto`, `<w>:<h>` o un rapporto. | `rt/gs/hw/gs_fast_metal.mm` (+2) |
@@ -90,7 +93,7 @@ Totale 400: utente 71, prova 90, diagnostica 218, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (90)
+## prova (92)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -144,6 +147,8 @@ Totale 400: utente 71, prova 90, diagnostica 218, interno 10, da rimuovere 11.
 | `PES6_RT_BUILD` | work/ps2runtime-build | play.sh: cartella di build del runtime da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_SCENE_LEAN` | acceso | `=0`: i draw lean non entrano nel passaggio scena del nostro renderer. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_SCENE_NOAFAIL` | spento | Niente pipeline per i frammenti che falliscono il test alfa nella scena nostra. | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_STEREO_IPD` | spento | Con PES6_STEREO: distanza vera fra gli occhi in metri al posto di PES6_STEREO_DEPTH (ortostereo, per un visore il cui campo visivo è quello della camera). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_STEREO_MAXDISP` | 0,0125 | Con PES6_STEREO: spostamento massimo di ciascun occhio, frazione della larghezza (0,0125 = 2,5% fra gli occhi): limita quanto escono le cose vicine. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_TEX_DEDUP` | spento | `=1` evita la scrittura CPU degli upload identici con pagine intatte. Mantiene l'ordine degli upload, l'invalidazione delle texture e le copie GPU per i piani ×N. `=verify` esegue le scritture e confronta le pagine (righe [gs:dedup]). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_TEX_NATIVE` | acceso | Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove. `=0`: come prima (docs/GS_OFF.md §9). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_WIDE_CULL` | acceso | `=0`: nessun allargamento del culling oltre l'immagine (via vecchia: culling 4:3; alla fonte: senza margine). | `recomp/runtime/pes6_camera.cpp` |
