@@ -593,3 +593,22 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
   glasses that take half side-by-side, parallel free viewing) or Anaglifo rosso-ciano (red-cyan glasses, red on the
   left eye); best with the camera «Prima persona» or «Dietro il giocatore». Depth: `PES6_STEREO_DEPTH` (default 2),
   screen distance `PES6_STEREO_CONV` (metres) in `settings.txt`.
+
+### 7.15 App updated: StereoView iPhone viewer (6/12 morning) [F unless marked]
+
+- **Binary**: `PES 6.app/Contents/MacOS/pes6-game` = build of **f940f47** (`PES6_STEREOVIEW=1`, opt-in, `GAME_CAMERA.md`
+  §10, `stereoview/README.md`; links `sv_sender`/`usbmux` and VideoToolbox), clean worktree `work/app-wt` at that
+  commit, `work/harness-build-app` linked to a private runtime build `work/ps2runtime-build-app` of `ext/` (patch sha
+  matches f940f47; options as `work/ps2runtime-build`, FFmpeg off), 0 warnings. **Panel** rebuilt: Grafica → «Visore
+  iPhone (StereoView)» (Spento / Acceso); `--save` on a copy of `settings.txt`: the same lines. Launcher, dylibs,
+  `settings.txt` unchanged. Previous in `work/app-backups/pes6-game.20261206-0942` (d630e28) and
+  `pes6-config.20261206-0942`; the oldest game backup removed (keep 3).
+- **port_check** with the installed binary: base user wide **IDENTICO**.
+- **Control matches** (as §7.12, to vb11,000): `ctl_old` (old binary) 220 s wall, CPU 98 + 11 s; `new_sv` (new +
+  `PES6_STEREOVIEW=1`) 220 s, CPU 76 + 10 s; both audio 100% of real time, 0 underruns, no crash. `new_sv` opened the
+  sender ("streaming 1920x1080 ... (USB)"). A phone with the StereoView app was attached during the run and another
+  sender (`sv_test`) was using it: our sender connected and dropped ~30,000 times (phone HELLO received each time),
+  0 frames sent. So the headless run shows the sender retrying, not the picture reaching the phone; the stream itself was
+  checked in the `82e5001` runs (fake phone) [the flapping is attributed to the second sender, not verified].
+- **For the user**: panel → Grafica → «Visore iPhone (StereoView)» → Acceso, with 3D «Affiancato» and «Prima persona»;
+  iPhone on the USB cable with the StereoView app open; close any other sender (`sv_test`) first.
