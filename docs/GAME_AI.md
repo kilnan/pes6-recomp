@@ -559,7 +559,7 @@ decision-8 dice. Verification REWRITE.md §30.
 
 ## 14. State on 6/12 and the next pieces
 
-Verified readable rewrites (unit tests, REWRITE.md §29-§31), all under `PES6_REWRITE=aiclassic` (the original stays the
+Verified readable rewrites (unit tests, REWRITE.md §29-§36; final full match with all 36 statehash-identical), all under `PES6_REWRITE=aiclassic` (the original stays the
 default): `aipos` (formation, off-ball points), `aiteam` (team tick: stamina, ball target, lines, job scheduler), `aidec`
 (the per-player decision dispatcher), `aibhv` (decisions 8, 36, 4, the 37 wrapper, the man-marking distance and spot).
 Mod points: `OffBallTuning`/`FormationTuning`/`DefensiveTuning` + `setOffBallHook`, `StaminaTuning` + `setTeamJobHook`,

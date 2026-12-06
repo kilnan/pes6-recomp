@@ -954,3 +954,11 @@ player's own checks to 34/24/27 and the `0xC233D0` order, whose conditions sit i
 `0x911160` `Pes6AiJob_ThreatRating`, 33 call sites, 69 backward branches, a helper per rule set. Samples `s3` 103
 comparisons, nested in the team tick on `s1` 250/250, 10 edge cases `threat_*` (11 x 103 and 11 x 250): all identical;
 74/75 paths (not: `0x90D0B0` returning 255); negative control (`deepReach` 2536): 3/103 DIFFERENT. 45 -> 27 us per call.
+
+**Final sanity match (6/12, night)**: `PES6_REWRITE=aiclassic` with all 36 AI rewrites (aipos 14, aiteam 5, aidec 3,
+aibhv 14) over the full CPU-vs-CPU match (`aiclassic_full2`, to vb63.000): **`[statehash]` identical to
+`aiapi_ref_full` on all 1.257 samples**. Calls rewritten (resumed into the original at a checkpoint in brackets), e.g.
+`0x96B070` 163.293 (736), `0x9E20D0` 95.717, `0x922120` 84.475, `0x9842D0` 51.624, `0x912530` 50.024, `0x989920`
+41.238 (2.665), `0x916620` 31.999, `0x970590` 27.169, `0x970BE0` 24.906, `0x91A380` 19.214, `0x915EA0` 17.980,
+`0x98D350` 17.051, the role adjusters 6.000-15.000 each, `0x98C460` 12.784, `0x90BD80`/`0x912460`/`0x90CDF0` 12.442,
+`0xC661A0` 8.925, `0x918780`/`0x918D80` 5.154, `0x911160` 2.430, `0x970F70` 2.229.
