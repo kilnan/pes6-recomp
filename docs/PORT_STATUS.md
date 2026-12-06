@@ -559,3 +559,17 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
   (CROSS keeps it for the next matches, `pes6_camera.txt` next to the card folder); or the panel's «Telecamera della
   partita» to force one in every match. Limits: `GAME_CAMERA.md` §8.4 (black wedges of pitch under the eye on some
   stadiums). Intro: `PES6_SKIP_INTRO=title` (panel «Fino al menu») + «Caricamenti veloci»: menu ~10 s after launch.
+
+### 7.13 App updated: close cameras without black wedges under the eye (6/12 night) [F unless marked]
+
+- **Binary**: `PES 6.app/Contents/MacOS/pes6-game` = build of **42226b9** (`PES6_CAM_FULLCLIP`, on: while a close camera
+  is on, every stadium/pitch object takes the full-clipping kernel 0x140; `GAME_CAMERA.md` §8.4), clean worktree
+  `work/cam3-wt` at that commit, `work/harness-build-cam3`, 0 warnings. Panel, launcher, dylibs, `settings.txt`
+  unchanged. Previous in `work/app-backups/pes6-game.20261206-0343` (b29a098); the oldest removed (keep 3).
+- **Pictures** (user card's stadium, headless, our target 16:9): first person 12 → 1 of 32 with black at the bottom
+  (the one left is a game close-up, our camera off, black before too), third person 4 → 0 of 5, superwide 0 of 19.
+- **port_check**: base user wide hud menus menushd gsoff native replay noraster audio **IDENTICO** (binary on
+  4a23885 + the fix), base user wide patch **IDENTICO** with the installed binary.
+- **Control match** (as §7.12, `new_p1fix`, `PES6_CAM=player1st`): vb14,000 in 282 s, CPU 118 + 13 s (third person
+  §7.12: 122 + 12 s), audio 100% of real time, 0 underruns, no crash; 120,855 stadium objects drawn with full
+  clipping, 535,571 stadium parts clipped on the GPU (`PES6_NATIVE_ZCLIP`).
