@@ -462,7 +462,7 @@ game's. Verification: REWRITE.md §29 (250/250 sampled calls and 11 edge cases i
 | player, per tick | `0x96F290` PlayerTick | set pieces, channels, positioning turn, takeover on the ball, decision dispatch (§3) | [V] `ai` |
 | player | `0xC6A440` | the rest decision 8 / 36 / restarts; frees the team-task byte (§8) | [R] |
 | player | `0x9E20D0`, `0x912D50`, `0x912530` | formation point, off-ball point with / without the ball (§7) | [V] `aipos` |
-| player | role adjusters `0x975950..0x978F00`, `0x974290..0x9777B0`, `0x922120`, `0x9842D0` | per-role touches of the point, run to it | [?] |
+| player | role adjusters (§15), `0x922120` manual strategies, `0x9842D0` run to the point | per-role touches of the point | 9 adjusters + `0x922120` + `0x9842D0` [V] `aipos` (`ai_roles.cpp`); `0x978F00`, `0x977EA0`, `0x974290`, `0x976CA0`, `0x9777B0` [?] (never ran in the samples) |
 | behaviours | table `0xCA9DF0` (§2) | one per decision; 37, 36, 39, 4, 8, 12 most frequent (§9) | 8, 36, 4, 37 (wrapper, core, ground chase), 39, 41, 12, 7 [V] `aibhv`; 2, the header machine `0x970F70` [R]; see §13 |
 | transitions | `0x96B070` DecisionDispatch | who changes decision and why (§13.1) | [V] `aidec` |
 | transitions | `0x915EA0`, `0x916620` | the team-task bytes -> decisions (attacking / defending side, §13.1) | [R] |
@@ -560,7 +560,8 @@ Next, in order of value:
 2. chase core, ground chase, 39, 41, 12, 7 done; next the header machine `0x970F70`, the marking spot `0x90BD80`, decision 2 `0xC68E00`, decision 41 `0x98B5B0`, 12 `0xC661A0`, 7 `0xC65990`, 2 `0xC68E00`;
 3. the team jobs: MainPresser and OverlapRunner done; next `0x90D6F0` MarkingAssignment, `0x911160` ThreatRating,
    `0x91F2D0` (samples in `s3`);
-4. the role adjusters `0x975950..0x978F00`, `0x974290..0x9777B0`, `0x922120`, `0x9842D0` (the run to the point).
+4. role adjusters done except `0x978F00`, `0x977EA0`, `0x974290`, `0x976CA0`, `0x9777B0` (no samples: those roles did not
+   play in the capture matches).
 Open [?]: who writes `0x591E67`; the +0xB0 bit 0x40000; the action classes 15/22/23/27/14; `0x591BBC` (a CPU level?);
 the role values +0x10 on a known team's formation.
 
@@ -570,3 +571,25 @@ the bytes `0x5926DC..0x5926FF` are one frames -> ticks table ([0, 1, 2, 2, 3, ..
 tick's job "phases" and "periods" (§11.1) are tick counts derived from frame counts, and `aipos`'s "squeeze table" names
 for `0x5926E4/E7/EA` (§7.4) are such tick values; the [I] readings that took `0x2AE670` as a dice (§11.1: "dice
 `0x2AE670(64)`", "`0x2AE670(20)`") are frame -> tick conversions.
+
+## 15. The role adjusters and the run to the point (6/12) [V] `aipos`, `recomp/game/ai_roles.cpp`
+
+After the off-ball point (§7) each role touches it; then `0x922120` applies the manual strategies and `0x9842D0` runs
+the player there. "Phase" = team phase +0x20D (0/1 around halfway, 2/3 attacking half, 4 wide and deep, 5 deep and
+central); "arrow" = the formation arrow +0x1DC (0 none, 1, 2 = values 3/4/5); "level" = attack/defence level `0x591EEE`.
+
+| Function | Roles | What it does to the point | Tuning |
+|---|---|---|---|
+| `0x975DE0` FullBackOverlap | 8-9, with the ball | **the full-back overlap**: keenness k = arrow (+1 if +0x1FD = 2), 0 unless his defenders near their line outnumber the opponents' forwards there; only with dir * ball x > 1683 - 768 * level; on the ball's side x 15k % toward ball x + dir * 24 * (10 * level + attack) (past the ball); on the far side only by manual strategy (3 for role 8, 2 for 9): 10k %, z = ±5160; \|x\| <= 9241 | `FullBackTuning` |
+| `0x978910` WideAttack | 15-16, 22-23, with the ball | wingers / wing-backs: phase 0/1 x = `0x591E88` / 2; 2/3 z 1/10 toward the ball, x forward by level x 192/384 (forward arrows: 1/10 toward the ball + 512 x level); 4 forward arrows up to 10649 (less below level 3), the far winger tucks in; 5 holds at 6169 until past 9241, comes in for the cross | `WideAttackTuning` |
+| `0x976510` Striker | 29-40, with the ball | phase 0/1 stay 2560 + 160k ahead of the ball (29/30 pull toward `0x591E88`); 2/3/5 away from the ball's side, toward the edge of the box 9241, narrower when central; 4 attack the goal area (12057, \|z\| <= 2344) | `StrikerTuning` |
+| `0x9783E0` CentralMidfield | 17-21, with the ball | as WideAttack, z shifting with the ball by \|dz\|/512 % | `CentralMidfieldTuning` |
+| `0x975950` BackLine | 0-7 and others, with the ball | 3584 behind the ball with `0xCB52BB` set and the ball held (not past halfway, spread ±5120 when the keeper holds it); 1024 behind a loose ball; a line limit by role and ball zone, lowered by the tactics | `BackLineTuning` |
+| `0x974B50` DefendLine | 1-3, 6-7, without | z x 4/5, lerps by phase toward the focus z, the centre and the own line; no one on the ball: toward the opponents' front man; never past halfway | `DefendLineTuning` |
+| `0x974510` FullBackCover | 8-9, 15-16, without | as DefendLine, 512/1024 ahead of the line; wing-backs past -9241 pulled to it | `FullBackCoverTuning` |
+| `0x977330` MidfieldScreen | 17-24, without | screen in front of the defence: at least 2048 + 768k ahead of the line and 1024 + 768k ahead of the line height | `MidfieldScreenTuning` |
+| `0x976280` ForwardOutlet | 0, 29-40, without | forwards stay 1024 behind the opponents' line, onside for the counter; tired players stay nearer | `ForwardOutletTuning` |
+| `0x922120` ManualStrategies | all | the 4 strategy slots: 1 narrow, 2/3 attack down a flank (z toward ±8729), 4 far flank wide, 5 roles >= 22 mirror z, 7 pressing (energy drain via `0xA99360`), 8 counter (forwards 512 short of the line) | `StrategyTuning` |
+| `0x9842D0` RunToPoint | CPU players, class 7 | aim = point + the player's own jitter (±512, re-rolled near the aim), clamped; sprint bit 0x800 by `0x908560`/`0x907D30`; the move `0x914A70` | `RunToTuning` |
+
+Correction: the overlap of the full-backs is `0x975DE0` (roles 8-9), not `0x978910` as guessed in §7.4/§10.

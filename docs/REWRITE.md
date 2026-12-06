@@ -919,3 +919,14 @@ on all 1.257 samples**; calls rewritten: `0x96B070` 163.293, `0x9E20D0` 95.717, 
 
 **Verification**: samples + 12 edge cases (`overlap_*`, `presser_*`): 443 comparisons per run, 0 different in every class;
 coverage 7/7, 28/29 (not: the `0x905170` veto, an empty function), 26/26.
+
+## 33. Group 15 continued: the role adjusters, readable (6/12)
+
+`recomp/game/ai_roles.cpp` (`ai_roles.h`, group `aipos`, image `game`; `0x922120` image `training_free`; written by a
+sub-agent and checked here): `0x978910` WideAttack, `0x976510` Striker, `0x9783E0` CentralMidfield, `0x975DE0`
+FullBackOverlap, `0x975950` BackLine, `0x974B50` DefendLine, `0x977330` MidfieldScreen, `0x976280` ForwardOutlet,
+`0x974510` FullBackCover, `0x9842D0` RunToPoint, `0x922120` ManualStrategies (names `Pes6AiRole_*`); every jump table
+read from RAM (Declined if unknown). Samples `work/unit/s4` (capture `unit_cap4`, one call in 23, vb6.000-20.000):
+58..150 per function, **all identical**, 54 edge cases identical, every path of every function reached (171 paths);
+together 1.198 comparisons per run, 0 different; with the whole `aiclassic` on `s1` (team tick, behaviours, marking,
+now with the adjusters nested) 1.568/1.568 identical. `0x9842D0` 15.9 -> 5.9 us per call.
