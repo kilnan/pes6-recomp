@@ -148,7 +148,7 @@ final class Receiver: ObservableObject {
         resetDecoder()
         DispatchQueue.main.async {
             self.connected = false; self.status = "Waiting for the Mac"; self.streamInfo = ""; self.linkInfo = ""
-            self.macMode = 0; self.macInput = false
+            self.macInput = false // macMode kept: the waiting screen stays in the last mode the Mac asked for (Screen stays Screen)
             self.onDisconnect?()
         }
     }
