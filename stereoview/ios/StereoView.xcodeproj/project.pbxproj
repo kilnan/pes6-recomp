@@ -9,19 +9,24 @@
 /* Begin PBXBuildFile section */
 		0F34313E173C9ABC7E3BF70A /* Receiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 131CC4ACF890B171422AF7E7 /* Receiver.swift */; };
 		53D705CEEECB4864AE9F99C0 /* Motion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 390F6609E2755086A74C508D /* Motion.swift */; };
+		56A5554394C5CFBCA90BA5B4 /* Input.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ED5EBAAE96ABA4E1F2B8D30 /* Input.swift */; };
 		5A38336FFF0703C7E17D7986 /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84F8E888BCCC250B3DB994C8 /* Protocol.swift */; };
 		64541C72F70E6ABCE1E79928 /* Shaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = A7DEB2E7818CBE6FF019F543 /* Shaders.metal */; };
 		660D2B34CC964D32AE90E17C /* Renderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF4E8C90167DF577778BEE70 /* Renderer.swift */; };
+		A964D0C2518D46E9D2D9284A /* Secure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85E6422621A43E69E1971449 /* Secure.swift */; };
 		D4BD3CF19965CC795FF50F81 /* StereoViewApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 649AA291DB49888A542E1C1E /* StereoViewApp.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		131CC4ACF890B171422AF7E7 /* Receiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Receiver.swift; sourceTree = "<group>"; };
 		390F6609E2755086A74C508D /* Motion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Motion.swift; sourceTree = "<group>"; };
+		3ED5EBAAE96ABA4E1F2B8D30 /* Input.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Input.swift; sourceTree = "<group>"; };
 		44D2142D8C306E2675FD6733 /* StereoView.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = StereoView.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		649AA291DB49888A542E1C1E /* StereoViewApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StereoViewApp.swift; sourceTree = "<group>"; };
 		84F8E888BCCC250B3DB994C8 /* Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol.swift; sourceTree = "<group>"; };
+		85E6422621A43E69E1971449 /* Secure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Secure.swift; sourceTree = "<group>"; };
 		A7DEB2E7818CBE6FF019F543 /* Shaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Shaders.metal; sourceTree = "<group>"; };
+		DDFC50E7F84E47A1EFA18B93 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		FF4E8C90167DF577778BEE70 /* Renderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Renderer.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -29,10 +34,13 @@
 		10CDBAEBCC4ABEE29F65AFA8 /* StereoView */ = {
 			isa = PBXGroup;
 			children = (
+				DDFC50E7F84E47A1EFA18B93 /* Info.plist */,
+				3ED5EBAAE96ABA4E1F2B8D30 /* Input.swift */,
 				390F6609E2755086A74C508D /* Motion.swift */,
 				84F8E888BCCC250B3DB994C8 /* Protocol.swift */,
 				131CC4ACF890B171422AF7E7 /* Receiver.swift */,
 				FF4E8C90167DF577778BEE70 /* Renderer.swift */,
+				85E6422621A43E69E1971449 /* Secure.swift */,
 				A7DEB2E7818CBE6FF019F543 /* Shaders.metal */,
 				649AA291DB49888A542E1C1E /* StereoViewApp.swift */,
 			);
@@ -114,10 +122,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				56A5554394C5CFBCA90BA5B4 /* Input.swift in Sources */,
 				53D705CEEECB4864AE9F99C0 /* Motion.swift in Sources */,
 				5A38336FFF0703C7E17D7986 /* Protocol.swift in Sources */,
 				0F34313E173C9ABC7E3BF70A /* Receiver.swift in Sources */,
 				660D2B34CC964D32AE90E17C /* Renderer.swift in Sources */,
+				A964D0C2518D46E9D2D9284A /* Secure.swift in Sources */,
 				64541C72F70E6ABCE1E79928 /* Shaders.metal in Sources */,
 				D4BD3CF19965CC795FF50F81 /* StereoViewApp.swift in Sources */,
 			);
@@ -177,7 +187,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -197,12 +207,15 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = StereoView/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = StereoView;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "StereoView receives the picture from your Mac.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "StereoView receives the picture from your Mac over USB or Wi-Fi.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIRequiresFullScreen = YES;
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationLandscapeRight UIInterfaceOrientationLandscapeLeft";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationLandscapeRight UIInterfaceOrientationLandscapeLeft";
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -223,12 +236,15 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = StereoView/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = StereoView;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "StereoView receives the picture from your Mac.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "StereoView receives the picture from your Mac over USB or Wi-Fi.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIRequiresFullScreen = YES;
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationLandscapeRight UIInterfaceOrientationLandscapeLeft";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationLandscapeRight UIInterfaceOrientationLandscapeLeft";
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -286,7 +302,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

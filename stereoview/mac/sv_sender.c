@@ -1,5 +1,5 @@
-// StereoView sender: VideoToolbox low-latency encoding + the StereoView protocol over a USB (usbmuxd) or TCP link.
-// See sv_sender.h and ../common/sv_protocol.h.
+// StereoView sender: VideoToolbox low-latency encoding + the StereoView protocol (v2) over a USB (usbmuxd), TCP or
+// sealed Wi-Fi link. See sv_sender.h and ../common/sv_protocol.h.
 #include "sv_sender.h"
 #include "usbmux.h"
 #include <CoreFoundation/CoreFoundation.h>
@@ -33,7 +33,8 @@ struct sv_ctx
     pthread_mutex_t wlock;   // socket writes
     pthread_mutex_t enclock; // encoder session
     int fd;
-    int gen; // connection generation
+    int gen;    // connection generation
+    void *link; // the transport's state for the current connection (sealed link), or NULL
     VTCompressionSessionRef sess;
     int enc_w, enc_h;
     atomic_int in_flight;
@@ -44,6 +45,10 @@ struct sv_ctx
     int have_pose, have_hello;
     sv_pose pose;
     sv_hello hello;
+    sv_hello_ext hello_ext;
+    int have_ext;
+    uint32_t hello_seq;
+    atomic_uint mode, mode_flags; // sv_set_mode
     sv_stats st;
     double enc_sum, e2e_sum, dec_sum;
     uint64_t enc_n, e2e_n, dec_n, last_log_us;
@@ -105,6 +110,29 @@ static int read_all(int fd, void *p, size_t n)
 static int send_msg(sv_ctx *s, int fd, uint16_t type, const void *a, size_t na, const void *b, size_t nb, const void *c, size_t nc)
 {
     sv_header h = {SV_MAGIC, SV_VERSION, type, (uint32_t)(na + nb + nc)};
+    pthread_mutex_lock(&s->lock);
+    void *link = fd == s->fd ? s->link : NULL;
+    pthread_mutex_unlock(&s->lock);
+    if (link) // sealed link: the whole message goes through the transport
+    {
+        uint8_t *m = malloc(sizeof h + na + nb + nc);
+        if (!m)
+            return -1;
+        memcpy(m, &h, sizeof h);
+        if (na)
+            memcpy(m + sizeof h, a, na);
+        if (nb)
+            memcpy(m + sizeof h + na, b, nb);
+        if (nc)
+            memcpy(m + sizeof h + na + nb, c, nc);
+        pthread_mutex_lock(&s->wlock);
+        int r = s->cfg.transport->send(link, fd, m, sizeof h + na + nb + nc);
+        pthread_mutex_unlock(&s->wlock);
+        free(m);
+        if (r)
+            shutdown(fd, SHUT_RDWR);
+        return r;
+    }
     pthread_mutex_lock(&s->wlock);
     int r = write_all(fd, &h, sizeof h);
     if (!r && na)
@@ -216,7 +244,12 @@ static void enc_done(void *outRef, void *srcRef, OSStatus status, VTEncodeInfoFl
         key = !(ns && CFBooleanGetValue(ns));
     }
     if (key)
+    {
+        sv_mode_msg mm = {atomic_load(&s->mode), atomic_load(&s->mode_flags)};
+        if (mm.mode || mm.flags)
+            send_msg(s, fd, SV_MSG_MODE, &mm, sizeof mm, NULL, 0, NULL, 0);
         send_config(s, fd, CMSampleBufferGetFormatDescription(sb), fr->layout);
+    }
     CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
     size_t len = CMBlockBufferGetDataLength(bb), lenAtOff = 0;
     char *ptr = NULL;
@@ -399,6 +432,13 @@ int sv_send_frame_pixbuf(sv_ctx *s, void *cvpb, const sv_pose *pose)
 // ---- connection thread -----------------------------------------------------------------------------------------------
 static void handle(sv_ctx *s, const sv_header *h, const uint8_t *p)
 {
+    if (h->type == SV_MSG_POINTER || h->type == SV_MSG_KEY ||
+        (h->type != SV_MSG_POSE && h->type != SV_MSG_HELLO && h->type != SV_MSG_SHOWN && h->type != SV_MSG_KEYREQ))
+    {
+        if (s->cfg.on_message)
+            s->cfg.on_message(s->cfg.user, h->type, p, h->length);
+        return;
+    }
     pthread_mutex_lock(&s->lock);
     if (h->type == SV_MSG_POSE && h->length >= sizeof(sv_pose_msg))
     {
@@ -412,10 +452,19 @@ static void handle(sv_ctx *s, const sv_header *h, const uint8_t *p)
         memcpy(&s->hello, p, sizeof s->hello);
         s->hello.name[31] = 0;
         s->have_hello = 1;
+        s->have_ext = h->length >= sizeof(sv_hello) + sizeof(sv_hello_ext);
+        if (s->have_ext)
+            memcpy(&s->hello_ext, p + sizeof(sv_hello), sizeof s->hello_ext);
+        else
+            memset(&s->hello_ext, 0, sizeof s->hello_ext);
+        s->hello_seq++;
         if (s->cfg.verbose)
             fprintf(stderr, "[stereoview] phone '%s': %ux%u px, %.1fx%.1f mm, lens ipd %.1f mm, k1 %.2f k2 %.2f, fov %.0f\n", s->hello.name,
                     s->hello.screen_w_px, s->hello.screen_h_px, s->hello.screen_w_m * 1000, s->hello.screen_h_m * 1000, s->hello.ipd_m * 1000,
                     s->hello.k1, s->hello.k2, s->hello.fov_deg);
+        if (s->cfg.verbose && s->have_ext)
+            fprintf(stderr, "[stereoview]   mode %u, view %ux%u px at %.0fx, flags %x, %.0f Hz\n", s->hello_ext.mode, s->hello_ext.view_w_px,
+                    s->hello_ext.view_h_px, s->hello_ext.scale, s->hello_ext.flags, s->hello_ext.refresh_hz);
     }
     else if (h->type == SV_MSG_SHOWN && h->length >= sizeof(sv_shown_msg))
     {
@@ -445,16 +494,17 @@ static void log_stats(sv_ctx *s)
             (unsigned long long)st.frames_shown, st.encode_ms_avg, st.e2e_ms_avg, st.e2e_ms_max, st.phone_decode_ms_avg);
 }
 
-static int try_connect(sv_ctx *s, const char **how)
+static int try_connect(sv_ctx *s, char *how, size_t howlen, void **link)
 {
+    *link = NULL;
     int ids[8];
-    const int n = usbmux_list_devices(ids, 8);
+    const int n = s->cfg.no_usb ? 0 : usbmux_list_devices(ids, 8);
     for (int i = 0; i < n; ++i)
     {
         int fd = usbmux_connect(ids[i], s->cfg.port);
         if (fd >= 0)
         {
-            *how = "USB";
+            snprintf(how, howlen, "USB");
             return fd;
         }
     }
@@ -463,10 +513,12 @@ static int try_connect(sv_ctx *s, const char **how)
         int fd = tcp_connect(s->host, s->cfg.port);
         if (fd >= 0)
         {
-            *how = s->host;
+            snprintf(how, howlen, "%s", s->host);
             return fd;
         }
     }
+    if (s->cfg.transport)
+        return s->cfg.transport->connect(s->cfg.transport->ctx, s->cfg.port, link, how, howlen);
     return -1;
 }
 
@@ -476,8 +528,9 @@ static void *conn_thread(void *arg)
     uint8_t *buf = malloc(65536);
     while (atomic_load(&s->running))
     {
-        const char *how = "";
-        int fd = try_connect(s, &how);
+        char how[64] = "";
+        void *link = NULL;
+        int fd = try_connect(s, how, sizeof how, &link);
         if (fd < 0)
         {
             for (int i = 0; i < 10 && atomic_load(&s->running); ++i)
@@ -487,9 +540,15 @@ static void *conn_thread(void *arg)
         }
         sock_setup(fd);
         pthread_mutex_lock(&s->lock);
-        s->fd = fd, s->gen++, s->have_pose = 0, s->have_hello = 0, s->st.connected = 1;
+        s->fd = fd, s->link = link, s->gen++, s->have_pose = 0, s->have_hello = 0, s->st.connected = 1;
+        snprintf(s->st.link, sizeof s->st.link, "%s", how);
         pthread_mutex_unlock(&s->lock);
         atomic_store(&s->need_key, 1);
+        {
+            sv_mode_msg mm = {atomic_load(&s->mode), atomic_load(&s->mode_flags)};
+            if (mm.mode || mm.flags)
+                send_msg(s, fd, SV_MSG_MODE, &mm, sizeof mm, NULL, 0, NULL, 0);
+        }
         if (s->cfg.verbose)
             fprintf(stderr, "[stereoview] connected (%s, port %d)\n", how, s->cfg.port);
         struct timeval tv = {0, 500000};
@@ -511,14 +570,29 @@ static void *conn_thread(void *arg)
                 break;
             tv.tv_sec = 0, tv.tv_usec = 500000;
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+            if (link) // sealed link: only SEALED messages, each holding one plain message
+            {
+                long n = h.type == SV_MSG_SEALED ? s->cfg.transport->open(link, buf, h.length) : -1;
+                if (n < (long)sizeof h)
+                    break;
+                memcpy(&h, buf, sizeof h);
+                if (h.magic != SV_MAGIC || h.length != (uint32_t)n - sizeof h)
+                    break;
+                handle(s, &h, buf + sizeof h);
+                log_stats(s);
+                continue;
+            }
             handle(s, &h, buf);
             log_stats(s);
         }
         pthread_mutex_lock(&s->lock);
-        s->fd = -1, s->gen++, s->have_pose = 0, s->st.connected = 0;
+        s->fd = -1, s->link = NULL, s->gen++, s->have_pose = 0, s->st.connected = 0;
+        s->st.link[0] = 0;
         pthread_mutex_unlock(&s->lock);
         pthread_mutex_lock(&s->wlock); // (no write in progress on it)
         close(fd);
+        if (link)
+            s->cfg.transport->close(link);
         pthread_mutex_unlock(&s->wlock);
         if (s->cfg.verbose)
             fprintf(stderr, "[stereoview] disconnected\n");
@@ -543,6 +617,7 @@ sv_ctx *sv_open(const sv_config *cfg)
     s->cfg.keyframe_s = s->cfg.keyframe_s ? s->cfg.keyframe_s : 2;
     s->cfg.hevc = env_int("SV_HEVC", s->cfg.hevc);
     s->cfg.verbose = env_int("SV_VERBOSE", s->cfg.verbose);
+    s->cfg.no_usb = env_int("SV_NO_USB", s->cfg.no_usb);
     s->fd = -1;
     atomic_store(&s->want_layout, s->cfg.layout);
     s->enc_layout = s->cfg.layout;
@@ -597,6 +672,48 @@ int sv_get_head_pose(sv_ctx *s, sv_pose *out)
         *out = s->pose;
     pthread_mutex_unlock(&s->lock);
     return ok;
+}
+
+int sv_get_hello2(sv_ctx *s, sv_hello *out, sv_hello_ext *ext, uint32_t *seq)
+{
+    pthread_mutex_lock(&s->lock);
+    const int ok = s->have_hello ? (s->have_ext ? 2 : 1) : 0;
+    if (ok && out)
+        *out = s->hello;
+    if (ok && ext)
+        *ext = s->hello_ext;
+    if (seq)
+        *seq = s->hello_seq;
+    pthread_mutex_unlock(&s->lock);
+    return ok;
+}
+
+void sv_set_mode(sv_ctx *s, uint32_t mode, uint32_t flags)
+{
+    if (!s)
+        return;
+    atomic_store(&s->mode, mode);
+    atomic_store(&s->mode_flags, flags);
+    sv_mode_msg mm = {mode, flags};
+    sv_send_message(s, SV_MSG_MODE, &mm, sizeof mm);
+}
+
+int sv_wants_frame(sv_ctx *s)
+{
+    pthread_mutex_lock(&s->lock);
+    const int c = s->fd >= 0;
+    pthread_mutex_unlock(&s->lock);
+    return c && atomic_load(&s->need_key);
+}
+
+int sv_send_message(sv_ctx *s, uint16_t type, const void *payload, uint32_t len)
+{
+    pthread_mutex_lock(&s->lock);
+    const int fd = s->fd;
+    pthread_mutex_unlock(&s->lock);
+    // (the connection thread closes fd only under wlock after clearing s->fd: a stale fd fails the write harmlessly
+    // unless reused; send_msg checks fd == s->fd for the link)
+    return fd >= 0 ? send_msg(s, fd, type, payload, len, NULL, 0, NULL, 0) : -1;
 }
 
 int sv_get_hello(sv_ctx *s, sv_hello *out)

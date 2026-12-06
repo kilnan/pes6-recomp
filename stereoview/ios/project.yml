@@ -1,9 +1,10 @@
-# xcodegen spec (brew install xcodegen; `xcodegen` regenerates StereoView.xcodeproj, which is committed too)
+# xcodegen spec (brew install xcodegen; `xcodegen` regenerates StereoView.xcodeproj, which is committed too).
+# After regenerating, set your Team again in Xcode (Signing & Capabilities) or put it in DEVELOPMENT_TEAM below locally.
 name: StereoView
 options:
   bundleIdPrefix: it.paustian
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "15.0"
 targets:
   StereoView:
     type: application
@@ -14,13 +15,16 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: it.paustian.stereoview
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0" # (the oldest Xcode 27 builds for: iPad Air 2 / mini 4 / 5th gen, iPhone 6s and later)
         SUPPORTS_MACCATALYST: YES # (a desktop test bench for the loopback test: no gyroscope, a fake head pose)
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: StereoView/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: StereoView
-        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationLandscapeRight UIInterfaceOrientationLandscapeLeft"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationLandscapeRight UIInterfaceOrientationLandscapeLeft"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UIRequiresFullScreen: YES
         INFOPLIST_KEY_UIStatusBarHidden: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "StereoView receives the picture from your Mac."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "StereoView receives the picture from your Mac over USB or Wi-Fi."

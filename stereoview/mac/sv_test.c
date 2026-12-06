@@ -6,6 +6,9 @@
 //       [--pair-at N --yaw2 DEG]  (head turn test: picture at frame N, head to yaw2, picture at N+8)
 //       a fake phone: listens, sends HELLO and a fixed head pose at 100 Hz, decodes the frames with VideoToolbox,
 //       answers SHOWN, writes decoded frame N as a PNG (for checking a sender without an iPhone).
+//       v2: [--screen WxH@S] sends a v2 HELLO for Screen mode (drawing area W x H px, S px per point), no pose;
+//       [--input X,Y] (needs the sender's MODE with SV_MODEF_INPUT) sends, from picture 60 on: a tap at X,Y (0..1),
+//       a double tap there at 100, a drag of 10% to the right at 140, a scroll of 100 px down at 180, key 'a' at 220.
 #include "sv_sender.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
@@ -120,6 +123,9 @@ typedef struct
     uint64_t recv_us;
     int layout, configs; // (the newest CONFIG's layout; layout changes are logged)
     int pair_sbs;        // --pair-sbs N: the pair of --pair-at taken N pictures after the stream first turns side by side
+    int screen;          // --screen: v2 HELLO in Screen mode, no pose
+    float in_x, in_y;    // --input
+    int input, input_ok; // input_ok: the sender's MODE allows input
 } rx;
 
 static void rx_send(rx *r, uint16_t type, const void *p, uint32_t n)
@@ -195,6 +201,39 @@ static void dec_done(void *ref, void *frameRef, OSStatus st, VTDecodeInfoFlags f
     }
     r->decoded++;
     free(fm);
+    if (r->input && r->input_ok)
+    {
+        const int d = r->decoded;
+        sv_pointer_msg pm = {0, 0, r->in_x, r->in_y, 0, 0, 0};
+        if (d == 60 || d == 100 || d == 104)
+        {
+            pm.kind = SV_PTR_DOWN, rx_send(r, SV_MSG_POINTER, &pm, sizeof pm);
+            pm.kind = SV_PTR_UP, rx_send(r, SV_MSG_POINTER, &pm, sizeof pm);
+            fprintf(stderr, "[sv_test] sent a tap at %.3f,%.3f (picture %d)\n", r->in_x, r->in_y, d);
+        }
+        else if (d >= 140 && d <= 150)
+        {
+            pm.kind = d == 140 ? SV_PTR_DOWN : d == 150 ? SV_PTR_UP : SV_PTR_DRAG, pm.x = r->in_x + 0.01f * (float)(d - 140);
+            rx_send(r, SV_MSG_POINTER, &pm, sizeof pm);
+            if (d == 150)
+                fprintf(stderr, "[sv_test] sent a drag to %.3f\n", pm.x);
+        }
+        else if (d >= 180 && d < 190)
+        {
+            pm.kind = SV_PTR_SCROLL, pm.dy = 10;
+            rx_send(r, SV_MSG_POINTER, &pm, sizeof pm);
+            if (d == 189)
+                fprintf(stderr, "[sv_test] sent a scroll of 100 px down\n");
+        }
+        else if (d == 220)
+        {
+            sv_key_msg k = {4, 1, 0};
+            rx_send(r, SV_MSG_KEY, &k, sizeof k);
+            k.down = 0;
+            rx_send(r, SV_MSG_KEY, &k, sizeof k);
+            fprintf(stderr, "[sv_test] sent key 'a'\n");
+        }
+    }
 }
 
 static int read_all(int fd, void *p, size_t n)
@@ -313,10 +352,25 @@ static int cmd_recv(int argc, char **argv)
     tv.tv_sec = 1;
     setsockopt(r.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     sv_hello hello = {2556, 1179, 0.1412f, 0.0651f, 0.0639f, 0.039f, 0.34f, 0.55f, 90.0f, 3u, "sv_test"};
-    rx_send(&r, SV_MSG_HELLO, &hello, sizeof hello);
+    unsigned sw = 0, sh = 0;
+    float sc = 2;
+    r.screen = sscanf(arg_s(argc, argv, "--screen", ""), "%ux%u@%f", &sw, &sh, &sc) >= 2;
+    r.input = sscanf(arg_s(argc, argv, "--input", ""), "%f,%f", &r.in_x, &r.in_y) == 2;
+    if (r.screen)
+    {
+        struct
+        {
+            sv_hello h;
+            sv_hello_ext e;
+        } __attribute__((packed)) h2 = {hello, {SV_MODE_SCREEN, sw, sh, sc, SV_HELLOF_TOUCH, 60, {0}}};
+        rx_send(&r, SV_MSG_HELLO, &h2, sizeof h2);
+    }
+    else
+        rx_send(&r, SV_MSG_HELLO, &hello, sizeof hello);
     r.running = 1;
     pthread_t pt;
-    pthread_create(&pt, NULL, pose_thread, &r);
+    if (!r.screen)
+        pthread_create(&pt, NULL, pose_thread, &r);
     uint8_t *buf = malloc(8u << 20);
     uint64_t frames = 0, bytes = 0, keys = 0;
     const uint64_t t0 = sv_now_us();
@@ -329,7 +383,14 @@ static int cmd_recv(int argc, char **argv)
         if (k != sizeof h || h.magic != SV_MAGIC || h.length > (8u << 20) || read_all(r.fd, buf, h.length))
             break;
         r.recv_us = sv_now_us();
-        if (h.type == SV_MSG_CONFIG)
+        if (h.type == SV_MSG_MODE && h.length >= sizeof(sv_mode_msg))
+        {
+            const sv_mode_msg *m = (const void *)buf;
+            if (r.input_ok != (int)(m->flags & SV_MODEF_INPUT))
+                fprintf(stderr, "[sv_test] MODE %u, input %s\n", m->mode, m->flags & SV_MODEF_INPUT ? "accepted" : "off");
+            r.input_ok = m->flags & SV_MODEF_INPUT;
+        }
+        else if (h.type == SV_MSG_CONFIG)
             on_config(&r, buf, h.length);
         else if (h.type == SV_MSG_FRAME)
         {
@@ -341,7 +402,8 @@ static int cmd_recv(int argc, char **argv)
         }
     }
     r.running = 0;
-    pthread_join(pt, NULL);
+    if (!r.screen)
+        pthread_join(pt, NULL);
     const double s = (double)(sv_now_us() - t0) / 1e6;
     printf("recv: %llu frames (%llu keyframes), %d decoded, %.1f Mbit/s over %.0f s\n", (unsigned long long)frames, (unsigned long long)keys,
            r.decoded, bytes * 8.0 / 1e6 / s, s);

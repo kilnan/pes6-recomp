@@ -1,16 +1,20 @@
-// Draws the newest decoded picture with the lens correction, and reports when each new frame reached the screen.
+// Draws the newest decoded picture (headset: with the lens correction; screen: aspect fit), and reports when each new
+// frame reached the screen.
 import CoreVideo
 import Metal
 import MetalKit
 import ImageIO
 import simd
 
-struct Uniforms {
+struct Uniforms { // (Shaders.metal, same order)
+    var rot0: SIMD4<Float>, rot1: SIMD4<Float>, rot2: SIMD4<Float>
     var screenM: SIMD2<Float>
     var ipd: Float, lensScreen: Float, k1: Float, k2: Float
     var tanHalf: Float, eyeAspect: Float, vOffset: Float
     var layout: UInt32
-    var yaw: Float, pitch: Float, monoTanHalf: Float
+    var vsWidth: Float, vsDist: Float
+    var mode: UInt32
+    var viewAspect: Float
     var hasFrame: UInt32
 }
 
@@ -24,6 +28,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var current: (CVMetalTexture, FrameMeta, UInt32)?
     var settings: () -> ViewerSettings = { ViewerSettings() }
     var headPose: () -> simd_quatf = { simd_quatf(ix: 0, iy: 0, iz: 0, r: 1) }
+    /// the content mode in effect (SV.mode*), read on the main queue
+    var contentMode: () -> UInt32 = { SV.modeHeadsetStereo }
+    /// size of the picture on screen now (pixels), for mapping touches; zero before the first picture (main queue)
+    private(set) var pictureSize = CGSize.zero
     var screenMeters = SIMD2<Float>(0.141, 0.065)
     var onShown: ((FrameMeta, UInt64) -> Void)?
     private(set) var framesShown: UInt64 = 0
@@ -86,17 +94,24 @@ final class Renderer: NSObject, MTKViewDelegate {
               let enc = cmd.makeRenderCommandEncoder(descriptor: rpd) else { return }
         let s = settings()
         let tex = current.flatMap { CVMetalTextureGetTexture($0.0) }
-        let layout = current?.2 ?? 0
+        let mode = contentMode()
+        // (Headset virtual screen: any picture is shown as the flat screen)
+        let layout = mode == SV.modeHeadsetScreen ? SV.layoutMono : (current?.2 ?? 0)
         var eyeAspect: Float = 16.0 / 9.0
         if let tex {
             let w = Float(tex.width), h = Float(tex.height)
-            eyeAspect = layout == SV.layoutMono ? w / h : (s.squeezed ? w / h : w / 2 / h)
+            eyeAspect = (layout == SV.layoutMono || mode == SV.modeScreen) ? w / h : (s.squeezed ? w / h : w / 2 / h)
+            pictureSize = CGSize(width: tex.width, height: tex.height)
+        } else {
+            pictureSize = .zero
         }
-        let f = headPose().act(SIMD3<Float>(0, 0, -1))
-        var u = Uniforms(screenM: screenMeters, ipd: s.ipdMM / 1000, lensScreen: s.lensScreenMM / 1000, k1: s.k1, k2: s.k2,
+        let R = simd_float3x3(headPose())
+        let ds = view.drawableSize
+        var u = Uniforms(rot0: SIMD4(R.columns.0, 0), rot1: SIMD4(R.columns.1, 0), rot2: SIMD4(R.columns.2, 0),
+                         screenM: screenMeters, ipd: s.ipdMM / 1000, lensScreen: s.lensScreenMM / 1000, k1: s.k1, k2: s.k2,
                          tanHalf: tan(s.fovDeg * .pi / 360), eyeAspect: eyeAspect, vOffset: s.vOffsetMM / 1000, layout: layout,
-                         yaw: atan2(-f.x, -f.z), pitch: asin(max(-1, min(1, f.y))), monoTanHalf: tan(s.monoSizeDeg * .pi / 360),
-                         hasFrame: tex == nil ? 0 : 1)
+                         vsWidth: s.screenWidthM, vsDist: s.screenDistM, mode: mode == SV.modeScreen ? 1 : 0,
+                         viewAspect: ds.height > 0 ? Float(ds.width / ds.height) : 1, hasFrame: tex == nil ? 0 : 1)
         enc.setRenderPipelineState(pipe)
         enc.setFragmentTexture(tex, index: 0)
         enc.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
