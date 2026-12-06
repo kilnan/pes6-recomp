@@ -4,6 +4,8 @@
 //   0x98BE90  Pes6AiBhv_GoToBall           (decision 37, wrapper of the ball-chasing core 0x970590)
 //   0xC68B80  Pes6AiBhv_GoalKick           (decision 4, a goal kick: restart 6)
 //   0x98D350  Pes6AiBhv_HoldDefensiveShape (decision 36, the defensive rest)
+//   0x912460  Pes6AiMark_Spot              (man-marking: the smoothed distance and the spot, training_free)
+//   0x90CDF0  Pes6AiMark_Distance          (man-marking: the distance goal-side of the man, training_free)
 //
 // How it is written: as ai_team.cpp. The logic reads as the game does it; every call goes through the function table,
 // every backward branch is a real checkpoint, the frame and the callee-saved registers are the original's at every
@@ -24,7 +26,9 @@ namespace pes6::ai
     {
         HoldShapeTuning g_holdShape;
         DefensiveRestTuning g_defRest;
+        MarkingTuning g_marking;
     }
+    MarkingTuning &markingTuning() { return g_marking; }
     HoldShapeTuning &holdShapeTuning() { return g_holdShape; }
     DefensiveRestTuning &defensiveRestTuning() { return g_defRest; }
 }
@@ -75,11 +79,16 @@ namespace pes6::rewrite
         constexpr uint32_t fnOpponentTouched = 0xA09950u; // the last touch 0x591E19 is not on p's side
         constexpr uint32_t fnLerpTenths = 0x983610u;   // f0 = lerp(f12, f13, f14 / 10), f14 clamped to 0..10
         constexpr uint32_t fnDefensivePoint = 0x912530u; // (p, 0): the off-ball point without the ball (aipos)
+        constexpr uint32_t fnOnPitch = 0xBDB8B0u;      // (p): the player takes part
+        constexpr uint32_t fnPhaseOf = 0x98ED30u;      // (id): MatchPlayer::teamPhase
+        constexpr uint32_t fnMarkDistance = 0x90CDF0u; // (marker, man, phase)
+        constexpr uint32_t fnMarkPoint = 0x90BD80u;    // (marker, man record, distance, phase): the marking spot
+        constexpr uint32_t fnTightMarking = 0x98F220u; // (p): mark tighter
         constexpr uint32_t fnRestartPositioning = 0x96D1A0u; // (p): the restart layouts (2 free kick, 3 throw-in, 1 corner, 4 goal kick)
 
         enum : int
         {
-            at = 1, v0 = 2, v1 = 3, a0 = 4, a1 = 5, a2 = 6, a3 = 7, t0 = 8, t1 = 9, t2 = 10, s0 = 16, s1 = 17, s2 = 18,
+            at = 1, v0 = 2, v1 = 3, a0 = 4, a1 = 5, a2 = 6, a3 = 7, t0 = 8, t1 = 9, t2 = 10, s0 = 16, s1 = 17, s2 = 18, f20 = 20,
             spr = 29, ra = 31
         };
         struct Cpu
@@ -895,6 +904,214 @@ namespace pes6::rewrite
             g.ret();
             return Result::Done;
         }
+        // =============================================================================================================
+        // 0x90CDF0 Pes6AiMark_Distance (a0 = the marker, a1 = the man's id, a2 = the marker's team phase) -> v0
+        //   How far goal-side of his man a marker stands: 768 in open play and at corners; at throw-ins 896, at free
+        //   kicks 896 - 2 x the marking ability (squad +0x6B above 20), both + |ball x - marker x| / 2 when the ball is
+        //   nearer the marker's goal than he is; then, when 0x98F220 says so, (d + 128) / 2.
+        enum MarkPath : int
+        {
+            M_OpenPlay, M_ThrowIn, M_ThrowInBehind, M_FreeKick, M_FreeKickBehind, M_OtherRestart, M_Tight, M_Count
+        };
+        const char *const kMarkNames[M_Count] = {"openPlay", "throwIn", "throwInBehind", "freeKick", "freeKickBehind",
+                                                 "otherRestart", "tight"};
+        uint64_t g_markHits[M_Count];
+        const Coverage g_markCov{"0x90CDF0 Pes6AiMark_Distance", kMarkNames, g_markHits, M_Count};
+        Result markDistance(Guest &g)
+        {
+            R5900Context *c = g.ctx();
+            Cpu R{c};
+            const ai::MarkingTuning &T = ai::markingTuning();
+            const uint32_t sp = g.sp() - 64u, p = g.reg(4);
+            if (!Guest::isPlainRam(sp, 64u) || !Guest::isPlainRam(p, sizeof(game::MatchPlayer)))
+                return Result::Declined;
+            auto hit = [](int path) { ++g_markHits[path]; };
+            // footprint: the prologue (ra, s0, s1, f20)
+            R.s32(spr, sp);
+            R.s32(v0, 0x00590000u);
+            g.write64(sp + 48, g.reg64(ra));
+            g.write128(sp + 32, g.reg128(s1));
+            g.write128(sp + 16, g.reg128(s0));
+            R.u64(s1, R(a0));
+            g.write<float>(sp + 0, c->f[20]);
+            uint32_t d = uint32_t(T.openPlay);
+            R.u64(s0, d);
+            const int16_t dirS = g.read<int16_t>(p + 0x14u);
+            const uint8_t restart = g.read<uint8_t>(kSetPiece);
+            R.s32(a0, uint32_t(int32_t(dirS)));
+            R.ze32(v1, restart);
+            R.fbits(0, uint32_t(int32_t(dirS)));
+            const float dir = FPU_CVT_S_W(int32_t(dirS));
+            c->f[20] = dir;
+            // a set piece with the ball nearer the marker's goal than he is: + |dx| / 2
+            auto ballBehind = [&](uint32_t base, int behindPath) {
+                const uint32_t ball = g.read<uint32_t>(kBallPtr);
+                const float x = g.read<float>(p + 0xE0u), bx = g.read<float>(ball + 0x10u);
+                const float xAhead = ps2::mul(x, dir), bAhead = ps2::mul(bx, dir);
+                c->f[3] = x; // footprint
+                c->f[2] = bx;
+                c->f[0] = xAhead;
+                c->f[1] = bAhead;
+                R.fcc(bAhead < xAhead);
+                d = base & 0xFFFFu;
+                R.u64(s0, d);
+                if (bAhead < xAhead)
+                {
+                    hit(behindPath);
+                    const float dx = FPU_SUB_S(bx, x);
+                    int32_t v = FPU_CVT_W_S(dx);
+                    R.fbits(0, uint32_t(v)); // footprint
+                    if (v <= 0)
+                        v = -v;
+                    R.s32(v1, uint32_t(v));
+                    const int32_t half = v / T.ballBehindDiv;
+                    R.s32(v0, uint32_t(half) & 0xFFFFu);
+                    R.s32(v0, d + (uint32_t(half) & 0xFFFFu));
+                    d = (d + (uint32_t(half) & 0xFFFFu)) & 0xFFFFu;
+                    R.u64(s0, d);
+                }
+            };
+            if (restart == 0u || restart == 3u)
+            {
+                hit(M_OpenPlay);
+                if (restart == 3u)
+                    R.s32(v0, 3u); // footprint
+            }
+            else if (restart == 1u) // free kick
+            {
+                hit(M_FreeKick);
+                const uint8_t team = g.read<uint8_t>(p + 0x12u), slot = g.read<uint8_t>(p + 0x11u);
+                const uint32_t squad = kSquads + team * kSquadTeamStride + slot * kSquadPlayerStride;
+                R.ze32(a2, team); // footprint
+                R.s32(a0, kSquads);
+                R.ze32(v1, slot);
+                R.s32(a1, 20u);
+                R.s32(a2, team * 105u);
+                R.s32(v1, team * kSquadTeamStride + kSquads);
+                R.ze32(v0, g.read<uint8_t>(squad + 0x6Bu));
+                R.s32(a0, g.read<uint8_t>(squad + 0x6Bu) & 0x7Fu);
+                PES6_CALL(fnRescale, 0x90CEE8u);
+                const uint32_t ability = R.u32(v0);
+                const uint32_t base = uint32_t(T.setPiece) - uint32_t(T.freeKickAbility) * ability;
+                R.s32(v1, base); // footprint
+                R.s32(v0, g.read<uint32_t>(kBallPtr));
+                ballBehind(base, M_FreeKickBehind);
+            }
+            else if (restart == 2u) // throw-in
+            {
+                hit(M_ThrowIn);
+                R.s32(v0, g.read<uint32_t>(kBallPtr)); // footprint
+                ballBehind(uint32_t(T.setPiece), M_ThrowInBehind);
+            }
+            else
+            {
+                hit(M_OtherRestart);
+                R.s32(v0, 2u); // footprint
+            }
+            R.u64(a0, R(s1));
+            PES6_CALL(fnTightMarking, 0x90CF54u);
+            if (R(v0) != 0u)
+            {
+                hit(M_Tight);
+                const int32_t v = int32_t(d & 0xFFFFu) + T.tightBase;
+                R.s32(v0, d & 0xFFFFu); // footprint
+                R.s32(v1, uint32_t(v));
+                d = uint32_t(v / 2) & 0xFFFFu;
+                R.u64(s0, d);
+            }
+            R.u64(v0, R(s0));
+            // footprint: the epilogue
+            R.u64(ra, g.read<uint64_t>(sp + 48));
+            SET_GPR_VEC(c, s1, g.read<__m128i>(sp + 32));
+            c->f[20] = g.read<float>(sp + 0);
+            SET_GPR_VEC(c, s0, g.read<__m128i>(sp + 16));
+            R.s32(spr, sp + 64u);
+            c->branch_pc = 0x0090CF94u;
+            c->in_delay_slot = false;
+            g.ret();
+            return Result::Done;
+        }
+
+        // =============================================================================================================
+        // 0x912460 Pes6AiMark_Spot (a0 = the marker, a1 = the man's id)
+        //   When the man takes part: the distance (0x90CDF0) smoothed into the marker's +0x1D2 ((old + new) / 2), then
+        //   the spot goal-side of the man (0x90BD80: x = (man x + 3 x') / 4 - d * dir, z by his threat).
+        uint64_t g_spotHits[2];
+        const char *const kSpotNames[2] = {"manOnPitch", "manAway"};
+        const Coverage g_spotCov{"0x912460 Pes6AiMark_Spot", kSpotNames, g_spotHits, 2};
+        Result markSpot(Guest &g)
+        {
+            R5900Context *c = g.ctx();
+            Cpu R{c};
+            const uint32_t sp = g.sp() - 64u, p = g.reg(4);
+            if (!Guest::isPlainRam(sp, 64u) || !Guest::isPlainRam(p, sizeof(game::MatchPlayer)))
+                return Result::Declined;
+            // footprint: the prologue (ra, s0-s2)
+            R.s32(spr, sp);
+            R.s32(v0, 255u);
+            g.write64(sp + 48, g.reg64(ra));
+            g.write128(sp + 32, g.reg128(s2));
+            g.write128(sp + 16, g.reg128(s1));
+            R.u64(s2, R(a0));
+            R.u64(s1, R(a1));
+            const uint32_t manId = uint32_t(R(s1) & 0xFFu);
+            R.u64(v1, manId);
+            g.write128(sp + 0, g.reg128(s0));
+            uint32_t idx = 1u;
+            if (manId != 255u)
+            {
+                R.s32(v0, 23u); // footprint
+                c->lo = uint64_t(int64_t(int32_t(manId) / 23));
+                c->hi = uint64_t(int64_t(int32_t(manId) % 23));
+                idx = manId % 23u;
+                R.u64(a0, c->hi);
+            }
+            else
+                R.s32(a0, 1u);
+            const uint32_t man = kRecords + idx * 0x240u;
+            R.s32(v1, idx * 9u); // footprint
+            R.s32(v0, kRecords);
+            R.s32(v1, idx * 576u);
+            R.s32(s0, man);
+            R.u64(a0, R(s0));
+            PES6_CALL(fnOnPitch, 0x9124B8u);
+            if (R(v0) == 0u)
+                ++g_spotHits[1];
+            else
+            {
+                ++g_spotHits[0];
+                R.ze32(a0, g.read<uint8_t>(p + 0x00u));
+                PES6_CALL(fnPhaseOf, 0x9124C8u);
+                R.u64(a1, R(s1));
+                R.u64(a0, R(s2));
+                R.u64(s1, R(v0) & 0xFFu);
+                R.u64(a2, R(s1));
+                PES6_CALL(fnMarkDistance, 0x9124DCu);
+                const uint32_t dist = R.u32(v0) & 0xFFFFu;
+                R.u64(a2, dist);
+                const int32_t old = g.read<int16_t>(p + 0x1D2u);
+                const int32_t sum = old + int32_t(dist);
+                R.s32(v0, uint32_t(old)); // footprint
+                R.s32(v1, uint32_t(sum));
+                const int32_t smooth = sum / 2;
+                R.s32(v0, uint32_t(smooth));
+                g.write<int16_t>(p + 0x1D2u, int16_t(smooth));
+                R.u64(a0, R(s2));
+                R.u64(a1, R(s0));
+                R.u64(a3, R(s1));
+                PES6_CALL(fnMarkPoint, 0x91250Cu);
+            }
+            // footprint: the epilogue
+            R.u64(ra, g.read<uint64_t>(sp + 48));
+            SET_GPR_VEC(c, s2, g.read<__m128i>(sp + 32));
+            SET_GPR_VEC(c, s1, g.read<__m128i>(sp + 16));
+            SET_GPR_VEC(c, s0, g.read<__m128i>(sp + 0));
+            R.s32(spr, sp + 64u);
+            c->branch_pc = 0x00912524u;
+            c->in_delay_slot = false;
+            g.ret();
+            return Result::Done;
+        }
 #undef PES6_CALL
 #undef PES6_BACK
     }
@@ -917,6 +1134,17 @@ namespace pes6::rewrite
         {
             Rewrite r{d.name, "aibhv", d.addr, d.fn, false, 4000000, 200000, 1024, 0, {}};
             r.image = "game";
+            r.wholeRam = true;
+            add(r);
+        }
+        const Def marking[] = {
+            {"Pes6AiMark_Spot", 0x00912460u, &markSpot},
+            {"Pes6AiMark_Distance", 0x0090CDF0u, &markDistance},
+        };
+        for (const Def &d : marking)
+        {
+            Rewrite r{d.name, "aibhv", d.addr, d.fn, false, 4000000, 200000, 1024, 4, {}};
+            r.image = "training_free";
             r.wholeRam = true;
             add(r);
         }

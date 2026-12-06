@@ -863,14 +863,34 @@ Group **`aibhv`** (`recomp/game/ai_behaviours.cpp`, `ai_behaviours.h`, part of `
 | `0xC66F20` | `Pes6AiBhv_HoldAttackingShape` | 8 | 9 calls, 7 backward branches; can end in the empty `0x9045E0`, so every scratch write mirrored; `HoldShapeTuning` |
 | `0x98BE90` | `Pes6AiBhv_GoToBall` | 37 | wrapper of the chase core `0x970590` |
 | `0xC68B80` | `Pes6AiBhv_GoalKick` | 4 | restart 6 layout, then 3 ticks |
+| `0x912460` | `Pes6AiMark_Spot` | 39 (marking) | image `training_free`; the smoothed distance +0x1D2 |
+| `0x90CDF0` | `Pes6AiMark_Distance` | 39 (marking) | image `training_free`; `MarkingTuning`; verified nested in `0x912460` (both legs run their own version of it) |
 | `0x98D350` | `Pes6AiBhv_HoldDefensiveShape` | 36 | 8 calls, 13 backward branches; the step-up block twice (sub-steps 2 and 3, own labels); t0-t2/a3/f-registers mirrored (they survive `0x9842D0`); `DefensiveRestTuning` |
 
 **Verification** (samples `work/unit/s1`, `tools/ai_unit_test.sh work/unit/s1 aibhv cases`): 250 + 250 + 148 + 250
 calls identical (36: at the first attempt); edge cases `bhv8_lost` (both teams "without the ball": the lost-ball branch), `bhv8_lost_owner0`,
 `bhv8_lost_flag` (squad +0x7A bit 7 everywhere), `bhv8_mode5`, `bhv4_goalkick`: identical; coverage of `0xC66F20` 13 of
 14 paths over samples + cases (not: the mode-5 clamp itself, `0xB29640` false in these states), `0x98BE90` and
-`0xC68B80` all paths; `0x98D350` 18 of 19 over samples + cases `bhv36_hasball_keep`, `bhv36_sub3`, `bhv36_sub3_busy`
+`0xC68B80` all paths; `0x912460`/`0x90CDF0` (samples `work/unit/s3`, capture `unit_cap3`): 121 calls identical, the distance's 7 paths all
+reached over samples + cases `mark_throwin`, `mark_freekick`, `mark_corner`, `mark_goalkick` (not: the man not taking
+part); `0x98D350` 18 of 19 over samples + cases `bhv36_hasball_keep`, `bhv36_sub3`, `bhv36_sub3_busy`
 (not: a sub-step above 3, never set). Comparisons "where both stopped" all stop at `0x9143D0` (a tail jump reached
 through the decision's end `0xC6A440` -> `0x9832C0`), after the behaviour's own logic; the replay prints the stop pcs
 (`stopped at 0x... xN` in the final `[rewrite]` line). Found by the test: the dice of decision 8 is `attack / 5` (`0x66666667` with `sra 1`), not
 `/ 10` as first read.
+
+## 31. Group 18: the per-player decision dispatcher, readable (6/12)
+
+Group **`aidec`** (`recomp/game/ai_decision.cpp`, `ai_decision.h`, part of `aiclassic`); game terms in
+**`docs/GAME_AI.md` §13.1**.
+
+| Address | Name | Image | Notes |
+|---|---|---|---|
+| `0x96B070` | `Pes6Ai_DecisionDispatch` | `game` | returns 0 / 1 changed / 2 skipped; 25 call sites, 9 backward branches; leaf callees (`0x9142F0`, `0x914390`, `0xA0D0F0`) keep most registers, so every scratch write (with the two `div`/`divu` HI/LO of the turn test) is mirrored; `setDecisionHook` |
+
+**Verification**: samples `work/unit/s2` (capture `unit_cap2`, one call in 53 from vb6.000; the capture of
+`training_free` functions needed a fix: an overlay's capture wrapper is now installed by the image's own text range,
+because the image enters `activeAt`'s list only after the rewrite hook): **all sampled calls identical**; edge cases
+`dec_keeperholds`, `dec_d40`, `dec_restart_mark`, `dec_restart_nomark`, `dec_d45`, `dec_d55`, `dec_nobody_without`,
+`dec_channels`, `dec_channel0`, `dec_channel3`: identical; 22 of 26 paths over samples + cases (not: the first man of
+the defending team on the ball, the ball man's re-pick, channels 0 and 3, which run the channel-2 code with another argument).

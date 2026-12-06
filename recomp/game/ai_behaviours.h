@@ -30,6 +30,17 @@ namespace pes6::ai
     };
     DefensiveRestTuning &defensiveRestTuning();
 
+    // Man-marking (decision 39): the distance kept goal-side of the marked man, 0x90CDF0 [F code]
+    struct MarkingTuning
+    {
+        int32_t openPlay = 768;       // in open play and at corners (restarts 0 and 3): 3 m
+        int32_t setPiece = 896;       // at throw-ins and free kicks (restarts 2 and 1)
+        int32_t freeKickAbility = 2;  // free kicks: minus this x the marking ability (squad +0x6B rescaled above 20)
+        int32_t ballBehindDiv = 2;    // set pieces with the ball nearer his goal than the marker: + |dx| / this
+        int32_t tightBase = 128;      // when 0x98F220 says so: (distance + this) / 2 (tighter)
+    };
+    MarkingTuning &markingTuning();
+
     // Decision 4 (0xC68B80, the goal kick): after the kick the decision ends when the sub-step reaches this [F code: 4,
     // i.e. three ticks]
     constexpr uint8_t kShortWaitTicks = 4;

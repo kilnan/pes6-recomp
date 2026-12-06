@@ -183,10 +183,12 @@ namespace pes6::rewrite
         }
     }
 
-    void unitCaptureOnImage(PS2Runtime &runtime, const char *)
+    void unitCaptureOnImage(PS2Runtime &runtime, const char *image)
     {
+        // (the image being activated is not in activeAt's list yet: its own text range decides)
+        const Image *im = findByName(image);
         for (int i = 0; i < g_capCount; ++i)
-            if (activeAt(g_cap[i].addr))
+            if (im && g_cap[i].addr >= im->textLo && g_cap[i].addr < im->textHi)
                 wrap(runtime, i);
     }
 

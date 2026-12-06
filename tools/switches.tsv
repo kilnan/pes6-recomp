@@ -157,7 +157,7 @@ PES6_PROBE_EVERY	diagnostica	spento	Con PES6_PROBE: ogni n chiamate stampa anche
 PES6_PROBE_MAX	diagnostica	6	Con PES6_PROBE: numero massimo di chiamate loggate.
 PES6_RANGE_TRACE	diagnostica	spento	`=<lo>-<hi>` (hex): conta ogni dispatch in quell'intervallo di indirizzi.
 PES6_RENDERER	utente	spento	`own:players[:msaa][:shadows][:stadium][:scene][:grain]`: giocatori e scena dal nostro renderer.
-PES6_REWRITE	prova	spento	Fase 4 (docs/REWRITE.md): le funzioni del gioco riscritte a mano in C++ (recomp/game) girano al posto di quelle ricompilate: `all`, un gruppo (`camera`; `aiclassic` = la variante "AI classica, decifrata": tutti i gruppi leggibili dell'AI, aipos + aiteam + aibhv, docs/GAME_AI.md) o indirizzi esadecimali separati da virgole; stato e tempo emulato identici (port_check).
+PES6_REWRITE	prova	spento	Fase 4 (docs/REWRITE.md): le funzioni del gioco riscritte a mano in C++ (recomp/game) girano al posto di quelle ricompilate: `all`, un gruppo (`camera`; `aiclassic` = la variante "AI classica, decifrata": tutti i gruppi leggibili dell'AI, aipos + aiteam + aidec + aibhv, docs/GAME_AI.md) o indirizzi esadecimali separati da virgole; stato e tempo emulato identici (port_check).
 PES6_REWRITE_DIFFS	diagnostica	20	Con PES6_REWRITE_VERIFY: quante righe [rewrite:diff] scrivere al massimo.
 PES6_REWRITE_EVERY	diagnostica	1000	Con PES6_REWRITE/_VERIFY: una riga [rewrite] di contatori per funzione ogni n vblank (e sempre a fine run).
 PES6_REWRITE_EXITDUMP	diagnostica	spento	`=<file>`: con PES6_REWRITE/_VERIFY, la RAM dell'EE a fine run (con PS2X_EXIT_AT_VB, il vblank di [statehash]) per trovare i byte di un hash diverso.

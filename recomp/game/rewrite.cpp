@@ -22,10 +22,10 @@ namespace pes6::rewrite
     namespace
     {
         // ---------------------------------------------------------------------------------------- switches
-        // "aiclassic": the "Classic AI, deciphered" variant (docs/GAME_AI.md §6): every readable rewrite of the game's AI
+        // "aiclassic": the "Classic AI, deciphered" variant (docs/GAME_AI.md §6, §12): every readable rewrite of the game's AI
         bool isClassicAi(const char *group)
         {
-            for (const char *g : {"aipos", "aiteam", "aibhv"})
+            for (const char *g : {"aipos", "aiteam", "aidec", "aibhv"})
                 if (std::strcmp(group, g) == 0)
                     return true;
             return false;
@@ -929,6 +929,7 @@ namespace pes6::rewrite
         addAiPositioningRewrites();
         addAiTeamRewrites();
         addAiBehaviourRewrites();
+        addAiDecisionRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);

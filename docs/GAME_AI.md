@@ -464,7 +464,8 @@ game's. Verification: REWRITE.md §29 (250/250 sampled calls and 11 edge cases i
 | player | `0x9E20D0`, `0x912D50`, `0x912530` | formation point, off-ball point with / without the ball (§7) | [V] `aipos` |
 | player | role adjusters `0x975950..0x978F00`, `0x974290..0x9777B0`, `0x922120`, `0x9842D0` | per-role touches of the point, run to it | [?] |
 | behaviours | table `0xCA9DF0` (§2) | one per decision; 37, 36, 39, 4, 8, 12 most frequent (§9) | 8, 36, 4, 37 (wrapper) [V] `aibhv`; 39, 41, 12, 7, 2, chase core `0x970590` [R]; see §13 |
-| transitions | `0x96B070`, `0x915EA0`, `0x916620` | who changes decision and why (§13.1) | [R] |
+| transitions | `0x96B070` DecisionDispatch | who changes decision and why (§13.1) | [V] `aidec` |
+| transitions | `0x915EA0`, `0x916620` | the team-task bytes -> decisions (attacking / defending side, §13.1) | [R] |
 | on the ball | `0xC23AA0` | the carrier's choice (pass/shot/dribble) | [?] (AI_API.md: catalogue of its outputs) |
 | keeper | `0x9E02F0` + choosers | keeper state machine (AI_API.md §9) | [R] |
 
@@ -484,6 +485,15 @@ the caller then clears the player's orders, or 2 = skip the player this tick):
 4. not his turn (`id % 0x5926F2`) and nothing new -> keep;
 5. by the current decision: 1..3 (restarts) with a marked opponent -> **39**; 8..35 -> `0x915EA0`; 36..54 (not 40) ->
    `0x916620`.
+
+**Rewritten readable** (group `aidec`, `recomp/game/ai_decision.cpp`, [V], REWRITE.md §31) as `Pes6Ai_DecisionDispatch`,
+with `ai::setDecisionHook(fn, user)` (`ai_decision.h`): called just before the dispatcher gives a decision, with the
+reason (`DecisionReason`: keeper holds the ball, first man on the ball / team has it / go for it, ball man re-pick /
+close down, restart marking) and the decision it would give; the hook returns the decision to give instead. A mod can,
+for example, keep a defender from going to the ball (`FirstManGoToBall` -> 36 for a role), or make a second man always
+close down (`BallManCloseDown`), while the rest of the AI stays the game's. Details of the turn: a player not on his
+turn (id % `0x5926F2`) is still dispatched when `0x9142F0` (his decision's own stride: 39, 36, 8) or the channels 0, 2,
+3 of +0x208 (`0x914390`) say so; otherwise he keeps his stored command (+0xB8 -> +0xB0) and returns 2.
 
 `0x915EA0` (team with the ball, from 8..35; class 7, not the first man, gate G): `0xCB52BE` -> 45; a marked opponent ->
 39; then the team-task bytes in this priority: `0xCB5301/02/03` -> 9/10/11, `52BD` -> 19, `52A4` -> 20, `52AB` -> 28,
@@ -517,6 +527,13 @@ The graph from the two rests: **8** -> 9, 10, 11, 13, 15, 16, 17, 19, 20, 22, 23
 | 7 | `0xC65990` | **keeper holds the ball**: shape for the distribution (defenders drop 4096 / push 2048, others clamped to the lines) | [R] |
 | 2 | `0xC68E00` | **free kick**: the free-kick layout `0x928A50`, attackers' run patterns (`0xCB4B00`, 8 patterns by abilities and dice), defenders on the line and marking a nearby man | [R] |
 
+**The marking distance and spot** [V] `aibhv`: `0x912460` `Pes6AiMark_Spot` (marker, man): when the man takes part, the
+distance `0x90CDF0` `Pes6AiMark_Distance` is smoothed into the marker's +0x1D2 ((old + new) / 2), then `0x90BD80` [R]
+places him goal-side (x = (man x + 3 x')/4 - d * dir, z by threat). The distance: **768 (3 m) in open play and at
+corners; 896 at throw-ins; 896 - 2 x marking ability (squad +0x6B above 20) at free kicks; at set pieces + |dx| / 2
+when the ball is nearer the marker's goal than he is; (d + 128) / 2 when `0x98F220` asks for tight marking**.
+`MarkingTuning` exposes every constant (tighter or looser man-marking without touching anything else).
+
 The fields of the marking and chase: +0x1E8 the marked man, +0x1EC..+0x1F4 marking scratch, +0x1E0/+0x1E4 the player
 `0x914430` keeps the point away from (36 / 8), +0x20E chase cooldown, +0x20F chase mode (1 ground, 2 air), +0x210 the
 header state.
@@ -526,6 +543,6 @@ header state.
 `recomp/game/ai_behaviours.cpp` (group `aibhv`), `ai_behaviours.h`: `HoldShapeTuning` (decision 8: stay-up depth and
 width, the dice, the keep-apart distance), `DefensiveRestTuning` (decision 36: the keep-apart distance, the role that
 splits "never deeper" / "never ahead" of the line height, the early z pull toward the ball, the squeeze divisor),
-`kShortWaitTicks`. Customisation examples: a higher block = `midfieldRole` lower (more players held in front of the
+`MarkingTuning` (man-marking distances), `kShortWaitTicks`. Customisation examples: a higher block = `midfieldRole` lower (more players held in front of the
 line) together with `defensiveTuning()` (§7.6); a narrower defence = `ballZPull` up; a more patient forward = the
 decision-8 dice. Verification REWRITE.md §30.
