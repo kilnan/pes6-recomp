@@ -803,3 +803,52 @@ confrontate, `0x912530` 46.367, `0x9E20D0` 10.394 (esterne), **0 differenze** al
 `[statehash]` identico al riferimento su tutti i 1.257 campioni (34.451 + 95.717 + 50.024 chiamate riscritte);
 `port_check check patch base` (interruttori spenti): IDENTICO. `PES6_RANGE_TRACE` stampa ora i conteggi anche quando la
 run finisce con `PS2X_EXIT_AT_VB` (`std::exit`: un `atexit` in `pes6_images.cpp`).
+
+## 29. Unit-level differential tests; group 16: the team tick, readable (6/12)
+
+**New method (project lead, 6/12): no full match per piece.** Every rewrite is checked by replaying real inputs
+offline, original vs rewrite, on the same state; one CPU-vs-CPU match only at a big milestone. `port_check patch base`
+(default path) before each commit stays.
+
+**Capture** (`recomp/game/unit_test.cpp`, switches `PES6_UNIT_*` in `docs/SWITCHES.md`): during a normal headless run
+a wrapper on each function of `PES6_UNIT_CAPTURE` (resident, or an overlay's when its image is activated, on top of
+every other wrapper) saves one call in `PES6_UNIT_EVERY` from `PES6_UNIT_FROM_VB`: the context at entry, the
+scratchpad, the active overlays (their load addresses, read from the slot table `0x3E7300`) and the RAM as the 4 KB
+pages that differ from `base.ram.gz` (the whole RAM at the first sample), gzip level 1. ~1 MB per sample. The capture
+does not change the run (`unit_cap1`: `[statehash]` = `aiapi_ref_full` on all 317 samples to vb15.950). **The samples
+are game data: they stay under `work/unit/`, never committed.**
+
+**Replay**: `pes6_headless --unit <SLES_542.03> <dir> [<list>]` (`recomp/harness/main.cpp`) = `tools/ai_unit_test.sh
+[<dir>] [<list>] [cases]`: the runtime is initialised and the resident image installed (as `--selftest`), the rewrites
+of the list registered for the differential check with the whole RAM compared at every call, and the scheduler's fast
+path held open (`g_ps2xCheckpointFast` on private counters, no deadline: no checkpoint ever stops, every call runs to the
+end). For each sample: RAM = base + pages, scratchpad, the overlays re-activated from their headers in the RAM (which
+installs the overlay's rewrites), context, then the function's table entry is called: the §2.2 check runs both legs and
+compares every class (result, scratch registers, stack, time, calls, undeclared). Output: the usual `[rewrite]` line, a
+coverage line per rewrite (`Coverage` in `rewrite.h`: the paths the rewrite counted and those never reached), exit 0 =
+identical, 1 = different, 2 = nothing compared. ~10 s for 1.500 samples.
+
+**Hand-made edge cases**: `tools/ai_unit_cases.txt` (`<name>|<rewrite list>|<pokes>`): the same samples with RAM poked
+(`PES6_REWRITE_VERIFY_POKE`) before both legs, for the branches a match does not reach (dead ball, low fuel, mode 5...).
+
+**Negative control**: one constant of the stamina step changed (walk recovery +11 instead of +10): 46 of 115 calls
+DIFFERENT (the squads' fuel bytes, `undeclared`); reverted.
+
+**What the method found on the first piece**: the scratch registers the original leaves are not only those written
+after its last call: when the last callees are tiny getters (mode 5: `0xB29E50`/`0xB29350`/`0xB29310`) the original's
+own writes to `at` and `a3` from the stamina loop and the facing check survive to the end; mirrored (`footprint`
+lines), then identical.
+
+Group **`aiteam`** (`recomp/game/ai_team.cpp`, `ai_team.h`); game terms in **`docs/GAME_AI.md` §11**.
+
+| Address | Name | Image | Notes |
+|---|---|---|---|
+| `0x989920` | `Pes6Ai_TeamTick` | `game` | resumable, `wholeRam`; 65 call sites, 50 backward branches as checkpoints (with the registers live at their targets); the job lists as data (`kList1`/`kList2`); `StaminaTuning`, `setTeamJobHook` |
+
+**Verification** (private build `work/harness-build-aistudy/pes6_headless_t`, samples `work/unit/s1`: capture
+`unit_cap1`, `cpu_vs_cpu_full.txt` vb6.000-16.000, one call in 7): **250 of 250 calls identical** in every class, and
+identical in all 11 edge cases; 51 of 52 paths reached over samples + cases (not reached: "a substitution happens",
+`0xC301C0` != 0). `port_check check patch base` with the private binary (switches off): IDENTICO.
+
+**The "Classic AI, deciphered" variant**: `PES6_REWRITE=aiclassic` selects every readable AI group (`aipos`, `aiteam`,
+`aibhv`; `isClassicAi` in `rewrite.cpp`). The original stays the default.

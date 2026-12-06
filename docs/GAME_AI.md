@@ -1,4 +1,4 @@
-# L'AI dei giocatori (fase 4, 1/12; binario di studio dal 5/12: §6-§10, stato e prossimo pezzo al §10)
+# L'AI dei giocatori (fase 4, 1/12; binario di studio dal 5/12: §6-§10; dal 6/12 in inglese: §11 la decisione di squadra, §12 la mappa dell'AI, §13 i comportamenti)
 
 Terzo blocco della logica di gioco dopo la palla (`docs/GAME_BALL.md`) e il controllo dei giocatori
 (`docs/GAME_PLAYERS.md`). Qui la mappa dell'AI per giocatore e la riscrittura del suo smistatore. Codice:
@@ -307,6 +307,8 @@ palla) i comportamenti senza palla sono **oltre il 55 %** delle chiamate. Ordine
 
 ## 10. Dove siamo e il prossimo pezzo (5/12)
 
+(6/12: point 1 done, §11; the map of the whole AI is §12, the behaviours §13.)
+
 **Fatto e verificato** (gruppo `aipos`, `REWRITE.md` §28): il posizionamento senza palla intero al livello delle tre
 funzioni che lo compongono: `0x9E20D0` (formazione e focus), `0x912D50` (con la palla), `0x912530` (senza palla),
 riscritte leggibili, bit per bit, con i punti di taratura e l'hook di sostituzione (§7.6). Capito ma non riscritto:
@@ -340,3 +342,127 @@ progetto (terzino che sovrappone = il ritocco d'attacco dei ruoli 15-16/22-23 `0
 li scrive: candidato il calcolo delle linee per lato); il livello `0x591EEE` (impostazione di squadra); i valori dei
 ruoli `+0x10` sul campo; l'isteresi del focus (1536) in partita; cosa accende `0x591E67` (candidato: la squadra senza
 palla, scritto dalla decisione di squadra).
+
+## 11. The team tick `0x989920` `Pes6Ai_TeamTick` (6/12, English from here on) [F: code + unit tests, REWRITE.md §29]
+
+Called once per tick by the match loop; **one team per tick**, alternating by the parity of the tick counter `0x591DC4`
+(odd: the team of id 2, `0x58EA30`; even: the team of id 13, `0x5902F0`). It is not a "brain" that decides by itself:
+it is the **team AI's scheduler**. Its own logic is small (stamina, the ball target, a few clocks); the decisions are
+made by ~30 job functions, each run on one tick of a cycle. **No job sets a player's decision (+0x1DD) directly**: the
+jobs write *who should do what* (team-task bytes holding a player id, marking fields, an order queue); each player's
+behaviour then reads them and switches its own decision (e.g. 8 -> 28 when `0xCB52AB` = his id).
+
+In order:
+1. **Stamina** (only in live play, `0x9E1C90(1)` = 1, the match flow's level-1 state): for all 22 players, by speed
+   (+0x1C; `T` = sprint threshold `7342 - 16 * record byte +0x5C`, +0x5C grows as the energy falls, `0x287650`):
+   sprinting (>= T) the sprint fuel (squad +0xE0, 0..1000 x ticks per second `0x591BE4`) drops 39..55 per tick,
+   running (>= (T + 6400 - 12 * +0x5C) / 2) 13..20, jogging fast (> 5120) / jogging (> 2560) / walking it recovers
+   1..5 / 5..10 / 10..20 (more with a better stamina ability, squad +0x6D rescaled above 50). While draining with the
+   fuel under 91 % the long-term energy (squad +0xD8, `0xA99360`, scaled by weather-like bytes `0x5A24A0/A4`) drops
+   too, a second time under 41 % when sprinting. Squad +0xDC (the tick's energy change) is cleared.
+   `StaminaTuning` exposes every constant;
+2. the timed order tables tick (`0xC047D0`: 10 slots at `0xCB56DC`; `0xC22E20`: the 22 order/marker slots at `0xCB595C`,
+   "type 5" = a marker of 3 s, "type 14" = a chase order, "type 4/6" = support-run events);
+3. **the ball target** `0x59227C/80` (floats, read by the jobs): a pass under way (ball +0x84 = 1, stage >= 2) -> its
+   target `0x591F1C/20`; the ball flying loose (no owner, a landing spot `0x591F30` != 32767) -> its first reachable
+   point (`0x284380(-512)`: the first step of the predicted path below head height), re-predicted every 4th tick
+   (`0xCB56A8`); otherwise the predicted path's step `0x5926E0`;
+4. **the team of this tick**: `0x988E10` the first and second man to the ball (`0x591E4F/50 + 2 * side`, ranked by
+   +0x114, a time/distance to the ball) and `0x983660` the two support men (`0x591F16/17 + 2 * side`, by +0x110); when
+   the team has the ball (or both "without the ball" flags are equal, odd ticks): `0x907960` (attack presence,
+   possession-change reset `0x9E2AE0`), `0x907230` **the lines of both teams** (`0x591E80` most advanced outfielder x,
+   `0x591E90` the offside line = second-deepest, `0x591EE0` third-deepest, widths, per-lane extremes, the line
+   defender gets channel 2), `0x906220` the defending line height `0xCB530E[side]` (by team phase and the tactics'
+   bytes), `0x98ED90` **the team phase +0x20D** of every player (0/1 around halfway, 2 < 5746, 3 <= 8217, 5 deeper, 4
+   = wide and deep; from the restart spot, the pass target, the landing spot or the predicted ball);
+   the "without the ball" clock `0x591F00[side]` (+1 to 255, the other side's reset); four countdowns
+   `0xCB53BD/BE`, `0xCB56B8/B9`;
+5. **the jobs** (below); between the two lists `0x9155D0` (a 3 s marker on the ball carrier when the pressure test
+   `0x915200` says so);
+6. a float clock `0x5926D8` (+1 to 500), the substitutions (`0xC301C0`, `0x9A1580` queue, `0x9A0700` announcements),
+   and for human teams the manual strategies (`0x984E90`: strategy buttons -> `0xCB52BF + 4 * team`, formation
+   switch; `0x984AD0`: the timed strategy 9 expires) and the attack/defence level buttons (`0x985350`: **`0x591EEE[team]`
+   0..4**, the "level" of §7); skipped in game mode 5 (`0x591C09`) when its state (`0xB29E50`: 1 or 2, or the flags
+   `0xB29350`/`0xB29310`) says so.
+
+### 11.1 The jobs
+
+A job runs when `counter % period == phase` (or, when its phase byte equals the period, on the tick of phase
+`0x5926DC`). First list: period `0x5926F0`, only in open play (`0x9E1C90(1)` = 1 and `0x591F14` = 0); outside open
+play only the threat rating (with a0 = the period) and "who marks me". Second list: period `0x5926E6`, always. Most
+jobs have a gate **G** = open play and `0xA07B40()` and `0xCB52C8 >= 0x5926EC` (`0xCB52C8` counts up to 255 in
+`0x911160`): when G fails they clear their task byte. Team A = ids 1..11 (keeper 1), team B = 12..22 (keeper 12).
+The task byte -> decision pairs are those `0xC6A440` frees (§8). Status: [R] read (code read by a sub-agent pass and
+cross-checked on the decision table), football meaning [I]; none rewritten yet.
+
+| List/phase | Function | `TeamJob` | What it decides | Writes |
+|---|---|---|---|---|
+| 1 / DC | `0x911160` | ThreatRating | how dangerous each attacker is: 3 near the defending line and central (or making a run), 2 deeper/wider, 1 the widest per flank, 0 none; rules by the attacking team's phase | +0x1D4, `0xCB52C8`++, `0xCB5352` |
+| 1 / DE | `0x91F050` | GiveAndGoChaser | a defender (class 7, nearest to 1536 ahead of the runner) sent after an unmarked runner (class 5, +0x18 = 0x81/82) | order type 14 (`0xC22EC0`), `0xCB52AD` (dec. 50) |
+| 1 / E0 | `0x90CFA0` | CoverWingers | a covering defender per attacking winger (from the role preference tables `0x92E000/0x92E010`), team phase < 4 | +0x1D5 (target), +0x1D6 (4/1) |
+| 1 / E2, EC | `0x910F70` | WhoMarksMe | +0x1D9 = the nearest opponent in **decision 39 (man-marking)** targeting this player | +0x1D9 |
+| 1 / E4 | `0x90F4A0` | DesignatedMarkers | the tactics' man-markers: +0x1D7 target, +0x1D8 mode (3 always, 2 when the target is deep) | +0x1D5/+0x1D6/+0x1DB |
+| 1 / E6 | `0x90D6F0` | MarkingAssignment | pairs free defenders with the dangerous (3) attackers by distance, drops stale marks; "all covered?" `0xCB53C5`, "someone free" `0xCB53C6` | +0x1D5, `0xCB5348[10]`, `0xCB52D8/DC` |
+| 1 / E8 | `0x9193C0` | EmptyJob | empty | |
+| 1 / EE | `0x920030` | LastManCover | the deepest defender in decision 8/36 becomes the last man | `0xCB52AF` (dec. 52) |
+| 2 / DC | `0x918780` | OverlapRunner | the overlapping full-back (roles 8/9 via their partner), abilities | `0xCB52AB` (dec. 28) |
+| 2 / DD | `0x904E20` | CoverNeed | the team's cover value from the defenders' fatigue and the level | `0xCB530B[team]` (read by `0x912530`) |
+| | `0x91F2D0` | MidfieldRunPress | a midfielder's late run into the box (level < 4, attacking third, dice `5 * level`); a wide player's high press on the build-up | `0xCB52A4` (dec. 20), `0xCB52A5` (dec. 53) |
+| | `0x91C9C0` | ForwardRunner | a forward run per side by role, the +0x1DC "arrow" class, abilities +0x81/+0x6A, level and dice | `0xCB5309 + side` (dec. 15) |
+| 2 / DE | `0x905AE0` | PossessionClock | possession age `0xCB5300`, breakaway flags (no blocker in the cone to goal) | `0xCB5300/06/07/08/97`, `gp-31080[]` |
+| 2 / DF | `0x905600` | CarrierSpace | the carrier has room and a clear lane ahead | `0xCB5397/98` |
+| | `0x91B030` | StrategyRunners | the manual strategies' runners (left/right attack, counter target) | `0xCB5301..03` (dec. 9, 10, 11) |
+| | (inline) | | each side's first man faces away from his run (`0x9B3070` > 0x4800, ~101 deg) | `0xCB5372 + side` |
+| 2 / E0 | `0x918680` | BehindRunner | a forward (role >= 29) goes in behind (possession old enough, dice +0x1CA/10 %) | `0xCB52AC` (dec. 23) |
+| 2 / E1 | `0x918880` | SupportCalls | support events for players at a good angle to the carrier; a forward comes short | events type 6, `0xCB52AA` (dec. 22) |
+| 2 / E2 | `0x91C6F0` | EdgeOfBoxRunner | a midfielder arrives at the edge of the box (attacking third) | `0xCB52B5` (dec. 31) |
+| | `0x918D80` | MainPresser | **the team without the ball's presser**: goal-side and close to the ball, phase 5, when the carrier is free or breaking | `0xCB52AE` (dec. 51) |
+| | `0x918350` | SupportRunners | how many team-mates run to support the carrier (level, tactics `0x5A216C`), the nearest ones | events type 4 |
+| | `0x913F80` | OccupancyGrid | a 27 x 17 grid of both teams | `0xCB5462`, +0x204/+0x205 |
+| 2 / E3 | `0x91DC30` | OneTwoRunner | a run off the carrier (level 1-3: one, 4: two), abilities +0x82/+0x74/+0x7B/+0xEE | `0xCB52B4` (dec. 13) |
+| | `0x920880` | DirectionalRunners | runs into four directions with a passer | `0xCB52D4[4]` (dec. 17), `0xCB52A0` |
+| | `0x920ED0` | GoalLaneBlockers | the two players between ball and goal (`0x9861C0`); "only the keeper" flag | `0x591E53/54 + 2 * side`, `0x591EFD` |
+| 2 / E4 | `0x921370` | LateRunner | a midfielder's (or forward's) late run (abilities +0x82/+0x81) | `0xCB52BD` (dec. 19), `0xCB52BC` |
+| | `0x287650` | FatigueParams | per player from the energy: +0x5C, +0x5E (slower when tired), +0x58 | record +0x58/5C/5E |
+| 2 / E5 | `0x9189D0` | FlankRunners | overlapping runs per flank (roles 1, 2, 6-9) | `0xCB5304/05` (dec. 29) |
+| | `0x91FDF0` | TempoTimers | timers `0xCB52BB/BC`, a build-up meter `0xCB52C9` | |
+| | `0x921030` | DeepRestartPressure | decision 45 (the defending side's second man on a deep restart), a pressure counter | `0xCB52BE` (dec. 45), `0xCB52BB` |
+| | `0x915120` | PeriodicFlags | periodic per-team flags | `0xCB5353/55 + team` |
+
+The marking fields of a player record: +0x1D4 threat (as an attacker), +0x1D5 the marked opponent, +0x1D6 the marking
+type, +0x1D7/+0x1D8 the tactics' designated target and mode, +0x1D9 who marks me, +0x1DB designated flag.
+
+### 11.2 Rewrite, tuning, hook
+
+`recomp/game/ai_team.cpp` (group `aiteam`, part of `aiclassic`): the logic as above with named data; the job lists are
+tables (`kList1`, `kList2`: phase, functions, call sites). `ai_team.h`: `StaminaTuning` (every stamina constant:
+thresholds, drains, recoveries, low-fuel energy drain) and `setTeamJobHook(fn, user)`: called on the tick a job is
+due, before it runs, with the `TeamJob` and the team; returning true skips the original job, so a mod can **replace
+one team task** (e.g. its own `MainPresser` writing `0xCB52AE`) or switch it off, while every other job runs as the
+game's. Verification: REWRITE.md §29 (250/250 sampled calls and 11 edge cases identical).
+
+### 11.3 Answers to the open questions of §10
+
+- `0x591E80` / `0x591E90` are written by `0x907230` (the lines of both teams, every team tick of a team with the ball):
+  `0x591E80[team]` the most advanced outfielder's x, `0x591E90[team]` the offside line (second-deepest) [R];
+- `0x591EEE[team]` is the **attack/defence level 0..4**, moved by the human team's level buttons (`0x985350`) [R];
+- `0x591E67[team]` = "the team does not have the ball": read everywhere, mirrored by `0x907960`; its writer is not in
+  the team tick [?];
+- squad +0xE0 = sprint fuel, +0xD8 = energy (16.16), +0xDC = this tick's energy change, +0x6D = stamina ability;
+  record +0x5C = a fatigue penalty (lowers the sprint threshold), written by `0x287650` [R].
+
+## 12. The map of the whole AI (keep updated; status: [V] verified rewrite, [R] read, [?] unknown)
+
+| Level | Function | What it decides | Status |
+|---|---|---|---|
+| team, per tick | `0x989920` TeamTick | stamina, ball target, lines, team phase, the job scheduler (§11) | [V] `aiteam` |
+| team jobs | `0x911160` .. `0x915120` | who marks whom, who presses, who makes which run (§11.1) | [R] |
+| team lines | `0x907230`, `0x906220`, `0x98ED90` | offside lines, defending line height, team phase | [R] |
+| ball men | `0x988E10`, `0x983660` | first/second man to the ball, two support men | [R] |
+| player, per tick | `0x96F290` PlayerTick | set pieces, channels, positioning turn, takeover on the ball, decision dispatch (§3) | [V] `ai` |
+| player | `0xC6A440` | the rest decision 8 / 36 / restarts; frees the team-task byte (§8) | [R] |
+| player | `0x9E20D0`, `0x912D50`, `0x912530` | formation point, off-ball point with / without the ball (§7) | [V] `aipos` |
+| player | role adjusters `0x975950..0x978F00`, `0x974290..0x9777B0`, `0x922120`, `0x9842D0` | per-role touches of the point, run to it | [?] |
+| behaviours | table `0xCA9DF0` (§2) | one per decision; 37, 36, 39, 4, 8, 12 most frequent (§9) | see §13 |
+| on the ball | `0xC23AA0` | the carrier's choice (pass/shot/dribble) | [?] (AI_API.md: catalogue of its outputs) |
+| keeper | `0x9E02F0` + choosers | keeper state machine (AI_API.md §9) | [R] |

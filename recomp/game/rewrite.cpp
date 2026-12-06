@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <string>
 
@@ -21,6 +22,14 @@ namespace pes6::rewrite
     namespace
     {
         // ---------------------------------------------------------------------------------------- switches
+        // "aiclassic": the "Classic AI, deciphered" variant (docs/GAME_AI.md §6): every readable rewrite of the game's AI
+        bool isClassicAi(const char *group)
+        {
+            for (const char *g : {"aipos", "aiteam", "aibhv"})
+                if (std::strcmp(group, g) == 0)
+                    return true;
+            return false;
+        }
         struct Selection
         {
             bool all = false;
@@ -32,7 +41,7 @@ namespace pes6::rewrite
                 if (all)
                     return true;
                 for (const std::string &n : names)
-                    if (n == r.group)
+                    if (n == r.group || (n == "aiclassic" && isClassicAi(r.group)))
                         return true;
                 for (uint32_t a : addrs)
                     if (a == r.addr)
@@ -881,6 +890,7 @@ namespace pes6::rewrite
     void installRewrites(PS2Runtime &runtime)
     {
         aiapi::install(runtime); // the AI API (docs/AI_API.md): its own switch, PES6_AIAPI
+        unitCaptureInstall(runtime); // PES6_UNIT_CAPTURE (unit_test.cpp)
         const Selection run = parse("PES6_REWRITE"), check = parse("PES6_REWRITE_VERIFY");
         if (!run.any() && !check.any())
             return;
@@ -902,6 +912,7 @@ namespace pes6::rewrite
         addAiRewrites();
         addSwitchRewrites();
         addAiPositioningRewrites();
+        addAiTeamRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);
@@ -945,5 +956,20 @@ namespace pes6::rewrite
             runtime.replaceFunction(e.r.addr, kSlotFns[i]);
         }
         aiapi::onImageActivated(runtime, image); // on top of the rewrites
+        unitCaptureOnImage(runtime, image);      // on top of everything: the inputs as the game passes them
+    }
+
+    uint64_t verifySummary(uint64_t &compared)
+    {
+        report(0, true);
+        uint64_t diffs = 0;
+        compared = 0;
+        for (int i = 0; i < g_count; ++i)
+        {
+            compared += g_entries[i].st.vCompared;
+            diffs += g_entries[i].st.vDiff;
+        }
+        g_rt = nullptr; // (no second report at exit)
+        return diffs;
     }
 }

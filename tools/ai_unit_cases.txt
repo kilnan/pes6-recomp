@@ -1,0 +1,13 @@
+# Hand-made edge cases for tools/ai_unit_test.sh: <name>|<rewrite list>|<pokes> (PES6_REWRITE_VERIFY_POKE syntax:
+# <hex addr>:<1|2|4|f>:<value>;...), written into the RAM of every sample before both legs run (docs/REWRITE.md §29).
+team_deadball|aiteam|591f14:1:1
+team_lowfuel|aiteam|592a60:4:30;592da8:4:30;5930f0:4:30;593438:4:30;593780:4:30;593ac8:4:30;593e10:4:30;594158:4:30;5944a0:4:30;5947e8:4:30;594b30:4:30;599360:4:30;5996a8:4:30;5999f0:4:30;599d38:4:30;59a080:4:30;59a3c8:4:30;59a710:4:30;59aa58:4:30;59ada0:4:30;59b0e8:4:30;59b430:4:30
+team_noballclock_full|aiteam|591f00:2:255;591f02:2:255
+team_mode5_forbid|aiteam|591c09:1:5;591c0c:4:2
+team_mode5_one|aiteam|591c09:1:5;591c0c:4:1
+team_mode5_other|aiteam|591c09:1:5;591c0c:4:4
+team_mode5_three|aiteam|591c09:1:5;591c0c:4:3
+team_mode5_seven|aiteam|591c09:1:5;591c0c:4:7
+team_mode5_flagA|aiteam|591c09:1:5;591c0c:4:0;591cb4:4:1
+team_mode5_flagB|aiteam|591c09:1:5;591c0c:4:0;591cb4:4:0;591cb8:4:1
+team_mode5_none|aiteam|591c09:1:5;591c0c:4:0;591cb4:4:0;591cb8:4:0

@@ -23,6 +23,11 @@
 // Overlay self-test (no game boot): put two overlays that share a slot into guest RAM one after the other,
 // activate each through the same routine the loader hook uses, and execute one leaf function of each
 // through the dispatch table. usage: pes6_headless --selftest <SLES_542.03> <dir with extracted *.ovl>
+namespace pes6::rewrite
+{
+    int unitReplay(const char *elf, const char *dir, const char *list); // recomp/game/unit_test.cpp
+}
+
 static int overlaySelfTest(const char *elf, const std::string &dir)
 {
     PS2Runtime runtime;
@@ -103,6 +108,12 @@ int main(int argc, char **argv)
     {
         setenv("PS2X_HEADLESS", "1", 1);
         const int rc = overlaySelfTest(argv[2], argv[3]);
+        std::cerr.flush();
+        std::_Exit(rc);
+    }
+    if (argc >= 4 && std::string(argv[1]) == "--unit") // docs/REWRITE.md §29: the rewrites' unit tests, offline
+    {
+        const int rc = pes6::rewrite::unitReplay(argv[2], argv[3], argc > 4 ? argv[4] : nullptr);
         std::cerr.flush();
         std::_Exit(rc);
     }

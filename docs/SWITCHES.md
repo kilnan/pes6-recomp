@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 380: utente 60, prova 87, diagnostica 212, interno 10, da rimuovere 11.
+Totale 385: utente 60, prova 87, diagnostica 217, interno 10, da rimuovere 11.
 
 ## utente (60)
 
@@ -126,7 +126,7 @@ Totale 380: utente 60, prova 87, diagnostica 212, interno 10, da rimuovere 11.
 | `PES6_OT_NOLEAD` | spento | I draw GS che aprono il frame (clear, sfondi) non entrano nella prima run del nostro target. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_OT_NOTRAIL` | spento | Spegne il trattamento dei draw lean in coda dopo l'HUD nel nostro target. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_PRESENT_FORCE` | spento | `=snapshot`: in bassa latenza mostra sempre lo snapshot invece dell'immagine appena composta. | `rt/gs/hw/gs_fast_interp.inl` |
-| `PES6_REWRITE` | spento | Fase 4 (docs/REWRITE.md): le funzioni del gioco riscritte a mano in C++ (recomp/game) girano al posto di quelle ricompilate: `all`, un gruppo (`camera`) o indirizzi esadecimali separati da virgole; stato e tempo emulato identici (port_check). | `recomp/game/rewrite.cpp` |
+| `PES6_REWRITE` | spento | Fase 4 (docs/REWRITE.md): le funzioni del gioco riscritte a mano in C++ (recomp/game) girano al posto di quelle ricompilate: `all`, un gruppo (`camera`; `aiclassic` = la variante "AI classica, decifrata": tutti i gruppi leggibili dell'AI, aipos + aiteam + aibhv, docs/GAME_AI.md) o indirizzi esadecimali separati da virgole; stato e tempo emulato identici (port_check). | `recomp/game/unit_test.cpp` (+1) |
 | `PES6_RT_BUILD` | work/ps2runtime-build | play.sh: cartella di build del runtime da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_SCENE_LEAN` | acceso | `=0`: i draw lean non entrano nel passaggio scena del nostro renderer. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_SCENE_NOAFAIL` | spento | Niente pipeline per i frammenti che falliscono il test alfa nella scena nostra. | `rt/gs/hw/gs_fast_own_class.inl` |
@@ -171,7 +171,7 @@ Totale 380: utente 60, prova 87, diagnostica 212, interno 10, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (212)
+## diagnostica (217)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -256,10 +256,10 @@ Totale 380: utente 60, prova 87, diagnostica 212, interno 10, da rimuovere 11.
 | `PES6_PROBE_MAX` | 6 | Con PES6_PROBE: numero massimo di chiamate loggate. | `recomp/runtime/pes6_probes.cpp` |
 | `PES6_RANGE_TRACE` | spento | `=<lo>-<hi>` (hex): conta ogni dispatch in quell'intervallo di indirizzi. | `recomp/runtime/pes6_images.cpp` |
 | `PES6_REWRITE_DIFFS` | 20 | Con PES6_REWRITE_VERIFY: quante righe [rewrite:diff] scrivere al massimo. | `recomp/game/rewrite.cpp` |
-| `PES6_REWRITE_EVERY` | 1000 | Con PES6_REWRITE/_VERIFY: una riga [rewrite] di contatori per funzione ogni n vblank (e sempre a fine run). | `recomp/game/rewrite.cpp` |
+| `PES6_REWRITE_EVERY` | 1000 | Con PES6_REWRITE/_VERIFY: una riga [rewrite] di contatori per funzione ogni n vblank (e sempre a fine run). | `recomp/game/unit_test.cpp` (+1) |
 | `PES6_REWRITE_EXITDUMP` | spento | `=<file>`: con PES6_REWRITE/_VERIFY, la RAM dell'EE a fine run (con PS2X_EXIT_AT_VB, il vblank di [statehash]) per trovare i byte di un hash diverso. | `recomp/game/rewrite.cpp` |
-| `PES6_REWRITE_VERIFY` | spento | Fase 4: confronto differenziale, a ogni chiamata originale e riscrittura girano sullo stesso stato e si confrontano RAM, pila, registri, cicli e chiamate; il gioco prosegue con il risultato dell'originale (stessa lista di PES6_REWRITE). | `recomp/game/rewrite.cpp` |
-| `PES6_REWRITE_VERIFY_FULL` | 32 | Con PES6_REWRITE_VERIFY: una chiamata ogni n confrontata su tutta la RAM (le altre sulle regioni dichiarate e la pila). | `recomp/game/rewrite.cpp` |
+| `PES6_REWRITE_VERIFY` | spento | Fase 4: confronto differenziale, a ogni chiamata originale e riscrittura girano sullo stesso stato e si confrontano RAM, pila, registri, cicli e chiamate; il gioco prosegue con il risultato dell'originale (stessa lista di PES6_REWRITE). | `recomp/game/unit_test.cpp` (+1) |
+| `PES6_REWRITE_VERIFY_FULL` | 32 | Con PES6_REWRITE_VERIFY: una chiamata ogni n confrontata su tutta la RAM (le altre sulle regioni dichiarate e la pila). | `recomp/game/unit_test.cpp` (+1) |
 | `PES6_REWRITE_VERIFY_POKE` | spento | Con PES6_REWRITE_VERIFY: `=<addr hex>:<dimensione 1, 2, 4 o f>:<valore>[;...]` scritti nella RAM prima di ogni confronto (prima del gate), per provare rami che nessuna run raggiunge (es. i modi FOV della camera); la run non è più il gioco, ogni confronto resta valido. | `recomp/game/rewrite.cpp` |
 | `PES6_REWRITE_VERIFY_WINDOW` | spento | Con PES6_REWRITE_VERIFY: confronto "a finestre" per le riscritture riprendibili più lunghe della finestra del percorso veloce (~16k cicli): le due gambe si fermano allo stesso checkpoint alla fine della finestra e si confrontano lì; la run non è più identica al riferimento. | `recomp/game/rewrite.cpp` |
 | `PES6_SCENE` | spento | `=<file>`: inventario per immagine di cosa il gioco disegna in 3D (tools/scene_report.py). | `recomp/runtime/pes6_native.cpp` |
@@ -279,6 +279,11 @@ Totale 380: utente 60, prova 87, diagnostica 212, interno 10, da rimuovere 11.
 | `PES6_STATE_RAMDUMP` | spento | `=<dir>,<da>,<a>,<ogni>[,<burst>]`: immagini gzip della RAM agli inizi frame. | `recomp/runtime/pes6_state.cpp` |
 | `PES6_TEX_DUMP` | spento | `=<dir>`: salva una volta ogni texture usata dal nostro renderer come <hash>.png (texture pack). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_TRACE_SDK` | spento | Logga le chiamate degli handler SDK collegati. | `recomp/runtime/pes6_hle.cpp` |
+| `PES6_UNIT_CAPTURE` | spento | `=<addr hex>[,...]`: test unitari delle riscritture (docs/REWRITE.md §29): a ogni PES6_UNIT_EVERY-esima chiamata salva lo stato d'ingresso della funzione (contesto, scratchpad, overlay attivi, pagine di RAM diverse da base.ram.gz) in PES6_UNIT_DIR; poi `pes6_headless --unit` / tools/ai_unit_test.sh li riprovano offline. I campioni contengono dati del gioco: mai nel repository. | `recomp/game/unit_test.cpp` |
+| `PES6_UNIT_DIR` | unit_samples | Con PES6_UNIT_CAPTURE: la cartella dei campioni. | `recomp/game/unit_test.cpp` |
+| `PES6_UNIT_EVERY` | 16 | Con PES6_UNIT_CAPTURE: una chiamata su n. | `recomp/game/unit_test.cpp` |
+| `PES6_UNIT_FROM_VB` | 0 | Con PES6_UNIT_CAPTURE: non prima di questo vblank. | `recomp/game/unit_test.cpp` |
+| `PES6_UNIT_MAX` | 400 | Con PES6_UNIT_CAPTURE: campioni al massimo per funzione. | `recomp/game/unit_test.cpp` |
 | `PES6_WATCH_MEM` | spento | `=<addr hex>`: riporta tra quali dispatch cambia quella parola (serve PES6_RANGE_TRACE). | `recomp/runtime/pes6_images.cpp` |
 | `PES6_WIDE_CULL_LOG` | spento | Conta i modelli che il gioco scarta in 4:3 ma che sono nella vista 16:9. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_CULL_MARGIN_AB` | spento | `=<vblank>`: misura A/B, margine di culling e nessun margine a turno. | `recomp/runtime/pes6_camera.cpp` |
@@ -395,7 +400,7 @@ Totale 380: utente 60, prova 87, diagnostica 212, interno 10, da rimuovere 11.
 | `PES6_NATIVE_SKIN` | spento | Parti trasformate su GPU (ball, players, stadium, all); lo impostano launcher e play.sh con INTERP o RENDERER. | `recomp/runtime/pes6_native_objects.cpp` (+2) |
 | `PES6_WINDOWED` | spento (app: 1) | Impostato da launcher e play.sh: finestra raylib con pad reali invece del ciclo headless. | `recomp/harness/main.cpp` (+2) |
 | `PS2X_GAMEPAD_MAPPINGS` | spento | Percorso del file di mappature SDL dei pad; lo impostano launcher e play.sh se il file esiste. | `rt/ps2_pad.cpp` (+3) |
-| `PS2X_HEADLESS` | spento | Senza finestra né audio; lo imposta recomp/harness/main.cpp fuori da PES6_WINDOWED. | `rt/ps2_runtime.cpp` (+3) |
+| `PS2X_HEADLESS` | spento | Senza finestra né audio; lo imposta recomp/harness/main.cpp fuori da PES6_WINDOWED. | `rt/ps2_runtime.cpp` (+4) |
 | `PS2X_HEADLESS_SECONDS` | 20 | Durata della run headless; la imposta main.cpp dal terzo argomento. | `rt/ps2_runtime.cpp` (+1) |
 | `PS2X_NEURAL4_MODEL` | spento | Percorso del modello x4 del filtro `neural4`; lo impostano launcher e play.sh. | `rt/ps2_neural.mm` (+2) |
 | `PS2X_NEURAL_MODEL` | spento | Percorso del modello x2 del filtro `neural`; lo impostano launcher e play.sh da PES6_NEURAL_SIZE. | `rt/ps2_neural.mm` (+2) |

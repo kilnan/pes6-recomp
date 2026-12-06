@@ -157,7 +157,7 @@ PES6_PROBE_EVERY	diagnostica	spento	Con PES6_PROBE: ogni n chiamate stampa anche
 PES6_PROBE_MAX	diagnostica	6	Con PES6_PROBE: numero massimo di chiamate loggate.
 PES6_RANGE_TRACE	diagnostica	spento	`=<lo>-<hi>` (hex): conta ogni dispatch in quell'intervallo di indirizzi.
 PES6_RENDERER	utente	spento	`own:players[:msaa][:shadows][:stadium][:scene][:grain]`: giocatori e scena dal nostro renderer.
-PES6_REWRITE	prova	spento	Fase 4 (docs/REWRITE.md): le funzioni del gioco riscritte a mano in C++ (recomp/game) girano al posto di quelle ricompilate: `all`, un gruppo (`camera`) o indirizzi esadecimali separati da virgole; stato e tempo emulato identici (port_check).
+PES6_REWRITE	prova	spento	Fase 4 (docs/REWRITE.md): le funzioni del gioco riscritte a mano in C++ (recomp/game) girano al posto di quelle ricompilate: `all`, un gruppo (`camera`; `aiclassic` = la variante "AI classica, decifrata": tutti i gruppi leggibili dell'AI, aipos + aiteam + aibhv, docs/GAME_AI.md) o indirizzi esadecimali separati da virgole; stato e tempo emulato identici (port_check).
 PES6_REWRITE_DIFFS	diagnostica	20	Con PES6_REWRITE_VERIFY: quante righe [rewrite:diff] scrivere al massimo.
 PES6_REWRITE_EVERY	diagnostica	1000	Con PES6_REWRITE/_VERIFY: una riga [rewrite] di contatori per funzione ogni n vblank (e sempre a fine run).
 PES6_REWRITE_EXITDUMP	diagnostica	spento	`=<file>`: con PES6_REWRITE/_VERIFY, la RAM dell'EE a fine run (con PS2X_EXIT_AT_VB, il vblank di [statehash]) per trovare i byte di un hash diverso.
@@ -189,6 +189,11 @@ PES6_TEX_DUMP	diagnostica	spento	`=<dir>`: salva una volta ogni texture usata da
 PES6_TEX_NATIVE	prova	acceso	Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove. `=0`: come prima (docs/GS_OFF.md §9).
 PES6_TEX_REPLACE	utente	spento	`=<dir>`: texture pack, <hash>.png in quella cartella sostituisce la texture del gioco.
 PES6_TRACE_SDK	diagnostica	spento	Logga le chiamate degli handler SDK collegati.
+PES6_UNIT_CAPTURE	diagnostica	spento	`=<addr hex>[,...]`: test unitari delle riscritture (docs/REWRITE.md §29): a ogni PES6_UNIT_EVERY-esima chiamata salva lo stato d'ingresso della funzione (contesto, scratchpad, overlay attivi, pagine di RAM diverse da base.ram.gz) in PES6_UNIT_DIR; poi `pes6_headless --unit` / tools/ai_unit_test.sh li riprovano offline. I campioni contengono dati del gioco: mai nel repository.
+PES6_UNIT_DIR	diagnostica	unit_samples	Con PES6_UNIT_CAPTURE: la cartella dei campioni.
+PES6_UNIT_EVERY	diagnostica	16	Con PES6_UNIT_CAPTURE: una chiamata su n.
+PES6_UNIT_FROM_VB	diagnostica	0	Con PES6_UNIT_CAPTURE: non prima di questo vblank.
+PES6_UNIT_MAX	diagnostica	400	Con PES6_UNIT_CAPTURE: campioni al massimo per funzione.
 PES6_WATCH_MEM	diagnostica	spento	`=<addr hex>`: riporta tra quali dispatch cambia quella parola (serve PES6_RANGE_TRACE).
 PES6_WIDE	utente	spento	Partita larga (16:9 o PES6_WIDE_ASPECT; richiede PES6_OWN_TARGET): dal 30/11 la vista larga la fa la proiezione del gioco (PES6_WIDE_SOURCE).
 PES6_WIDE_ASPECT	utente	16:9	Formato della partita larga: `16:9` (default), `16:10`, `auto`, `<w>:<h>` o un rapporto.

@@ -180,4 +180,23 @@ namespace pes6::rewrite
     void addAiRewrites();     // game_ai.cpp
     void addSwitchRewrites(); // game_switch.cpp
     void addAiPositioningRewrites(); // ai_positioning.cpp
+    void addAiTeamRewrites();        // ai_team.cpp
+
+    // unit_test.cpp: unit-level differential tests (docs/REWRITE.md §29). Capture of real inputs during a run
+    // (PES6_UNIT_CAPTURE), replayed offline through the differential check (pes6_headless --unit)
+    void unitCaptureInstall(PS2Runtime &runtime);
+    void unitCaptureOnImage(PS2Runtime &runtime, const char *image);
+    int unitReplay(const char *elf, const char *dir, const char *list);
+    // branch coverage of a rewrite's paths in the unit tests: a rewrite counts the paths it takes (Coverage::hit) and
+    // the replay prints them, so the samples are seen to reach every branch
+    struct Coverage
+    {
+        const char *name;              // the rewrite
+        const char *const *paths;      // path names
+        uint64_t *hits;                // counters, one per path
+        int count;
+        Coverage(const char *n, const char *const *p, uint64_t *h, int c);
+    };
+    // rewrite.cpp: prints the final [rewrite] report; returns the comparisons that differed (compared = all of them)
+    uint64_t verifySummary(uint64_t &compared);
 }
