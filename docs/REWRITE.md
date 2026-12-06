@@ -947,3 +947,10 @@ unexpected return values of `0x971720`/`0x9728C0`: written from the disassembly,
 `setTaskDecisionHook`. Verification: samples `s3` 200 + 200, 17 edge cases `tf_*` (400 comparisons per run), nested
 under `0x96B070` on `s2` 250: all identical; coverage 22/23 and 48/52 (not: type-4 marking refused by `0x990820`, the
 player's own checks to 34/24/27 and the `0xC233D0` order, whose conditions sit inside callees).
+
+## 36. ThreatRating (6/12)
+
+`recomp/game/ai_threat.cpp` (`ai_threat.h`, group `aiteam`, image `training_free`, sub-agent, checked here):
+`0x911160` `Pes6AiJob_ThreatRating`, 33 call sites, 69 backward branches, a helper per rule set. Samples `s3` 103
+comparisons, nested in the team tick on `s1` 250/250, 10 edge cases `threat_*` (11 x 103 and 11 x 250): all identical;
+74/75 paths (not: `0x90D0B0` returning 255); negative control (`deepReach` 2536): 3/103 DIFFERENT. 45 -> 27 us per call.

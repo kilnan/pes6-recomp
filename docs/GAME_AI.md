@@ -397,7 +397,7 @@ cross-checked on the decision table), football meaning [I]; none rewritten yet.
 
 | List/phase | Function | `TeamJob` | What it decides | Writes |
 |---|---|---|---|---|
-| 1 / DC | `0x911160` | ThreatRating | how dangerous each attacker is: 3 near the defending line and central (or making a run), 2 deeper/wider, 1 the widest per flank, 0 none; rules by the attacking team's phase | +0x1D4, `0xCB52C8`++, `0xCB5352` |
+| 1 / DC | `0x911160` | ThreatRating | **[V]** (`ai_threat.cpp`, `ThreatTuning`) how dangerous each attacker is, by the attacking team's phase, the predicted x = (aim + 2 x)/3 + 24 vx against the defenders' offside line: **3** on an unmarked run or within 1536 (deep) / 2048 (middle) / 2560 (high) of the line and central (reach + for a high line, + 1024 if he was a 3, + 512 with an open lane to goal), **2** near the line but wide, central and ahead of the ball, or arriving past it, **1** inside the lateral/depth limits (moved by the opponents' tactics value) or the widest per flank; dead ball: men in the box 3; restart 2: the set-piece list; defenders' +0x1D4 counts down every ticks(3) | +0x1D4, `0xCB52C8`++, `0xCB5352` |
 | 1 / DE | `0x91F050` | GiveAndGoChaser | a defender (class 7, nearest to 1536 ahead of the runner) sent after an unmarked runner (class 5, +0x18 = 0x81/82) | order type 14 (`0xC22EC0`), `0xCB52AD` (dec. 50) |
 | 1 / E0 | `0x90CFA0` | CoverWingers | a covering defender per attacking winger (from the role preference tables `0x92E000/0x92E010`), team phase < 4 | +0x1D5 (target), +0x1D6 (4/1) |
 | 1 / E2, EC | `0x910F70` | WhoMarksMe | +0x1D9 = the nearest opponent in **decision 39 (man-marking)** targeting this player | +0x1D9 |
@@ -456,7 +456,7 @@ game's. Verification: REWRITE.md §29 (250/250 sampled calls and 11 edge cases i
 | Level | Function | What it decides | Status |
 |---|---|---|---|
 | team, per tick | `0x989920` TeamTick | stamina, ball target, lines, team phase, the job scheduler (§11) | [V] `aiteam` |
-| team jobs | `0x911160` .. `0x915120` | who marks whom, who presses, who makes which run (§11.1) | `0x918780`, `0x91A380`, `0x918D80` [V] `aiteam` (`ai_jobs.cpp`); the rest [R] |
+| team jobs | `0x911160` .. `0x915120` | who marks whom, who presses, who makes which run (§11.1) | `0x911160` ThreatRating, `0x918780`, `0x91A380`, `0x918D80` [V] `aiteam`; the rest [R] |
 | team lines | `0x907230`, `0x906220`, `0x98ED90` | offside lines, defending line height, team phase | [R] |
 | ball men | `0x988E10`, `0x983660` | first/second man to the ball, two support men | [R] |
 | player, per tick | `0x96F290` PlayerTick | set pieces, channels, positioning turn, takeover on the ball, decision dispatch (§3) | [V] `ai` |
@@ -568,8 +568,8 @@ Mod points: `OffBallTuning`/`FormationTuning`/`DefensiveTuning` + `setOffBallHoo
 Next, in order of value:
 1. task dispatchers done (`setTaskDecisionHook`);
 2. chase core, ground chase, 39, 41, 12, 7 done; header machine and marking spot done; next decision 2 `0xC68E00`, decision 41 `0x98B5B0`, 12 `0xC661A0`, 7 `0xC65990`, 2 `0xC68E00`;
-3. the team jobs: MainPresser and OverlapRunner done; next `0x90D6F0` MarkingAssignment, `0x911160` ThreatRating,
-   `0x91F2D0` (samples in `s3`);
+3. the team jobs: MainPresser, OverlapRunner, ThreatRating done; next `0x90D6F0` MarkingAssignment (1685 instructions),
+   `0x91F2D0` + `0x91F370`/`0x91F8D0`, `0x91C9C0` ForwardRunner (samples in `s3`);
 4. role adjusters done except `0x978F00`, `0x977EA0`, `0x974290`, `0x976CA0`, `0x9777B0` (no samples: those roles did not
    play in the capture matches).
 Open [?]: who writes `0x591E67`; the +0xB0 bit 0x40000; the action classes 15/22/23/27/14; `0x591BBC` (a CPU level?);
