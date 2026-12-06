@@ -245,3 +245,17 @@ functions in total (game.ovl alone: 4,577).
 - **Cronaca generata da una rete neurale**: due strade.
   1. dallo stato del gioco (chi ha la palla, posizioni, eventi): richiede di aver capito le strutture dati di PES6 (vedi "Towards a real PC/Mac app");
   2. da un modello che "guarda" la partita (visione + linguaggio + sintesi vocale), indipendente dal codice del gioco ma con più ritardo.
+
+## Ideas (6 December 2026, for later)
+- **PES6 on iPhone (iPhone 13, A15)**: the port is ahead-of-time compiled (no JIT, which iOS forbids) and already
+  draws with Metal, so the work is the app shell (UIKit, Core Audio), pads through the GameController framework
+  (touch controls are a separate, longer job), loading the user's own disc image through the Files app, and
+  performance on the phone (heat, battery, lighter renderer options). Estimate: 2-4 agent nights for a first
+  playable version with a pad; first check how much of the port depends on macOS-only libraries. Personal install
+  from Xcode only, no App Store (Konami's game). Bonus for VR: running on the phone removes the video encode, cable
+  and decode, so head-to-picture latency is about one frame; it reuses the lens correction and head pose of the
+  iPhone stereo viewer (`stereoview`).
+- **Stereo viewer, generic version**: after the PES-first version, a generic Mac → iPhone headset streamer
+  (ScreenCaptureKit mirror tool for any SBS or flat content, Wi-Fi fallback), split into its own open-source repo
+  and published on the App Store. Market check (6/12): nothing current does wired, low-latency Mac → iPhone headset
+  streaming with lens correction and head tracking.
