@@ -577,7 +577,17 @@ namespace
         float yaw3 = 35.0f;      // (the view turns at most this much off the attacking direction)
         float back3 = 2500.0f;   // (with the ball behind the player the eye backs off up to this much to keep it in view)
         float fov3 = 60.0f;      // PES6_CAM_P3_FOV    horizontal field of view in 4:3
-        float lag3 = 0.30f;      // PES6_CAM_P3_LAG    smoothing time constant (s)
+        float lag3 = 0.30f;      // PES6_CAM_P3_LAG    smoothing time constant (s) (the fixed camera of PES6_CAM_P3_ORBIT=0)
+        // player3rd orbit camera (§11.6, default): the right stick turns it around the player and zooms
+        bool orbit = true;       // PES6_CAM_P3_ORBIT  =0: the fixed camera towards the goal attacked (§8.2)
+        float zDist0 = 2.5f, zHigh0 = 1.6f;  // PES6_CAM_P3_ZOOM_MIN <metres behind>:<metres high> at the closest
+        float zDist1 = 15.0f, zHigh1 = 8.0f; // PES6_CAM_P3_ZOOM_MAX ... at the farthest
+        float zoom0 = 0.25f;     // PES6_CAM_P3_ZOOM   start zoom (0 closest .. 1 farthest; kept for the match)
+        float zoomTime = 1.5f;   // PES6_CAM_P3_ZOOM_TIME seconds of full stick for the whole zoom range
+        float orbitSpeed = 180.0f; // PES6_CAM_P3_ORBIT_SPEED degrees per second at full stick
+        float followDelay = 1.5f;  // PES6_CAM_P3_FOLLOW_DELAY s after the right stick is released before the camera follows
+        float followTurn = 0.8f;   // PES6_CAM_P3_FOLLOW_TURN time constant (s) of the follow turn
+        float ballTime = 1.0f;     // PES6_CAM_P3_BALL_TIME s the ball may stay off screen before the camera turns to it (0 = never)
         // player1st: the controlled player's eyes
         float height1 = 440.0f;  // PES6_CAM_P1_HEIGHT eye height (1.73 m)
         float fwd1 = 25.0f;      // (eye in front of the body's centre)
@@ -632,7 +642,21 @@ namespace
         float heading = 0;  // ... the body's slow heading it follows (the movement direction averaged over ~0.5 s)
         bool turning = false;
         int mode = 0;       // the close mode of the last pose
+        float frameYaw = 0; // the left stick's "up" (first person: viewYaw; orbit: the camera's yaw)
     };
+    // the player3rd orbit camera (§11.6)
+    struct Orbit
+    {
+        bool init = false;
+        float yaw = 0.0f, zoom = 0.25f; // the camera's horizontal look direction; zoom 0..1
+        float rsX = 0.0f, rsY = 0.0f;   // the right stick, this tick (-1..1, right / up positive)
+        double lastStick = -1e9;        // when the right stick was last used (s)
+        float still = 0.0f, ballOff = 0.0f, speed = 0.0f; // seconds standing, seconds with the ball off screen, smoothed speed (units/s)
+        int why = 0;                    // what the follow aims at: 0 none, 1 the run, 2 player and ball, 3 the ball off screen
+        bool ballHold = false;          // turned to the ball: stay on it while it is behind the run (no hunting)
+    };
+    Orbit g_orb;
+    double nowSeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
     CloseState g_cs;
     bool g_closeOn = false;  // a close pose is in the module this frame
     bool g_closeInstalled = false; // installMatchCamera ran its hooks
@@ -760,6 +784,8 @@ namespace
             V3 mv = P - g_cs.prevPos;
             mv.y = 0.0f;
             const float ml = len(mv);
+            if (dt > 0.0f && ml < 400.0f) // (the orbit camera's "standing" test, units/s smoothed 0.3 s)
+                g_orb.speed += (ml / dt - g_orb.speed) * (1.0f - std::exp(-dt / 0.3f));
             if (ml > 3.0f && ml < 400.0f)
             {
                 const float a = 1.0f - std::exp(-dt / 0.12f);
@@ -782,9 +808,71 @@ namespace
         }
         V3 toBall = B - P;
         toBall.y = 0.0f;
+        g_cs.frameYaw = g_cs.viewYaw;
         V3 eye, target;
         float lag;
-        if (mode == kModePlayer3rd)
+        if (mode == kModePlayer3rd && g_close.orbit)
+        {
+            // the orbit camera (§11.6): the right stick turns it (X) and zooms (Y, distance and height on one curve);
+            // idle for followDelay, it eases behind the run (the calm heading of §11.5), towards player and ball when
+            // standing, towards the ball when it was off screen for ballTime
+            if (!g_orb.init)
+                g_orb.init = true, g_orb.zoom = g_close.zoom0, g_orb.yaw = yawOf(g_cs.face);
+            if (reset) // (a switch or a cut back to ours: behind the new player, the zoom kept)
+                g_orb.yaw = yawOf(g_cs.face), g_orb.lastStick = -1e9, g_orb.still = g_orb.ballOff = 0.0f, g_orb.ballHold = false;
+            const double now = nowSeconds();
+            const float sx = g_orb.rsX, sy = g_orb.rsY;
+            if (std::fabs(sx) > 0.05f || std::fabs(sy) > 0.05f)
+                g_orb.lastStick = now, g_orb.ballHold = false;
+            g_orb.yaw = wrapAngle(g_orb.yaw + sx * rad(g_close.orbitSpeed) * dt);
+            g_orb.zoom = std::min(1.0f, std::max(0.0f, g_orb.zoom - sy * dt / std::max(g_close.zoomTime, 0.1f)));
+            const float zc = g_orb.zoom;
+            const float dist = (g_close.zDist0 + (g_close.zDist1 - g_close.zDist0) * zc) * 255.0f;
+            const float high = (g_close.zHigh0 + (g_close.zHigh1 - g_close.zHigh0) * zc) * 255.0f;
+            // the ball on screen? (horizontal angle from the camera's look direction, against half the field of view)
+            const V3 eyeNow = P - dirOf(g_orb.yaw) * dist;
+            const float ballAng = std::fabs(wrapAngle(yawOf(B - eyeNow) - g_orb.yaw));
+            const bool ballOff = ballAng > rad(g_close.fov3 * 0.5f * 1.1f);
+            g_orb.ballOff = ballOff ? g_orb.ballOff + dt : 0.0f;
+            g_orb.still = g_orb.speed < 150.0f ? g_orb.still + dt : 0.0f;
+            g_orb.why = 0;
+            if (now - g_orb.lastStick > g_close.followDelay)
+            {
+                float want = g_orb.yaw;
+                const float bd = len(toBall);
+                if (g_orb.ballHold && std::fabs(wrapAngle(yawOf(toBall) - g_cs.viewYaw)) < rad(100.0f))
+                    g_orb.ballHold = false; // (the ball is ahead of the run again: the run rule keeps it in the picture)
+                if (g_close.ballTime > 0.0f && bd > 100.0f && (g_orb.ballHold || g_orb.ballOff > g_close.ballTime))
+                    want = yawOf(toBall), g_orb.why = 3, g_orb.ballHold = true;
+                else if (g_orb.still > 0.5f && bd > 300.0f)
+                    want = yawOf(toBall), g_orb.why = 2; // (behind the player towards the ball: both in frame)
+                else if (g_orb.still <= 0.5f)
+                {
+                    // the calm, dead-banded running heading, turned just enough to keep the ball inside the picture when
+                    // it is in front (no hunting between the run and the ball)
+                    want = g_cs.viewYaw, g_orb.why = 1;
+                    const float lim = rad(g_close.fov3 * 0.4f), by = yawOf(B - eyeNow), d = wrapAngle(by - want);
+                    if (bd > 300.0f && std::fabs(d) > lim && std::fabs(d) < rad(100.0f))
+                        want = wrapAngle(by - std::copysign(lim, d));
+                }
+                g_orb.yaw = wrapAngle(g_orb.yaw + wrapAngle(want - g_orb.yaw) * (1.0f - std::exp(-dt / std::max(g_close.followTurn, 0.05f))));
+            }
+            const V3 dir = dirOf(g_orb.yaw);
+            eye = P - dir * dist;
+            eye.y = P.y - high;
+            // look point ahead of the player, pulled towards the ball (at most 4 m)
+            V3 pull = toBall * 0.25f;
+            const float pl = len(pull);
+            if (pl > 1000.0f)
+                pull = pull * (1000.0f / pl);
+            target = P + dir * (0.25f * dist + 150.0f) + pull;
+            target.y = -120.0f;
+            lag = 0.08f;
+            out.focal = focalOf(g_close.fov3);
+            out.zNear = 0.0f;
+            g_cs.frameYaw = g_orb.yaw;
+        }
+        else if (mode == kModePlayer3rd)
         {
             // look point ahead of the player, pulled towards the ball; the view turns at most yaw3 off the attacking
             // direction; with the ball behind the player the eye backs off (and rises) to keep it in front
@@ -922,7 +1010,9 @@ namespace
         const float dt = g_sf.vb && vb > g_sf.vb ? std::min(0.2f, float(vb - g_sf.vb) / 50.0f) : 0.02f;
         g_sf.vb = vb;
         int pad = -1;
-        if (g_closeOn && g_cs.mode == kModePlayer1st && g_cs.valid)
+        const bool orbit3 = g_cs.mode == kModePlayer3rd && g_close.orbit;
+        g_orb.rsX = g_orb.rsY = 0.0f;
+        if (g_closeOn && (g_cs.mode == kModePlayer1st || orbit3) && g_cs.valid)
             for (int i = 0; i < 8 && pad < 0; ++i)
             {
                 const auto c = game::guestRead<game::PadCursor>(rdram, game::kPadCursors + uint32_t(i) * sizeof(game::PadCursor));
@@ -951,11 +1041,16 @@ namespace
         }
         // the right stick looks around (§11.5): taken from the pad before the game reads it (the game would take it as a
         // second direction, 0xA70990), springing back when released (headLook)
-        if (g_close.rsYaw > 0.0f)
+        if (orbit3 || g_close.rsYaw > 0.0f)
         {
             const float s = std::min(1.0f, float(rdram[ot + 2u]) / 8.0f), a = float(game::guestRead<uint16_t>(rdram, ot)) * (kPi / 32768.0f);
-            g_rsWantYaw = -std::cos(a) * s * rad(g_close.rsYaw); // (right = 0: look right = negative, the head's convention)
-            g_rsWantPitch = std::sin(a) * s * rad(g_close.rsPitch); // (up = 0x4000: look up)
+            if (orbit3) // (player3rd: X orbits, Y zooms, §11.6)
+                g_orb.rsX = std::cos(a) * s, g_orb.rsY = std::sin(a) * s;
+            else
+            {
+                g_rsWantYaw = -std::cos(a) * s * rad(g_close.rsYaw); // (right = 0: look right = negative, the head's convention)
+                g_rsWantPitch = std::sin(a) * s * rad(g_close.rsPitch); // (up = 0x4000: look up)
+            }
             game::guestWrite<uint16_t>(rdram, ot, 0);
             rdram[ot + 2u] = 0;
             rdram[ot + 3u] = 0;
@@ -985,7 +1080,7 @@ namespace
         // the view's base yaw (without the head or the right stick), snapped to the 8 pitch directions: the game runs a
         // player in 45-degree steps of the pitch [F: run dr4, frame 68 -> ran at 42], so "up" = the one nearest the view
         // (the view then settles on it); the stick's own angle still adds its fine part
-        const float viewYaw = std::round(g_cs.viewYaw / (kPi / 4.0f)) * (kPi / 4.0f);
+        const float viewYaw = std::round(g_cs.frameYaw / (kPi / 4.0f)) * (kPi / 4.0f);
         if (g_sf.player != g_cs.player)
             g_sf.active = false, g_sf.player = g_cs.player;
         if (rdram[mv + 2u] == 0u)
@@ -1005,7 +1100,7 @@ namespace
             g_sf.yaw = viewYaw;
         const int du = int(std::lround(float(kStickSign) * wrapAngle(g_sf.yaw - g_cs.baseYaw) * (32768.0f / kPi)));
         turnStick(rdram, mv, du);
-        if (g_close.rsYaw <= 0.0f)
+        if (!orbit3 && g_close.rsYaw <= 0.0f)
             turnStick(rdram, ot, du);
     }
 
@@ -1492,6 +1587,19 @@ namespace pes6
         g_close.lag1 = envF0("PES6_CAM_P1_LAG", g_close.lag1, 0.0f, 3.0f);
         g_close.near1 = envF("PES6_CAM_P1_NEAR", g_close.near1, 1.0f, 200.0f);
         g_close.dead1 = envF0("PES6_CAM_P1_DEADBAND", g_close.dead1, 0.0f, 90.0f);
+        g_close.orbit = !(std::getenv("PES6_CAM_P3_ORBIT") && std::strcmp(std::getenv("PES6_CAM_P3_ORBIT"), "0") == 0);
+        if (const char *z = std::getenv("PES6_CAM_P3_ZOOM_MIN"))
+            std::sscanf(z, "%f:%f", &g_close.zDist0, &g_close.zHigh0);
+        if (const char *z = std::getenv("PES6_CAM_P3_ZOOM_MAX"))
+            std::sscanf(z, "%f:%f", &g_close.zDist1, &g_close.zHigh1);
+        g_close.zDist0 = std::min(std::max(g_close.zDist0, 0.5f), 60.0f), g_close.zDist1 = std::min(std::max(g_close.zDist1, g_close.zDist0), 80.0f);
+        g_close.zHigh0 = std::min(std::max(g_close.zHigh0, 0.3f), 40.0f), g_close.zHigh1 = std::min(std::max(g_close.zHigh1, 0.3f), 60.0f);
+        g_close.zoom0 = envF0("PES6_CAM_P3_ZOOM", g_close.zoom0, 0.0f, 1.0f);
+        g_close.zoomTime = envF("PES6_CAM_P3_ZOOM_TIME", g_close.zoomTime, 0.1f, 20.0f);
+        g_close.orbitSpeed = envF("PES6_CAM_P3_ORBIT_SPEED", g_close.orbitSpeed, 10.0f, 1000.0f);
+        g_close.followDelay = envF0("PES6_CAM_P3_FOLLOW_DELAY", g_close.followDelay, 0.0f, 60.0f);
+        g_close.followTurn = envF0("PES6_CAM_P3_FOLLOW_TURN", g_close.followTurn, 0.0f, 10.0f);
+        g_close.ballTime = envF0("PES6_CAM_P3_BALL_TIME", g_close.ballTime, 0.0f, 60.0f);
         g_close.turn1 = envF0("PES6_CAM_P1_TURN", g_close.turn1, 0.0f, 5.0f);
         g_close.rsYaw = envF0("PES6_CAM_P1_LOOK", g_close.rsYaw, 0.0f, 170.0f);
         g_close.rsPitch = envF0("PES6_CAM_P1_LOOK_PITCH", g_close.rsPitch, 0.0f, 80.0f);
@@ -1608,10 +1716,10 @@ namespace pes6
                                  (unsigned long long)g_padCmdCalls);
                 }
                 const ClosePose &p = g_cs.pose;
-                std::fprintf(stderr, "[pes6:closecam] vb%llu %s player %d (%s) eye %.0f %.0f %.0f target %.0f %.0f %.0f focal %.0f near %.0f quarter %d (set %llu) frames %llu poses %llu full-clip objects %llu view base %.0f head %.1f view offset %.1f\n",
+                std::fprintf(stderr, "[pes6:closecam] vb%llu %s player %d (%s) eye %.0f %.0f %.0f target %.0f %.0f %.0f focal %.0f near %.0f quarter %d (set %llu) frames %llu poses %llu full-clip objects %llu view base %.0f head %.1f view offset %.1f orbit yaw %.0f zoom %.2f follow %d ball off %.1f\n",
                              (unsigned long long)vb, modeName(mode), g_cs.player, g_followLock ? "locked" : g_followPad ? "pad cursor" : "nearest the ball", p.eye.x, p.eye.y, p.eye.z, p.target.x, p.target.y, p.target.z, p.focal,
                              p.zNear, g_cs.quarter, (unsigned long long)g_quarterSet, (unsigned long long)g_closeFrames, (unsigned long long)g_closePoses, (unsigned long long)g_fullClipObjects,
-                             g_cs.viewYaw * 57.2958f, g_headYawLog * 57.2958f, g_viewOffLog * 57.2958f);
+                             g_cs.viewYaw * 57.2958f, g_headYawLog * 57.2958f, g_viewOffLog * 57.2958f, g_orb.yaw * 57.2958f, g_orb.zoom, g_orb.why, g_orb.ballOff);
             }
         });
         // Full clipping for the stadium's objects under a close camera (GAME_CAMERA.md §8.4). The stadium/pitch objects
@@ -1697,7 +1805,7 @@ namespace pes6
         // right after it, for the pad of the followed player, both angles are turned by the angle between the frame
         // (the body's direction, latched while the stick is held) and the attacking axis that the camera quarter gives
         // the pad commands, so stick up = forward. Open play only (0x591F24 = 0): set pieces keep the attacking axis.
-        if ((g_close.stickPlayer || g_close.rsYaw > 0.0f) && runtime.hasFunction(0x0099EDE0u))
+        if ((g_close.stickPlayer || g_close.rsYaw > 0.0f || g_close.orbit) && runtime.hasFunction(0x0099EDE0u))
         {
             static PS2Runtime::RecompiledFunction s_sticks;
             s_sticks = runtime.lookupFunction(0x0099EDE0u);

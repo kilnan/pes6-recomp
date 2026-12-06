@@ -272,7 +272,7 @@ profilo nuovo `wide` (immagini del target + contatori, riferimento in `work/port
   target 2,048 ahead, along a fixed 0x4000/0xC000 angle. Not a first-person view; the game never comes closer.
 - So the type-12 camera is a far follow camera, not what was asked: ours are built from scratch, as below.
 
-### 8.2 One pose, one writer (`closePose` → `applyPose`)
+### 8.2 One pose, one writer (`closePose` → `applyPose`) (player3rd below = `PES6_CAM_P3_ORBIT=0`; default since 6/12: §11.6)
 - **Inputs** (game units, ~255 per metre; x along the pitch, z across, up = −y): the followed player = the first pad
   cursor with a player (as 0x1FD160), else (CPU against CPU) the active player nearest the ball with 300 units of
   hysteresis; its position +0xE0, its team's attacking direction `MatchPlayer` +0x14 (±1 on x, flips at half time by
@@ -560,3 +560,20 @@ pitch), and the jump at each player switch without the lock.
   lock): kick-off switch 10 → 11 snapped to 68° (11's body direction), throw-in switch to player 8 snapped to the
   pitch-facing direction; no swing.
 
+
+### 11.6 Close third person: an orbit camera (`PES6_CAM_P3_ORBIT`, default with player3rd, 6/12 afternoon)
+The fixed "towards the attacking goal" camera of §8.2 did not follow the play. Now (`pes6_camera.cpp`, `closePose`):
+- **Right stick** (taken from the human's pad after `0x99EDE0`, as in first person): X orbits 360° around the controlled
+  player (`PES6_CAM_P3_ORBIT_SPEED` 180°/s), Y zooms along one curve from 2.5 m behind / 1.6 m high to 15 m / 8 m
+  (`PES6_CAM_P3_ZOOM_MIN`/`_MAX` as `m:m`, full range in `_ZOOM_TIME` 1.5 s, start `_ZOOM` 0.25, kept for the match).
+  Look point ahead of the player (0.25 × distance + 0.6 m), pulled towards the ball (a quarter of the way, at most 4 m).
+- **Auto-follow** after `PES6_CAM_P3_FOLLOW_DELAY` (1.5 s) without the right stick, easing with `_FOLLOW_TURN` (0.8 s):
+  behind the run (the calm, dead-banded heading of §11.5), turned just enough to keep a ball in front inside the picture;
+  standing (< 0.6 m/s for 0.5 s): behind the player towards the ball; ball off screen (horizontal angle > 0.55 × FOV)
+  for `_BALL_TIME` (1 s, 0 = never): towards the ball, held while the ball stays behind the run (without the hold the
+  camera hunted between the run and the ball every second [F: run `o2`]).
+- **Left stick / d-pad** relative to the camera (the frame of §11.5 is the orbit yaw), latched while held, set pieces as
+  before. **Switch**: a cut behind the new player (his body direction), the zoom kept. `PES6_CAM_P3_ORBIT=0`: the old camera.
+- **Verified** (headless `orbit.txt`, run `o3`, pictures looked at): right stick right 2 s → yaw 68 → 104 → −167 → −76 →
+  14 → 68 (360°); up 2 s → zoom 0 (player close in frame), down 3 s → zoom 1 (half the pitch in view); left 0.6 s → 108°
+  back; then idle: turned to the ball once (held, no hunting), later behind the run with the ball in the picture.

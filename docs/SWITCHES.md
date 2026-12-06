@@ -12,9 +12,9 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 421: utente 90, prova 90, diagnostica 220, interno 10, da rimuovere 11.
+Totale 430: utente 99, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 
-## utente (90)
+## utente (99)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -35,11 +35,20 @@ Totale 421: utente 90, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 | `PES6_CAM_P1_TURN` | 0,4 | Con player1st: costante di tempo (s) con cui la vista gira verso la nuova direzione di corsa. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_AHEAD` | 1400 | Con player3rd: quanto avanti (verso la porta attaccata) guarda la camera, unità del gioco. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_BALL` | 0,35 | Con player3rd: quanto il punto guardato è tirato verso la palla (0–1). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_P3_BALL_TIME` | 1 | Con l'orbita di player3rd: secondi con la palla fuori schermo (levetta destra ferma) prima che la camera giri verso di lei; 0 = mai. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_DIST` | 900 | Con player3rd: occhio dietro il giocatore, unità del gioco (~255 per metro). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_P3_FOLLOW_DELAY` | 1,5 | Con l'orbita di player3rd: secondi dopo l'ultimo uso della levetta destra prima che la camera torni a seguire da sola. | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_CAM_P3_FOLLOW_TURN` | 0,8 | Con l'orbita di player3rd: costante di tempo (s) con cui la camera gira da sola (dietro la corsa, verso la palla). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_FOV` | 60 | Con player3rd: campo visivo orizzontale in gradi (in 4:3; il 16:9 lo allarga). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P3_HEIGHT` | 430 | Con player3rd: altezza dell'occhio, unità del gioco. | `recomp/runtime/pes6_camera.cpp` |
-| `PES6_CAM_P3_LAG` | 0,3 | Con player3rd: costante di tempo dello smorzamento, secondi (0 = nessuno). | `recomp/runtime/pes6_camera.cpp` |
-| `PES6_CAM_STICK` | acceso (prima persona: rispetto a ciò che vedi) | Con player3rd/player1st: la levetta segue la camera (quarto 0x59274A dato ai comandi del pad 0x99E470: su = verso la porta attaccata); in prima persona, a gioco in corso, la levetta sinistra, la croce e le frecce della tastiera del pad del giocatore seguito sono girate in più verso la direzione della vista (su = avanti sullo schermo, destra = destra; la vista senza testa né levetta destra, arrotondata alle 8 direzioni in cui il gioco fa correre; riferimento fissato mentre la levetta è tenuta; 0x99EDE0, docs/GAME_CAMERA.md §11.1, §11.5); `=goal` in prima persona resta verso la porta attaccata; `=0` resta quella della camera del gioco. | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_CAM_P3_LAG` | 0,3 | Con player3rd e PES6_CAM_P3_ORBIT=0: costante di tempo dello smorzamento, secondi (0 = nessuno). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_P3_ORBIT` | acceso | Con player3rd: camera che orbita attorno al giocatore controllato: levetta destra X = gira di 360° attorno a lui, Y = zoom (su = più vicina e bassa); ferma la levetta destra per PES6_CAM_P3_FOLLOW_DELAY, si mette dietro la corsa (direzione calma, zona morta come in prima persona), verso giocatore e palla quando sta fermo, verso la palla se resta fuori schermo per PES6_CAM_P3_BALL_TIME; la levetta destra non arriva al gioco e la sinistra è rispetto alla camera (docs/GAME_CAMERA.md §11.6). `=0`: la camera fissa verso la porta attaccata (§8.2, PES6_CAM_P3_DIST/HEIGHT/AHEAD/BALL/LAG). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_P3_ORBIT_SPEED` | 180 | Con l'orbita di player3rd: gradi al secondo con la levetta destra tutta a destra/sinistra. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_P3_ZOOM` | 0,25 | Con l'orbita di player3rd: zoom di partenza (0 = il più vicino, 1 = il più lontano); poi resta quello scelto con la levetta destra per la partita. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_P3_ZOOM_MAX` | 15:8 | Con l'orbita di player3rd: `<metri dietro>:<metri d'altezza>` con lo zoom più lontano (in mezzo: lineare, l'inclinazione segue). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_P3_ZOOM_MIN` | 2.5:1.6 | Con l'orbita di player3rd: `<metri dietro>:<metri d'altezza>` dell'occhio con lo zoom più vicino. | `recomp/runtime/pes6_camera.cpp` (+1) |
+| `PES6_CAM_P3_ZOOM_TIME` | 1,5 | Con l'orbita di player3rd: secondi di levetta destra tutta in su/giù per percorrere tutto lo zoom. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_STICK` | acceso (prima persona e orbita: rispetto a ciò che vedi) | Con player3rd/player1st: la levetta segue la camera (quarto 0x59274A dato ai comandi del pad 0x99E470: su = verso la porta attaccata); in prima persona e con l'orbita di player3rd, a gioco in corso, la levetta sinistra, la croce e le frecce della tastiera del pad del giocatore seguito sono girate in più verso la direzione della vista (su = avanti sullo schermo, destra = destra; la vista senza testa né levetta destra, arrotondata alle 8 direzioni in cui il gioco fa correre; riferimento fissato mentre la levetta è tenuta; 0x99EDE0, docs/GAME_CAMERA.md §11.1, §11.5, §11.6); `=goal` resta verso la porta attaccata; `=0` resta quella della camera del gioco. | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_CAM_STICK_STEER` | 0 (spento) | Con PES6_CAM=player1st e la levetta rispetto alla vista: costante di tempo (s) con cui il riferimento segue la vista mentre la levetta è tenuta entro 30° da "su" (sterzare); 0 = il riferimento resta quello del momento in cui la levetta è stata spinta (GAME_CAMERA.md §11.5). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CONFIG_PANEL` | acceso | In settings.txt: `=0` non mostra il pannello delle impostazioni all'avvio (Option lo riapre). | `recomp/app/launcher.sh` (+1) |
 | `PES6_FINAL` | spento | HUD della partita disegnato da noi alla risoluzione della finestra, immagine ingrandita con bicubico. | `rt/gs/hw/gs_fast_interp.inl` (+1) |
