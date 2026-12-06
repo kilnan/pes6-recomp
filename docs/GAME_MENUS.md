@@ -599,6 +599,20 @@ di stringa (es. le voci del PES Shop `0x2D00xx`, fra cui "Camera angle") e non s
   camere del gioco. `PES6_CAM=superwide` la forza accesa, `PES6_CAM=off` spenta. Riga `[pes6:cammenu]` a ogni cambio,
   all'apertura e al calcio d'inizio.
 
+**Update 6/12: three entries, on by default.** `PES6_CAM_MENU` is on unless `=0` (and off with `PES6_CAM=off`):
+port_check identical on every profile with it (PORT_STATUS §7.12). The working copy has **13 "Super wide", 14 "Close
+behind", 15 "First person"** (`GAME_CAMERA.md` §8): RIGHT from Wide → 13 → 14 → 15 → Bird's-eye (or Broadcasting 1),
+LEFT the other way. A step between two of ours lets the game step from Wide (its sound, redraw) and puts the next of
+ours at the redraw. The panning-angle flag is copied only for 13 (the padding bytes 14/15 stay 0: "Camera angle" grey,
+it does not apply to the close cameras). The label lookups return "Wide", the text set writes our words (one word or
+"Wide Wide"). TRIANGLE: the stored one of ours is no change, another of ours or 2 is one (the game's dialog asks).
+The file now holds `mode=game|superwide|player3rd|player1st` (plus `superwide=0|1`, the only line older binaries
+read). Run `v7` (deterministic, `PES6_SKIP_INTRO=title`): RIGHT ×5 from Normal Long through Wide, Super wide, Close
+behind, First person to Broadcasting 1, LEFT back to First person (each a preview: `[pes6:cammenu] camera ...`), CROSS
+→ `mode=player1st`, Quit Match, Save Option File: the option file rewritten **byte-identical** to the card's; labels in
+the game's font (GS picture, `v7gs`); `v8`: start with that card and file: `kick-off: ... menu 15, stored choice
+player1st`, first person from the kick-off.
+
 ### 11.6 Verifiche (5/12, build privata `work/harness-build-camenu`, worktree pulito di e46cdd1 + questa modifica)
 Run headless deterministiche (`work/menus_cam/run.sh`, card = copia di `work/optsave/cards/good`, GS emulato e
 `PS2X_HEADLESS_FRAME_DIR` ogni 20 vblank), script in `work/menus_cam/` (pausa a vb4400, 5 × DOWN, CROSS):

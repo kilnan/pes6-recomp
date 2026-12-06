@@ -41,7 +41,8 @@ namespace pes6
     void installWideCulling(PS2Runtime &runtime);   // PES6_WIDE with PES6_OWN_TARGET: culling margin (+ the older way's frustums)
     void installWideSource(PS2Runtime &runtime);    // PES6_WIDE: the projection widened at the source (PES6_WIDE_SOURCE=0: off)
     SceneHandler wideSourceHandler();                // ... switched on in the pre-match and the match (nullptr when off)
-    void installMatchCamera(PS2Runtime &runtime);    // PES6_CAM=superwide: the game's match camera pulled back/up, wider
+    void installMatchCamera(PS2Runtime &runtime);    // PES6_CAM / the camera menu: superwide and the close cameras (player3rd, player1st)
+    void installMatchCameraGame(PS2Runtime &runtime); // pes6_camera.cpp: its hooks in game.ovl, at each activation
 
     // pes6_scene.cpp
     void installSceneEvents(PS2Runtime &runtime);

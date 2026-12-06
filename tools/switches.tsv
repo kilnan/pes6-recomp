@@ -25,15 +25,29 @@ PES6_AUDIO_CRI_DUMP	diagnostica	spento	Con PES6_AUDIO_CRI=native: `=<file>` il n
 PES6_AUDIO_CRI_LEAD	prova	512	Con PES6_AUDIO_CRI=native: quanti campioni a 48 kHz mescolare in anticipo sull'uscita (come la coda AutoDMA della SPU2).
 PES6_AUDIO_CRI_SYNC	prova	3:0	Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata.
 PES6_AUDIO_CRI_VOL	prova	0x7fff:0x7ffe	Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata).
-PES6_CAM	utente	spento	`=superwide`: telecamera della partita super larga: la camera del menu del gioco (segue la palla come sempre) più lontana/alta e con un campo visivo più ampio, solo mentre guida la vista (calcio d'inizio, gioco, palle ferme con la camera del menu; anche in pausa); replay, primi piani e scene restano del gioco (docs/GAME_CAMERA.md §7). Con PES6_CAM_MENU=1 forza la scelta del menu: `=superwide` sempre accesa, `=off` (o `=game`) sempre spenta.
+PES6_CAM	utente	spento (decide il menu del gioco)	Telecamera della partita imposta in ogni partita: `=superwide` la camera del menu del gioco più lontana/alta e con un campo visivo più ampio (§7); `=player3rd` bassa e vicina alle spalle del giocatore controllato, verso la porta che attacca; `=player1st` dagli occhi del giocatore controllato (§8); solo mentre la camera del menu guida la vista, replay/primi piani/scene restano del gioco. `=off` (o `=game`): solo la camera del gioco e niente voci nostre nel menu. Non impostato: decide il menu Camera Type (PES6_CAM_MENU) (docs/GAME_CAMERA.md §7-§8).
 PES6_CAM_DIST	utente	1,1	Con PES6_CAM=superwide: fattore sulla distanza orizzontale occhio-bersaglio (0,5–3).
+PES6_CAM_EYE_OFFSET	prova	0	Con player3rd/player1st: sposta l'occhio lungo l'asse x della camera, unità del gioco (lo spostamento per occhio della stereo futura, GAME_CAMERA.md §8.6).
 PES6_CAM_FOV	utente	1,4	Con PES6_CAM=superwide: fattore sul campo visivo (la focale del gioco divisa per questo; 0,5–3).
+PES6_CAM_GAMETYPE	diagnostica	spento	`=0..12`: forza il tipo di camera del gioco (0x592743) a ogni immagine della camera del menu, anche quelli bloccati (12 = Player, la camera che insegue il giocatore, GAME_CAMERA.md §8.1).
 PES6_CAM_HEIGHT	utente	1,25	Con PES6_CAM=superwide: fattore sull'altezza dell'occhio sopra il bersaglio (0,5–4).
-PES6_CAM_LOG	diagnostica	spento	Con PES6_CAM: una riga [pes6:matchcam] a ogni cambio di stato della camera (camera del menu sì/no, ferma, stato 0x592730, sotto-stato 0x592742, modo 0x592743); `=2` anche, a ogni immagine, occhio e bersaglio nel modulo (verifica della conversione delle unità).
-PES6_CAM_MENU	prova	spento	`=1`: "Super wide" come voce in più del menu "Camera Type" del gioco (pausa), fra Wide e Bird's-eye, col font del gioco; sceglierla (CROSS) accende PES6_CAM=superwide dal calcio d'inizio (e subito, come anteprima, nella pausa), un'altra voce la spegne. Nel salvataggio del gioco resta "Normal Long"; la scelta sta in un file nostro (PES6_CAM_MENU_FILE) (docs/GAME_MENUS.md §11).
-PES6_CAM_MENU_FILE	prova	<cartella della memory card>/../pes6_camera.txt	Con PES6_CAM_MENU=1: file in cui resta la scelta "Super wide" (`superwide=0|1`); senza PS2X_MC_ROOT né questo nessun file (la scelta vale fino all'uscita).
+PES6_CAM_LOG	diagnostica	spento	Con le nostre camere: una riga [pes6:matchcam] a ogni cambio di stato della camera (camera del menu sì/no, ferma, stato 0x592730, sotto-stato 0x592742, tipo 0x592743, quarto 0x59274A) e, con player3rd/player1st, una riga [pes6:closecam] ogni 250 immagini (giocatore seguito, occhio, bersaglio); `=2` anche i cursori dei pad e occhio/bersaglio del modulo a ogni immagine; `=3` [pes6:closecam] ogni 25 immagini.
+PES6_CAM_MENU	utente	acceso	Le voci "Super wide", "Close behind", "First person" nel menu "Camera Type" del gioco (pausa), fra Wide e Bird's-eye, col font del gioco; la scelta (CROSS) accende la nostra camera dal calcio d'inizio (e subito, come anteprima, nella pausa). Nel salvataggio del gioco resta "Normal Long"; la scelta sta in PES6_CAM_MENU_FILE. `=0`: niente voci (docs/GAME_MENUS.md §11.5).
+PES6_CAM_MENU_FILE	prova	<cartella della memory card>/../pes6_camera.txt	File in cui resta la scelta del menu camera (`mode=game|superwide|player3rd|player1st`, più `superwide=0|1` per i binari vecchi); senza PS2X_MC_ROOT né questo nessun file (la scelta vale fino all'uscita).
+PES6_CAM_P1_FOV	utente	75	Con player1st: campo visivo orizzontale in gradi (in 4:3).
+PES6_CAM_P1_HEAD	utente	60	Con player1st: di quanto al massimo la testa si gira verso la palla rispetto alla direzione del corpo, gradi.
+PES6_CAM_P1_HEIGHT	utente	440	Con player1st: altezza degli occhi, unità del gioco.
+PES6_CAM_P1_LAG	utente	0,15	Con player1st: costante di tempo dello smorzamento dello sguardo, secondi.
+PES6_CAM_P1_NEAR	prova	12	Con player1st: piano vicino del modulo camera, unità di render (12 ≈ 24 cm; il gioco usa 50 ≈ 1 m).
+PES6_CAM_P3_AHEAD	utente	1400	Con player3rd: quanto avanti (verso la porta attaccata) guarda la camera, unità del gioco.
+PES6_CAM_P3_BALL	utente	0,35	Con player3rd: quanto il punto guardato è tirato verso la palla (0–1).
+PES6_CAM_P3_DIST	utente	900	Con player3rd: occhio dietro il giocatore, unità del gioco (~255 per metro).
+PES6_CAM_P3_FOV	utente	60	Con player3rd: campo visivo orizzontale in gradi (in 4:3; il 16:9 lo allarga).
+PES6_CAM_P3_HEIGHT	utente	430	Con player3rd: altezza dell'occhio, unità del gioco.
+PES6_CAM_P3_LAG	utente	0,3	Con player3rd: costante di tempo dello smorzamento, secondi (0 = nessuno).
 PES6_CAM_RAMP	prova	12	Con PES6_CAM: immagini per passare dalla camera del gioco alla nostra dopo un taglio (1 = subito).
 PES6_CAM_STADIUM	prova	1	Con PES6_CAM: mentre la nostra camera è accesa le parti dello stadio che il gioco nasconde secondo dove guarda la sua camera (0x20E3A0) restano visibili; `=0` come il gioco (docs/GAME_CAMERA.md §7).
+PES6_CAM_STICK	prova	acceso	Con player3rd/player1st: la levetta segue la camera (quarto 0x59274A dato ai comandi del pad 0x99E470: su = verso la porta attaccata); `=0` resta quella della camera del gioco.
 PES6_CONFIG_PANEL	utente	acceso	In settings.txt: `=0` non mostra il pannello delle impostazioni all'avvio (Option lo riapre).
 PES6_DISPLAY_FILL	prova	acceso (con PES6_OWN_TARGET e PES6_WIDE)	`=0`: la copia al display torna a essere disegnata dal GS (un frame vuoto) invece di ricevere la nostra immagine; con 0 il fermo immagine dopo l'ingresso è nero (docs/GS_OFF.md §4).
 PES6_EDGE_WATCH	diagnostica	spento	`=<dir>`: cerca picchi di sfarfallio sui bordi laterali dell'immagine, li logga e salva i primi come PNG.
@@ -98,9 +112,6 @@ PES6_LOAD_TURBO	utente	spento	Caricamenti veloci: avvio e caricamento della part
 PES6_LOCK	prova	spento	`=<pad>:<squadra>:<posto>[,...]`: blocca il cursore di un pad umano su un giocatore (prototipo undici umani).
 PES6_LOCK_ALWAYS	prova	spento	Con PES6_LOCK: blocca anche durante i calci piazzati.
 PES6_LOCK_CLAIM	prova	spento	Con PES6_LOCK: crea il cursore per un pad che il menu del gioco non ha messo in partita.
-PES6_MODAI	prova	spento	`=<pad>:chase` con `PES6_REWRITE=modai`: un pad virtuale guidato da una policy nostra (prototipo AI alternativa, docs/MOD_AI.md). Modulo fuori dalla build normale.
-PES6_MODAI_LOG	diagnostica	25	Con PES6_MODAI: una riga di traccia ogni n tick.
-PES6_MODAI_SHOOT	prova	9000	Con PES6_MODAI: distanza di tiro in unità del gioco (9.000 ≈ 35 m).
 PES6_LOWLAT	utente	spento	Bassa latenza: ogni immagine va sullo schermo appena disegnata, alla frequenza dello schermo.
 PES6_MENUS	utente	spento (prova: own)	`=own` (settings.txt): menu e schermate 2D (title, memory card, selezione squadre, formazione, opzioni) disegnati nel nostro target in formato largo, ogni oggetto 2D ancorato dal gioco (sfondi allargati, pannelli ai lati o al centro); richiede PES6_OWN_TARGET (docs/GAME_MENUS.md §9).
 PES6_MENUS_CHECK	diagnostica	spento	`=<n>`: ogni n immagini 2D, nostro target contro immagine GS pixel per pixel (4:3, PES6_OT_MAXH = altezza del frame, PS2X_GS_SCALE=1): righe `[own:menus] check`.
@@ -117,6 +128,9 @@ PES6_MENUS_TEX	prova	spento	`=<dir>`: `<dir>/<nome>.png` sostituisce la texture 
 PES6_MENUS_TEXT	utente	crisp (con PES6_MENUS=own)	`=crisp`: i glifi dei testi (pagine dei font a 16 colori) ingranditi nitidi alla risoluzione d'uscita dalla bitmap del gioco (corpo e contorno tagliati a metà della loro altezza locale), stesse posizioni; `=game`: l'atlante del gioco ingrandito (docs/GAME_MENUS.md §10).
 PES6_MENUS_TEX_DUMP	diagnostica	spento	`=<dir>`: ogni texture dei menu con un nome, una volta, come `<dir>/<nome>.png` (texel dopo CLUT/TEXA); per preparare un pacchetto per PES6_MENUS_TEX.
 PES6_MENU_PROBE	diagnostica	spento	`=<vblank>`: verifica dal vivo dei dati dei menu (sprite di layout, testi, font, banche caricate; pes6_menu_types.h, docs/GAME_MENUS.md §6), un resoconto ogni n vblank.
+PES6_MODAI	prova	spento	`=<pad>:chase` con `PES6_REWRITE=modai`: un pad virtuale guidato da una policy nostra (prototipo AI alternativa, docs/MOD_AI.md). Modulo fuori dalla build normale.
+PES6_MODAI_LOG	diagnostica	25	Con PES6_MODAI: una riga di traccia ogni n tick.
+PES6_MODAI_SHOOT	prova	9000	Con PES6_MODAI: distanza di tiro in unità del gioco (9.000 ≈ 35 m).
 PES6_MOVIES	prova	spento	`=mac` (prototipo, fase 2d): il filmato introduttivo decodificato dal Mac (AVFoundation) e mostrato dal presentatore in 16:9, con il suo audio sullo stesso orologio; il gioco aspetta, un tasto lo salta, poi il ritmo riparte senza rincorsa (docs/GAME_MOVIES.md).
 PES6_MOVIE_CACHE	prova	~/Library/Caches/PES6 Recomp	Con PES6_MOVIES=mac: cartella dove si copia una volta il filmato dall'immagine del disco.
 PES6_NATIVE	utente	spento (app: all)	Rendering nativo di palla, ombre, giocatori, stadio (lista o `all`); `off` = tutto emulato.
@@ -176,7 +190,7 @@ PES6_SCENE_SCENE	diagnostica	8+600	`=<scena>+<ritardo>`: con PES6_SCENE, da dove
 PES6_SCENE_VBLANKS	diagnostica	250	Con PES6_SCENE: quanti vblank registrare.
 PES6_SKIN_DBG	diagnostica	spento	A fine run stampa le parti trasformate su GPU per tipo, kernel e formato.
 PES6_SKIP_ENTRANCE	diagnostica	spento	Salta l'ingresso in campo come se si premesse Croce (usato con gli script pad).
-PES6_SKIP_INTRO	utente	spento	`1` risponde al dialogo PAL e accorcia i loghi fino al titolo; `title` arriva al menu.
+PES6_SKIP_INTRO	utente	spento	`1` risponde al dialogo PAL e accorcia i loghi fino al titolo; `title` arriva al menu. Con tutti e due il filmato introduttivo (PES6_MOVIES=mac) si salta e, con PES6_LOAD_TURBO, il turbo vale anche nel dialogo PAL e aspetta 8 s (non 2) nella scena 2 prima di decidere che aspetta il giocatore.
 PES6_STATE_ALL	diagnostica	spento	Con PES6_STATE_DUMP: anche fuori dalla scena di partita.
 PES6_STATE_DUMP	diagnostica	spento	`=<file>`: una riga JSON per frame con scena, punteggio, giocatori, palla, camera.
 PES6_STATE_EVERY	diagnostica	1	Con PES6_STATE_DUMP: solo un frame ogni n.

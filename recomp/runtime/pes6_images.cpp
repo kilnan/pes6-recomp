@@ -33,6 +33,7 @@ namespace pes6::rewrite
 namespace pes6
 {
     void installLock(PS2Runtime &runtime); // pes6_input.cpp (PES6_LOCK)
+    void installMatchCameraGame(PS2Runtime &runtime); // pes6_camera.cpp (the close cameras' stick)
     // pes6-recomp: true while enter.ovl is activated (owns table entries); kept in save states (no reader since the old
     // PES6_SKIP_ENTRANCE=flag hook was removed, 30/11).
     bool g_enterActive = false;
@@ -312,7 +313,10 @@ namespace pes6
                 if (std::string(im.name) == "enter")
                     g_enterActive = true;
                 if (std::string(im.name) == "game")
-                    installLock(runtime); // PES6_LOCK (pes6_input.cpp), opt-in
+                {
+                    installLock(runtime);            // PES6_LOCK (pes6_input.cpp), opt-in
+                    installMatchCameraGame(runtime); // the close cameras' stick (pes6_camera.cpp)
+                }
                 applyRangeTrace(im.textLo, im.textHi);
                 g_active.push_back(&im);
                 std::cerr << "[pes6] activated " << im.name << ": " << im.entryCount << " table entries, "

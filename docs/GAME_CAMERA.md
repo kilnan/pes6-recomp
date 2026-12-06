@@ -255,3 +255,97 @@ profilo nuovo `wide` (immagini del target + contatori, riferimento in `work/port
   parti disegnate (stadio e pubblico in più).
 - [?] Altri stadi (la run usa quello della card) e meteo; le camere 6–12 (verticali/giocatore) non provate; la
   camera automatica del replay non è toccata.
+
+## 8. Close cameras: behind the player and first person (6/12) [F unless marked]
+
+`PES6_CAM=player3rd` / `PES6_CAM=player1st`, or "Close behind" / "First person" in the game's own Camera Type menu
+(values 14/15 of the working copy, next to "Super wide" = 13; `GAME_MENUS.md` §11.5). Code: `pes6_camera.cpp`
+(`closePose`, `applyPose`, `installMatchCameraGame`).
+
+### 8.1 The game's locked "Player" camera (type 12, `0x1FD160`)
+- Picks the player under the first pad cursor (`0x592800`, +0x10 id, cursor +0 = 8 or +0x10 = 0xFF skipped; none:
+  id 1), reads its position through `0x270530` (`MatchPlayer` +0xE0) and writes eye/target into CameraWork.
+- Seen live with `PES6_CAM_GAMETYPE=12` (run `gt12`): a chase camera that turns with the player, eye ~4,700 units
+  (18 m) behind and 900 (3.5 m) high, target on the ground ahead, focal 600 (horizontal FOV ~56°). It sets the camera
+  quarter `0x59274A` to 0x4000 every frame and the pad code has a branch of its own for it (`0x99E7D0`, GAME_PLAYERS §4).
+- A close branch (`0x1FD3B4`, under a flag of the table `0x592A78`) puts the eye 1,104 behind and 806 high with the
+  target 2,048 ahead, along a fixed 0x4000/0xC000 angle. Not a first-person view; the game never comes closer.
+- So the type-12 camera is a far follow camera, not what was asked: ours are built from scratch, as below.
+
+### 8.2 One pose, one writer (`closePose` → `applyPose`)
+- **Inputs** (game units, ~255 per metre; x along the pitch, z across, up = −y): the followed player = the first pad
+  cursor with a player (as 0x1FD160), else (CPU against CPU) the active player nearest the ball with 300 units of
+  hysteresis; its position +0xE0, its team's attacking direction `MatchPlayer` +0x14 (±1 on x, flips at half time by
+  itself), the ball `*(0x3E7574)` +0x10. The body's direction = its movement, smoothed (0.12 s), kept while it stands.
+- **player3rd**: look point = player + attack direction × `P3_AHEAD` (1,400) + (ball − player) × `P3_BALL` (0.35); the
+  view turns at most 35° off the attacking axis; eye = player − view direction × `P3_DIST` (900) at height
+  `P3_HEIGHT` (430); with the ball behind the player the eye backs off up to 2,500 (and rises 0.3 × that) so the ball
+  stays in front. Eye and target smoothed with `P3_LAG` (0.3 s). FOV `P3_FOV` 60° (4:3; ×4/3 wider in 16:9).
+- **player1st**: eye = player + body direction × 25 at `P1_HEIGHT` (440) above the ground (a jump lifts it); the head
+  turns towards the ball by at most `P1_HEAD` (60°) and pitches to look at it (×0.8, −28°…+20°), else 8° down. Only the
+  look is smoothed (`P1_LAG` 0.15 s); the eye stays on the body. FOV `P1_FOV` 75°, near plane `P1_NEAR` 12 render units
+  (~24 cm; the game's is 50 ≈ 1 m). The player's own model is not drawn in practice: its head is behind the near
+  plane, its body below the view (no body parts seen in the pictures).
+- **`applyPose`** writes the module only (matrix 0x3FB230, focal, near, dirty byte), after `0x1A3940`, like superwide:
+  the game's own matrix gives the axis conventions (the rotation from the game's view frame onto ours is applied to
+  its axes), so handedness and screen axes stay the game's. CameraWork is never written.
+- **When**: as superwide (§7), only while the menu camera drives the view (0x200080 ran, or the camera is frozen in
+  the pause); a cut to a game camera (replay, close-ups, cutscenes, set pieces with their own camera) cuts with it, the
+  way back is a cut too (no ramp: the filter restarts from the instant pose).
+- Stadium hides skipped as for superwide (`PES6_CAM_STADIUM`).
+
+### 8.3 The stick
+With a camera along the pitch the side cameras' stick frame is 90° off. The pad commands (`0x99E470`, game.ovl, hooked
+at each activation of the overlay) get the camera quarter `0x59274A` of the attacking axis on entry: **0 when the view
+looks towards +x, 0x8000 towards −x** [F: runs `st1` (0x8000 for +x: stick up ran towards the camera) and `st2` (0:
+up = +x, down = −x)]. It follows the attacking axis, not the view, so a first-person view that turns does not turn the
+controls (stick up = towards the goal the team attacks). `PES6_CAM_STICK=0` leaves the game's quarter.
+
+### 8.4 Verified (6/12, private build `work/harness-build-cam3`, headless, our target 16:9 ×2, pictures looked at)
+- `p3a`, `p1a` (`mc_to_match_noentrance` + stick/shot script, vb4,300–6,000): camera behind/inside the cursor player
+  from the kick-off, players, ball, boards and stands in place, LOD fine up close.
+- `p1long` (user card copy, `toward_goal_usercard`, to vb14,500): goal, celebrations, replay viewer (states 31, 7, 18,
+  19, 10) stay the game's cameras, ours comes back at the restart (state 2/3); 0 fallbacks of our target, no crash.
+- `v7` (camera menu, card save; see GAME_MENUS §11.6), `v8` (kick-off from the stored "First person").
+- **HUD**: our HUD (radar, names) is 2D and unchanged; the player marker follows its node's screen position, so in
+  first person the own marker is behind the eye and not drawn [I].
+- **Limit, black wedges at the bottom**: on the user card's stadium the pitch close under the eye is sometimes missing
+  (black wedge; 12 of 32 first-person pictures in `p1long`, 4 of 5 smaller ones in third person `p3user`; none on the
+  port_check stadium). Not the camera's culling: forcing the model or part tests to "visible" and the game's near plane
+  (50) give the same pictures. The pitch triangles that reach behind the eye are dropped in the drawing path (VU1
+  kernel semantics kept by the native layer; `PES6_NATIVE_ZCLIP` clips only the 0x140 stadium parts) [I]. The fix
+  belongs to the renderer (a near-plane clipper for the pitch parts on the GPU).
+- The emulated GS picture (without "Match at screen resolution") has the same holes and the sky glare cut in halves.
+
+### 8.5 Precedence
+1. `PES6_CAM=superwide|player3rd|player1st` (environment, or `settings.txt` from the panel; the environment wins in the
+   launcher): that camera in every match; the menu entries are there but do not change it.
+2. `PES6_CAM=off` (panel "The game's only"): the game's camera, no entries in the menu.
+3. Unset (panel "From the game's menu", default): the Camera Type menu decides; entries on unless `PES6_CAM_MENU=0`.
+The stored menu choice (`pes6_camera.txt`, `mode=...`) only counts while the option block's type is 2 "Normal Long".
+
+### 8.6 Towards stereo 3D (feasibility, nothing built)
+- **What is ready**: one pose per frame (`ClosePose`: eye, target, focal, near) and one writer (`applyPose(pose,
+  eyeOffset)`), whose `eyeOffset` moves the eye along the camera's x axis (`PES6_CAM_EYE_OFFSET`, game units: ~16 for a
+  6.4 cm interpupillary distance). Near plane tunable (`P1_NEAR`). A per-eye pair = two `applyPose` calls with ±ipd/2.
+- **Where to draw twice**: the game builds one frame for one camera on the EE (model × view composed per object,
+  culling, the VU1 kernel constants 0x4FDFD0); running the game twice per frame is not an option. The renderer already
+  re-plays a recorded tick with other constants: `PES6_INTERP` (`NATIVE_PORT.md` §2.19) re-runs the tick's ops with the
+  `Skin` constants and bone rows interpolated. Stereo = re-play each tick twice with a per-eye correction. For the
+  native parts (players, ball, shadows, pitch, stadium on the GPU: `native_skin` in `gs_fast_metal.mm`, constants
+  `SkinConsts` from `pes6_native_objects.cpp`), a pure eye shift is a constant matrix in view space: clip' =
+  P · T(∓ipd/2 along x) · P⁻¹ · clip, i.e. one 4×4 per eye applied to the vertex output, same for every part.
+- **What gets no per-eye view**: what the renderer gets as screen-space GS vertices: the emulated VU1 draws left on the
+  host (morph faces, 0x140 parts the host clips, effects/particles, light glares, the sky), the lean/exact GS draws of
+  the scene pass, and all 2D (HUD, menus, player marker, captions). Options: 2D at zero parallax (on the screen plane,
+  fine for HUD and menus); for screen-space 3D draws a per-vertex parallax shift x' = x ∓ (ipd/2)·focal/w using the
+  vertex depth (GS Z is monotonic in view depth; the mapping from vs22/vs32 inverts it) [I]: good enough for effects.
+- **Outputs**: side by side (two half-width viewports of our target, then the presenter: cheapest); anaglyph (two
+  targets, one composition shader); a headset path (two full targets per eye at the headset rate, its own projection
+  per eye (asymmetric frusta: the game's culling must cover both, already true with the 0.15 wide culling margin for
+  a 6.4 cm baseline), head pose fed into `applyPose` at the presenter's rate: low-latency head tracking needs the
+  re-play to use the latest pose, not the tick's) [I].
+- **Cost** [I, from §3.11 of NATIVE_PORT.md]: our target is fill bound (~8.6 ms GPU per picture at 1080 lines, ~16 at
+  1440 on the M3): two eyes at half width ≈ the same pixels (side by side ~ +10–20%, the vertex work twice); two
+  full eyes ≈ ×2 GPU (≈17 ms at 1080 lines: 50 Hz game frames fit, in-between frames at 144 Hz do not). EE work
+  unchanged (one game frame).
