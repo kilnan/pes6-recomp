@@ -936,6 +936,8 @@ namespace pes6::rewrite
         addAiRolesRewrites();
         addAiBehaviour2Rewrites();
         addAiAirRewrites();
+        addAiTasksRewrites();
+        addAiThreatRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);

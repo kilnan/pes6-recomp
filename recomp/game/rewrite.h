@@ -189,6 +189,8 @@ namespace pes6::rewrite
     void addAiRolesRewrites();       // ai_roles.cpp
     void addAiBehaviour2Rewrites();  // ai_behaviours2.cpp
     void addAiAirRewrites();         // ai_air.cpp
+    void addAiTasksRewrites();       // ai_tasks.cpp
+    void addAiThreatRewrites();      // ai_threat.cpp
 
     // unit_test.cpp: unit-level differential tests (docs/REWRITE.md §29). Capture of real inputs during a run
     // (PES6_UNIT_CAPTURE), replayed offline through the differential check (pes6_headless --unit)

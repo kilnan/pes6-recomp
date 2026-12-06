@@ -465,7 +465,7 @@ game's. Verification: REWRITE.md §29 (250/250 sampled calls and 11 edge cases i
 | player | role adjusters (§15), `0x922120` manual strategies, `0x9842D0` run to the point | per-role touches of the point | 9 adjusters + `0x922120` + `0x9842D0` [V] `aipos` (`ai_roles.cpp`); `0x978F00`, `0x977EA0`, `0x974290`, `0x976CA0`, `0x9777B0` [?] (never ran in the samples) |
 | behaviours | table `0xCA9DF0` (§2) | one per decision; 37, 36, 39, 4, 8, 12 most frequent (§9) | 8, 36, 4, 37 (wrapper, core, ground chase), 39, 41, 12, 7 [V] `aibhv`; 2, the header machine `0x970F70` [R]; see §13 |
 | transitions | `0x96B070` DecisionDispatch | who changes decision and why (§13.1) | [V] `aidec` |
-| transitions | `0x915EA0`, `0x916620` | the team-task bytes -> decisions (attacking / defending side, §13.1) | [R] |
+| transitions | `0x915EA0`, `0x916620` | the team-task bytes -> decisions (attacking / defending side, §13.1) | [V] `aidec` (`ai_tasks.cpp`, `setTaskDecisionHook`) |
 | on the ball | `0xC23AA0` | the carrier's choice (pass/shot/dribble) | [?] (AI_API.md: catalogue of its outputs) |
 | keeper | `0x9E02F0` + choosers | keeper state machine (AI_API.md §9) | [R] |
 
@@ -494,6 +494,12 @@ for example, keep a defender from going to the ball (`FirstManGoToBall` -> 36 fo
 close down (`BallManCloseDown`), while the rest of the AI stays the game's. Details of the turn: a player not on his
 turn (id % `0x5926F2`) is still dispatched when `0x9142F0` (his decision's own stride: 39, 36, 8) or the channels 0, 2,
 3 of +0x208 (`0x914390`) say so; otherwise he keeps his stored command (+0xB8 -> +0xB0) and returns 2.
+
+**Rewritten readable** [V] (`ai_tasks.cpp`, group `aidec`) with `ai::setTaskDecisionHook(fn, user)`: called before either
+function sets a decision, with the task byte that caused it (or 0 for the player's own checks); a mod can veto or
+redirect one task (e.g. never let role 4 take the presser task). Details found by the rewrite: in `0x915EA0` gate G is
+tested before the first-man and class checks and `0x920260` runs before the task bytes; in `0x916620` 43/44 return 1
+after clearing the marking, and 43 also sets a run point = position + velocity x ticks(44).
 
 `0x915EA0` (team with the ball, from 8..35; class 7, not the first man, gate G): `0xCB52BE` -> 45; a marked opponent ->
 39; then the team-task bytes in this priority: `0xCB5301/02/03` -> 9/10/11, `52BD` -> 19, `52A4` -> 20, `52AB` -> 28,
@@ -560,7 +566,7 @@ Mod points: `OffBallTuning`/`FormationTuning`/`DefensiveTuning` + `setOffBallHoo
 `setDecisionHook`, `HoldShapeTuning`, `DefensiveRestTuning`, `MarkingTuning`.
 
 Next, in order of value:
-1. `0x915EA0` / `0x916620` (the team-task bytes -> decisions; samples in `work/unit/s3`) with a hook per task;
+1. task dispatchers done (`setTaskDecisionHook`);
 2. chase core, ground chase, 39, 41, 12, 7 done; header machine and marking spot done; next decision 2 `0xC68E00`, decision 41 `0x98B5B0`, 12 `0xC661A0`, 7 `0xC65990`, 2 `0xC68E00`;
 3. the team jobs: MainPresser and OverlapRunner done; next `0x90D6F0` MarkingAssignment, `0x911160` ThreatRating,
    `0x91F2D0` (samples in `s3`);

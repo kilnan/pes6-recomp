@@ -939,3 +939,11 @@ Verification: `0x90BD80` 105 direct (`s4`) + 200 nested under `0x912460` (`s3`),
 47/47 paths; `0x970F70` 24 direct + 170 nested under `0x970590` + 250 under `0x98BE90`, 30 edge cases `air_*`, all
 identical, 36/44 paths (not reached: the attacking header's accept/refuse checks, `0x9728C0` never returned 2, and
 unexpected return values of `0x971720`/`0x9728C0`: written from the disassembly, not verified by the test).
+
+## 35. The task dispatchers (6/12)
+
+`recomp/game/ai_tasks.cpp` (`ai_tasks.h`, group `aidec`, image `training_free`, sub-agent, checked here):
+`0x916620` `Pes6AiTask_DefendingTasks`, `0x915EA0` `Pes6AiTask_AttackingTasks`, both returning v0, with
+`setTaskDecisionHook`. Verification: samples `s3` 200 + 200, 17 edge cases `tf_*` (400 comparisons per run), nested
+under `0x96B070` on `s2` 250: all identical; coverage 22/23 and 48/52 (not: type-4 marking refused by `0x990820`, the
+player's own checks to 34/24/27 and the `0xC233D0` order, whose conditions sit inside callees).
