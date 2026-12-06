@@ -930,3 +930,12 @@ read from RAM (Declined if unknown). Samples `work/unit/s4` (capture `unit_cap4`
 58..150 per function, **all identical**, 54 edge cases identical, every path of every function reached (171 paths);
 together 1.198 comparisons per run, 0 different; with the whole `aiclassic` on `s1` (team tick, behaviours, marking,
 now with the adjusters nested) 1.568/1.568 identical. `0x9842D0` 15.9 -> 5.9 us per call.
+
+## 34. The header machine and the goal-side marking spot (6/12)
+
+`recomp/game/ai_air.cpp` (`ai_air.h`, sub-agent, checked here): `0x970F70` `Pes6AiBhv_ChaseAir` (image `game`, jump
+tables `0xCA9EF0`/`0xCA9ED0` read from RAM) and `0x90BD80` `Pes6AiMark_GoalSideSpot` (image `training_free`).
+Verification: `0x90BD80` 105 direct (`s4`) + 200 nested under `0x912460` (`s3`), 12 edge cases `gs_*`, all identical,
+47/47 paths; `0x970F70` 24 direct + 170 nested under `0x970590` + 250 under `0x98BE90`, 30 edge cases `air_*`, all
+identical, 36/44 paths (not reached: the attacking header's accept/refuse checks, `0x9728C0` never returned 2, and
+unexpected return values of `0x971720`/`0x9728C0`: written from the disassembly, not verified by the test).
