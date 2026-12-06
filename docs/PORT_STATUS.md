@@ -654,3 +654,14 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
 - **Control matches** (`ctl.sh`, the user's `settings.txt`, to vb11,000, one at a time): `fp2_ctl_old` (2f24aa3) 222 s
   wall, CPU 93 + 12 s; `fp2_ctl_new` (e6b5eba + `PES6_CAM=player1st`, no lock) 223 s, CPU 108 + 14 s; both audio 100%,
   0 underruns, no crash.
+
+### 7.18 App updated: close third person as an orbit camera (6/12 afternoon) [F unless marked]
+
+- **Binary**: build of **eaf4092** (`GAME_CAMERA.md` §11.6: right stick orbits 360° and zooms 2.5 m–15 m, auto-follow behind
+  the run / towards the ball, left stick relative to the camera), clean worktree `work/p3-wt`, `work/harness-build-p3`
+  linked to `work/ps2runtime-build-sv` (rebuilt from `ext/`, patch unchanged). **Panel** rebuilt (help texts of «Dietro il
+  giocatore» and of the stick). Previous in `work/app-backups/pes6-game.20261206-1404` (e6b5eba) and `pes6-config.20261206-1404`; oldest pair
+  removed (keep 3).
+- **port_check** base user wide **IDENTICO** (the build). **Control match** (`ctl.sh`, the user's settings +
+  `PES6_CAM=player3rd`, to vb11,000): 221 s, audio 100%, 0 underruns, no crash. Minimal verification at the user's
+  request (one scripted run `o3`, §11.6).
