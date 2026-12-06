@@ -602,6 +602,8 @@ namespace
     CloseState g_cs;
     bool g_closeOn = false;  // a close pose is in the module this frame
     bool g_closeInstalled = false; // installMatchCamera ran its hooks
+    bool g_fullClip = true;        // PES6_CAM_FULLCLIP
+    uint64_t g_fullClipObjects = 0;
     uint64_t g_closeFrames = 0, g_closePoses = 0, g_quarterSet = 0, g_padCmdCalls = 0;
 
     constexpr uint32_t kMatchPlayers = 0x0058E5B0u, kMatchPlayerSize = 0x240u;
@@ -1270,11 +1272,32 @@ namespace pes6
                                  (unsigned long long)g_padCmdCalls);
                 }
                 const ClosePose &p = g_cs.pose;
-                std::fprintf(stderr, "[pes6:closecam] vb%llu %s player %d (%s) eye %.0f %.0f %.0f target %.0f %.0f %.0f focal %.0f near %.0f quarter %d (set %llu) frames %llu poses %llu\n",
+                std::fprintf(stderr, "[pes6:closecam] vb%llu %s player %d (%s) eye %.0f %.0f %.0f target %.0f %.0f %.0f focal %.0f near %.0f quarter %d (set %llu) frames %llu poses %llu full-clip objects %llu\n",
                              (unsigned long long)vb, modeName(mode), g_cs.player, g_followPad ? "pad cursor" : "nearest the ball", p.eye.x, p.eye.y, p.eye.z, p.target.x, p.target.y, p.target.z, p.focal,
-                             p.zNear, g_cs.quarter, (unsigned long long)g_quarterSet, (unsigned long long)g_closeFrames, (unsigned long long)g_closePoses);
+                             p.zNear, g_cs.quarter, (unsigned long long)g_quarterSet, (unsigned long long)g_closeFrames, (unsigned long long)g_closePoses, (unsigned long long)g_fullClipObjects);
             }
         });
+        // Full clipping for the stadium's objects under a close camera (GAME_CAMERA.md §8.4). The stadium/pitch objects
+        // are drawn by 0x182620: an object with the flag bit 0 of +0x50 sets the full-clipping byte 0x4FDFBD (0x141C40)
+        // before its draw (0x142EC0), so its parts get the clipping kernel 0x140; the others keep the byte at 0 (each
+        // draw ends with 0x141C30 clearing it) and get 0xD0, which drops a triangle with a vertex out of the guard band
+        // or behind the eye: fine for the game's far cameras, black wedges of pitch under a low eye. While a close pose
+        // is on, the byte is set on entry of 0x182620, so every object takes the clipping kernel (on the GPU: the z-plane
+        // test of the native skin path, the host, then PES6_NATIVE_ZCLIP); 0x141C30 clears it after the draw as usual.
+        // PES6_CAM_FULLCLIP=0: as the game.
+        g_fullClip = !(std::getenv("PES6_CAM_FULLCLIP") && std::strcmp(std::getenv("PES6_CAM_FULLCLIP"), "0") == 0);
+        if (g_fullClip && runtime.hasFunction(0x00182620u))
+        {
+            static PS2Runtime::RecompiledFunction s_objDraw = runtime.lookupFunction(0x00182620u);
+            runtime.replaceFunction(0x00182620u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                if (g_closeOn)
+                {
+                    rdram[0x004FDFBDu] = 1;
+                    ++g_fullClipObjects;
+                }
+                s_objDraw(rdram, ctx, rt);
+            });
+        }
         // The stadium's parts are switched on and off per frame by where the game's camera looks (0x20E3A0, registered
         // with 0x1A58D0 and called by 0x1A3C90; per stadium): after 0x181C90 has made all 27 groups visible
         // (*0x51FF38, 96 bytes each, +81 visible), 0x181FE0(group, 0) hides groups and 0x181F20(group, part, 0) parts,

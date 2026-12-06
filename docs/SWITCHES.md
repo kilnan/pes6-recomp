@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 399: utente 71, prova 89, diagnostica 218, interno 10, da rimuovere 11.
+Totale 400: utente 71, prova 90, diagnostica 218, interno 10, da rimuovere 11.
 
 ## utente (71)
 
@@ -90,7 +90,7 @@ Totale 399: utente 71, prova 89, diagnostica 218, interno 10, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (89)
+## prova (90)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -103,6 +103,7 @@ Totale 399: utente 71, prova 89, diagnostica 218, interno 10, da rimuovere 11.
 | `PES6_AUDIO_CRI_SYNC` | 3:0 | Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_VOL` | 0x7fff:0x7ffe | Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_CAM_EYE_OFFSET` | 0 | Con player3rd/player1st: sposta l'occhio lungo l'asse x della camera, unità del gioco (lo spostamento per occhio della stereo futura, GAME_CAMERA.md §8.6). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_CAM_FULLCLIP` | acceso | Con player3rd/player1st: tutti gli oggetti dello stadio e del prato col kernel di clipping completo 0x140 (byte 0x4FDFBD all'ingresso di 0x182620): niente spicchi neri di prato sotto l'occhio; `=0` come il gioco (0xD0 per gli oggetti senza il flag, docs/GAME_CAMERA.md §8.4). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_MENU_FILE` | <cartella della memory card>/../pes6_camera.txt | File in cui resta la scelta del menu camera (`mode=game|superwide|player3rd|player1st`, più `superwide=0|1` per i binari vecchi); senza PS2X_MC_ROOT né questo nessun file (la scelta vale fino all'uscita). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_P1_NEAR` | 12 | Con player1st: piano vicino del modulo camera, unità di render (12 ≈ 24 cm; il gioco usa 50 ≈ 1 m). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_RAMP` | 12 | Con PES6_CAM: immagini per passare dalla camera del gioco alla nostra dopo un taglio (1 = subito). | `recomp/runtime/pes6_camera.cpp` |

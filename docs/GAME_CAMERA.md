@@ -309,12 +309,20 @@ controls (stick up = towards the goal the team attacks). `PES6_CAM_STICK=0` leav
 - `v7` (camera menu, card save; see GAME_MENUS §11.6), `v8` (kick-off from the stored "First person").
 - **HUD**: our HUD (radar, names) is 2D and unchanged; the player marker follows its node's screen position, so in
   first person the own marker is behind the eye and not drawn [I].
-- **Limit, black wedges at the bottom**: on the user card's stadium the pitch close under the eye is sometimes missing
-  (black wedge; 12 of 32 first-person pictures in `p1long`, 4 of 5 smaller ones in third person `p3user`; none on the
-  port_check stadium). Not the camera's culling: forcing the model or part tests to "visible" and the game's near plane
-  (50) give the same pictures. The pitch triangles that reach behind the eye are dropped in the drawing path (VU1
-  kernel semantics kept by the native layer; `PES6_NATIVE_ZCLIP` clips only the 0x140 stadium parts) [I]. The fix
-  belongs to the renderer (a near-plane clipper for the pitch parts on the GPU).
+- **Black wedges at the bottom, found and fixed (6/12 night)**: on the user card's stadium the pitch close under the
+  eye was missing in 12 of 32 first-person pictures (`p1long`) and in 4 of 5 third-person ones (`p3user`; none on the
+  port_check stadium). Not the camera's culling (forcing the model or part tests to "visible", or the game's near
+  plane 50: same pictures). The cause is the kernel: the stadium/pitch objects are drawn by `0x182620`, which sets
+  the full-clipping byte `0x4FDFBD` (`0x141C40`) only for objects with the flag bit 0 of +0x50; the others are drawn
+  with `0xD0`, which drops a triangle with a vertex out of the guard band or behind the eye (ADC), the native layer
+  keeping that rule. The game's far cameras never meet it; a low eye over big pitch triangles does. **Fix**
+  (`PES6_CAM_FULLCLIP`, on): while a close pose is on, the byte is set on entry of `0x182620`, so every stadium object
+  takes the clipping kernel `0x140` (native GPU path with its z-plane test, then the host, then `PES6_NATIVE_ZCLIP`
+  on the GPU); `0x141C30` clears it after each draw as before, so players and ball are not affected. Results on the
+  user card's stadium: first person `p1fix` **1 of 32** (vb5400, a game close-up with our camera off, black in both
+  runs), third person `fix_player3rd` **0 of 5**, superwide `fix_superwide` 0 of 19 (not affected: superwide keeps the
+  game's kernels). Cost: the stadium parts clipped on the GPU with the z planes rise (417,290 in `p1fix` against 56,970
+  in `p1long`'s equal stretch [I: counters cover different run lengths]); live control match in PORT_STATUS §7.13.
 - The emulated GS picture (without "Match at screen resolution") has the same holes and the sky glare cut in halves.
 
 ### 8.5 Precedence
