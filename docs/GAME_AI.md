@@ -546,3 +546,21 @@ splits "never deeper" / "never ahead" of the line height, the early z pull towar
 `MarkingTuning` (man-marking distances), `kShortWaitTicks`. Customisation examples: a higher block = `midfieldRole` lower (more players held in front of the
 line) together with `defensiveTuning()` (§7.6); a narrower defence = `ballZPull` up; a more patient forward = the
 decision-8 dice. Verification REWRITE.md §30.
+
+## 14. State on 6/12 and the next pieces
+
+Verified readable rewrites (unit tests, REWRITE.md §29-§31), all under `PES6_REWRITE=aiclassic` (the original stays the
+default): `aipos` (formation, off-ball points), `aiteam` (team tick: stamina, ball target, lines, job scheduler), `aidec`
+(the per-player decision dispatcher), `aibhv` (decisions 8, 36, 4, the 37 wrapper, the man-marking distance and spot).
+Mod points: `OffBallTuning`/`FormationTuning`/`DefensiveTuning` + `setOffBallHook`, `StaminaTuning` + `setTeamJobHook`,
+`setDecisionHook`, `HoldShapeTuning`, `DefensiveRestTuning`, `MarkingTuning`.
+
+Next, in order of value:
+1. `0x915EA0` / `0x916620` (the team-task bytes -> decisions; samples in `work/unit/s3`) with a hook per task;
+2. the chase core `0x970590` with `0x970BE0` (ground) / `0x970F70` (headers) (samples `s2`), then decision 39
+   `0x98C460` (samples `s1`) and its spot `0x90BD80`, decision 41 `0x98B5B0`, 12 `0xC661A0`, 7 `0xC65990`, 2 `0xC68E00`;
+3. the team jobs that hand out tasks, most useful first: `0x918D80` MainPresser, `0x90D6F0` MarkingAssignment,
+   `0x911160` ThreatRating, `0x918780` OverlapRunner, `0x91F2D0` (samples in `s3`);
+4. the role adjusters `0x975950..0x978F00`, `0x974290..0x9777B0`, `0x922120`, `0x9842D0` (the run to the point).
+Open [?]: who writes `0x591E67`; the +0xB0 bit 0x40000; the action classes 15/22/23/27/14; `0x591BBC` (a CPU level?);
+the role values +0x10 on a known team's formation.

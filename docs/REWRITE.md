@@ -894,3 +894,9 @@ because the image enters `activeAt`'s list only after the rewrite hook): **all s
 `dec_keeperholds`, `dec_d40`, `dec_restart_mark`, `dec_restart_nomark`, `dec_d45`, `dec_d55`, `dec_nobody_without`,
 `dec_channels`, `dec_channel0`, `dec_channel3`: identical; 22 of 26 paths over samples + cases (not: the first man of
 the defending team on the ball, the ball man's re-pick, channels 0 and 3, which run the channel-2 code with another argument).
+
+**Milestone sanity match (6/12)**: `PES6_REWRITE=aiclassic` (aipos + aiteam + aidec + aibhv, 11 rewrites) over the full
+CPU-vs-CPU match (`aiclassic_full`, `cpu_vs_cpu_full.txt` to vb63.000): **`[statehash]` identical to `aiapi_ref_full`
+on all 1.257 samples**; calls rewritten: `0x96B070` 163.293, `0x9E20D0` 95.717, `0x912530` 50.024, `0x989920`
+41.238, `0x912D50` 34.451, `0x98BE90` 20.073, `0x98D350` 17.051, `0x912460`/`0x90CDF0` 12.442, `0xC68B80` 11.613,
+`0xC66F20` 10.842 (resumed from a checkpoint into the original: 0-16 %, as designed).
