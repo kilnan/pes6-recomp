@@ -536,3 +536,26 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
   CPU non è confrontabile alla pari [I].
 - **Per l'utente**: pannello all'avvio → Controlli → «AI avversaria» → «Nostra (basic)» (`PES6_AIAPI_VS=basic` in
   `settings.txt`); «Originale» = come prima. Cosa aspettarsi e punti deboli: `docs/AI_API.md`, «Come provarla».
+
+### 7.12 App updated: close cameras, camera menu entries by default, real intro skip (6/12 night) [F unless marked]
+
+- **Binary**: `PES 6.app/Contents/MacOS/pes6-game` = build of **b29a098** (9ce5cc5 intro skip + b29a098 close cameras /
+  menu entries, on top of the AI commits up to 4a23885), worktree `work/cam3-wt`, `work/harness-build-cam3`, 0 warnings.
+  **Panel** rebuilt from `config_panel.swift`: «Telecamera della partita» (Dal menu del gioco / Super larga / Dietro il
+  giocatore / Prima persona / Solo del gioco) and «Nostre telecamere nel menu del gioco» (Sì default / No). Launcher,
+  dylibs and `settings.txt` unchanged. Previous in `work/app-backups/pes6-game.20261206-0300` (635f2a1) and
+  `pes6-config.20261206-0300`; the oldest pair removed (keep 3).
+- **Default changed**: the menu entries "Super wide", "Close behind", "First person" are on (`PES6_CAM_MENU=0` turns
+  them off); nothing changes until one is picked in the pause menu. `port_check` with the entries on: base user wide hud
+  menus menushd gsoff native replay noraster audio patch **IDENTICO** (binary on e01019a + this work), base user wide
+  **IDENTICO** again with the installed binary.
+- **Control matches** (headless real time, the user's `settings.txt` read, copy of `work/boot/mc0`, pad 0 plays,
+  `toward_goal_usercard` to vb14,000): `ctl_old` (old binary) 375 s wall, `new_p3` (+`PES6_CAM=player3rd`) 280 s,
+  `new_default` 280 s; all to vb14,000, audio 100% of real time, 0 underruns, no crash. The old binary spent ~95 s
+  more before the match: the intro movie waited (`PES6_MOVIES=mac`), the new one skips it with `PES6_SKIP_INTRO`.
+  `new_p3`: close camera from the kick-off, 4,110 pad-command calls with our stick quarter.
+- **Panel** `--save` on a copy of `settings.txt`: the same lines.
+- **For the user**: in a match, Start → Camera Type → RIGHT past Wide: "Super wide", "Close behind", "First person"
+  (CROSS keeps it for the next matches, `pes6_camera.txt` next to the card folder); or the panel's «Telecamera della
+  partita» to force one in every match. Limits: `GAME_CAMERA.md` §8.4 (black wedges of pitch under the eye on some
+  stadiums). Intro: `PES6_SKIP_INTRO=title` (panel «Fino al menu») + «Caricamenti veloci»: menu ~10 s after launch.
