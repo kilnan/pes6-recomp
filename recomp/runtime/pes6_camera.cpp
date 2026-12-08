@@ -18,7 +18,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#ifdef __APPLE__
 #include <CoreGraphics/CoreGraphics.h>
+#endif
 #include <iostream>
 #include <string>
 
@@ -58,10 +60,12 @@ namespace
             {
                 if (std::strcmp(a, "auto") == 0)
                 {
+#ifdef __APPLE__ // elsewhere "auto" stays 16:9
                     const CGDirectDisplayID d = CGMainDisplayID();
                     const size_t w = CGDisplayPixelsWide(d), h = CGDisplayPixelsHigh(d);
                     if (w && h)
                         v = double(w) / double(h);
+#endif
                 }
                 else if (std::sscanf(a, "%lf:%lf", &x, &y) == 2 && x > 0.0 && y > 0.0)
                     v = x / y;

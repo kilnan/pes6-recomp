@@ -17,8 +17,10 @@
 #include "runtime/ee_scheduler.h"
 #include "ps2x/iop/iop_aot.h"
 
-#include <dlfcn.h>
+#include <dlfcn.h> // Windows: work/win/include/dlfcn.h (LoadLibrary)
+#ifndef _WIN32
 #include <mach-o/dyld.h>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -124,6 +126,10 @@ namespace pes6
         if (!e || !*e || std::strcmp(e, "0") == 0)
             return;
         std::string path = e;
+#ifdef _WIN32 // Windows build: =1 is iop_aot.dll, found next to the exe by LoadLibrary
+        if (path == "1")
+            path = "iop_aot.dll";
+#else
         if (path == "1")
         {
             char exe[4096];
@@ -151,6 +157,7 @@ namespace pes6
                 return;
             }
         }
+#endif
         void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
         using ListFn = const ps2x_iop_aot_module *const *(*)(uint32_t *);
         ListFn list = h ? reinterpret_cast<ListFn>(dlsym(h, "ps2x_iop_aot_modules")) : nullptr;
