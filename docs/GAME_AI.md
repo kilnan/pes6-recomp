@@ -1,5 +1,51 @@
 # L'AI dei giocatori (fase 4, 1/12; binario di studio dal 5/12: §6-§10; dal 6/12 in inglese: §11 la decisione di squadra, §12 la mappa dell'AI, §13 i comportamenti)
 
+## How PES6's AI thinks (plain-language overview, 6/12)
+
+Every CPU player on the pitch is run by the same small chain, many times a second. Nothing in it is "magic": it is a
+set of rules with numbers, written in the 2006 game, and every piece below has been read, named and rewritten so that
+it can be changed one at a time.
+
+**1. The team tick (once per tick, one team at a time).** The team looks at the match and keeps its picture up to date:
+how tired every player is (sprinting drains a fuel tank, walking refills it), where the ball is about to be, the two
+defensive lines (the offside line and the line height), and a "phase" for each player (around halfway, attacking half,
+wide and deep, deep and central). Then it runs about 30 small *team jobs*, each on one tick of a short cycle. The jobs
+do not move anyone; they hand out **tasks**: how dangerous each attacker is, which defender marks which attacker, who
+presses the ball carrier, who overlaps, who makes a run in behind, a late run, a run to the edge of the box. A task is
+just "player number N does this".
+
+**2. The decision dispatcher (every player, every tick).** Each player has one current **decision** (a number, e.g. 8
+"hold the attacking shape", 36 "hold the defensive shape", 37 "go for the ball", 39 "mark your man"). The dispatcher
+changes it: the first man to the ball goes for it (or carries it), the second man closes down, and everyone else picks
+up the task the team gave him, in a fixed order of priority. When nothing applies, the player falls back to the two
+"rest" decisions: the attacking shape with the ball, the defensive shape without it.
+
+**3. The behaviours (one per decision).** A behaviour is what a player does while he has that decision: where to stand
+and when to give it up. Most of them start from the same idea, the **formation point**: the slot the player has in the
+formation editor, sliding with the ball up and down the pitch and across it. Then the behaviour and the player's
+**role** bend it: full-backs overlap when the ball is on their side and their defenders outnumber the opponents'
+forwards, wingers come inside for the cross, strikers stay on the shoulder of the last defender, midfielders screen in
+front of the defence, defenders hold the line and the line defender steps up. A marker stands about 3 m goal-side of
+his man. A ball chaser decides between running onto the ball and going up for a header from the ball's height and his
+own.
+
+**4. The actions.** The behaviour finally writes a target point and, for the man on the ball, pad-like commands (stick
+direction, pass, shot, sprint). The same action code then moves the player exactly as it would for a human with a pad.
+
+**Where a mod can change things** (all opt-in, the original stays the default; `PES6_REWRITE=aiclassic` runs the
+readable version, which is identical to the original until something is changed):
+- *numbers*: every constant of the pieces above is in a tuning struct with a name and a comment (how far forward the
+  team pushes, how deep the line drops, marking distance, stamina drain, the overlap and presser criteria, each role's
+  touch: `OffBallTuning`, `DefensiveRestTuning`, `MarkingTuning`, `StaminaTuning`, `FullBackTuning`, `PresserTuning`...);
+- *replace one piece*: `setOffBallHook` (where a player stands), `setTeamJobHook` (skip or replace one team job, e.g. our
+  own presser choice), `setDecisionHook` (change the decision the dispatcher gives, e.g. a defender never chases),
+  `setTaskDecisionHook` (veto or redirect one task);
+- *replace everything*: the AI API (`docs/AI_API.md`) lets an outside policy drive a whole team.
+
+The rest of this file is the detailed map: §11 the team tick and its jobs, §13 the dispatcher and the behaviours, §15
+the role adjusters, §12 the status table of every function, §14 what is left.
+
+
 Terzo blocco della logica di gioco dopo la palla (`docs/GAME_BALL.md`) e il controllo dei giocatori
 (`docs/GAME_PLAYERS.md`). Qui la mappa dell'AI per giocatore e la riscrittura del suo smistatore. Codice:
 `recomp/game/game_ai.cpp` (gruppo `ai`), `recomp/game/ai_positioning.cpp` + `ai_positioning.h` (gruppo `aipos`, §7). Fonti: `work/dis/game.dis`, `work/gen/game/raw/func_0096f290_0x96f290.cpp`,

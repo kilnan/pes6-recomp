@@ -938,6 +938,8 @@ namespace pes6::rewrite
         addAiAirRewrites();
         addAiTasksRewrites();
         addAiThreatRewrites();
+        addAiFreekickRewrites();
+        addAiAssignRewrites();
         for (const Rewrite &r : registry())
         {
             const bool v = check.has(r), x = run.has(r);
