@@ -77,7 +77,8 @@ target_include_directories(pes6_web PRIVATE ${PES6_INCLUDES})
 target_compile_definitions(pes6_web PRIVATE ${PES6_DEFS} PES6_WEB_PAGE=1)
 target_compile_options(pes6_web PRIVATE -O1 -w)
 target_link_libraries(pes6_web PRIVATE ${PES6_LIBS})
-target_link_options(pes6_web PRIVATE ${PES6_LINK} -sENVIRONMENT=web,worker -sPROXY_TO_PTHREAD=1 -sWASMFS=1
+# -O2 at link: wasm-opt on the whole module (about 1 minute, 3.7 GB; 243 -> 216 MB; same CPU time in the menus)
+target_link_options(pes6_web PRIVATE ${PES6_LINK} -O2 -sENVIRONMENT=web,worker -sPROXY_TO_PTHREAD=1 -sWASMFS=1
     -sEXIT_RUNTIME=0 -sMODULARIZE=1 -sEXPORT_NAME=createPes6
     "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','HEAPU32']"
     "-sEXPORTED_FUNCTIONS=['_main','_pes6_web_shared','_pes6_web_layout','_pes6_web_audio','_pes6_web_audio_ring','_free']"

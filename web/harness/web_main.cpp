@@ -184,9 +184,8 @@ int main()
     setenv("PS2X_GS_BACKEND", "hw", 0);
     setenv("PES6_NATIVE", "all", 0);
     setenv("PS2X_PACING_MAX_LAG_MS", "100", 0); // after the browser stopped a hidden page: no catch-up burst
-    // the asynchronous presentation snapshots of the WebGPU device miss the GPU draws in some phases (frozen picture
-    // in the logos and menus, docs/WEB_PORT.md): synchronous presentation until that is found
-    setenv("PS2X_PRESENT_SYNC", "1", 0);
+    // presentation from asynchronous snapshots of the WebGPU device (the renderer's default); the page's option panel
+    // can ask for PS2X_PRESENT_SYNC=1 (flush + GPU readback at each picture)
     // options from the page's URL (?env=NAME=VALUE,NAME=VALUE), put in Module.pes6Env by pes6.js
     char *extra = reinterpret_cast<char *>(MAIN_THREAD_EM_ASM_INT({
         const s = Module['pes6Env'] || '';

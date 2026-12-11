@@ -155,9 +155,9 @@ function readPad() {
 
 // ---------- options (panel: F2 or the gear) ----------
 // Saved in localStorage. frameSkip: 'auto' or the vblanks skipped between two pictures, written into shared memory
-// at run time (the game copies fewer pictures back from the GPU); presentation and presenter apply at the next start.
+// at run time (the game copies fewer pictures back from the GPU); pictureCopy and presenter apply at the next start.
 const OPT_KEY = 'pes6-options';
-const options = Object.assign({ frameSkip: 'auto', pixelated: false, hud: true, presentation: 'sync', presenter: 'webgpu' },
+const options = Object.assign({ frameSkip: 'auto', pixelated: false, hud: true, pictureCopy: 'async', presenter: 'webgpu' },
   JSON.parse(localStorage.getItem(OPT_KEY) || '{}'));
 if (params.has('frameskip')) options.frameSkip = params.get('frameskip'); // tests: not saved
 if (params.get('present') === '2d') options.presenter = '2d';
@@ -174,7 +174,7 @@ function setupOptions() {
   bind('o-frameskip', 'frameSkip', ...sel);
   bind('o-pixelated', 'pixelated', ...chk);
   bind('o-hud', 'hud', ...chk);
-  bind('o-presentation', 'presentation', ...sel);
+  bind('o-presentation', 'pictureCopy', ...sel);
   bind('o-presenter', 'presenter', ...sel);
   const toggle = () => $('opts').classList.toggle('hidden');
   $('gear').addEventListener('click', toggle);
@@ -192,7 +192,7 @@ async function start() {
   const canvas = $('screen');
   const t0 = performance.now();
   // options that need a restart go to the game as environment settings; ?env=... from the URL wins
-  const env = [`PS2X_PRESENT_SYNC=${options.presentation === 'async' ? 0 : 1}`];
+  const env = [`PS2X_PRESENT_SYNC=${options.pictureCopy === 'sync' ? 1 : 0}`];
   if (params.get('env')) env.push(params.get('env'));
   const opts = {
     pes6Env: env.join(','),

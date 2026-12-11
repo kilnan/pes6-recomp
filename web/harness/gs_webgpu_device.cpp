@@ -189,7 +189,11 @@ public:
         for (int i = 0; i < kSnapSlots; ++i)
         {
             SnapBlock &s = m_snap[i];
-            if (i == m_newest || s.state.load() == 1u)
+            // only free slots: a completed copy not yet taken by LatestSnapshot must not be queued again (the Metal
+            // device marks a copy newest when it completes). When copies take more than one vblank (on the web, unless
+            // a WaitIdle drained the queue) every completed slot was reused before it was shown, and the picture stayed
+            // on the last one shown: the frozen menus (docs/WEB_PORT.md). LatestSnapshot frees older completed slots.
+            if (i == m_newest || s.state.load() != 0u)
                 continue;
             if (!s.data)
             {
