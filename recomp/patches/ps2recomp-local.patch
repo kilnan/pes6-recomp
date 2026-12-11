@@ -4335,7 +4335,7 @@ index 67c8184..ee9012c 100644
  };
  
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..dcdab15 100644
+index c5e31c4..e1bd8ee 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,6 +1,17 @@
@@ -5430,7 +5430,7 @@ index c5e31c4..dcdab15 100644
          std::sort(due.begin(), due.end(), [](const ScheduledEvent &left, const ScheduledEvent &right)
                    {
                        if (left.deadlineCycle != right.deadlineCycle)
-@@ -1843,8 +2657,13 @@ void EeScheduler::processDueDeadlines()
+@@ -1843,18 +2657,58 @@ void EeScheduler::processDueDeadlines()
              return;
          }
  
@@ -5444,9 +5444,31 @@ index c5e31c4..dcdab15 100644
 +            ScheduledEvent &scheduled = due[index];
              if (scheduled.event.type == EeEventType::VBlankStart)
              {
++                // pes6-recomp patch: PS2X_PACING_MAX_LAG_MS=N (the web page sets 100; off by default). The next vblank
++                // is due one period after this one in host time, so after a long stall (a browser stops a page whose
++                // window is hidden; the machine slept) the vblanks ran as fast as possible until the debt was paid,
++                // for minutes: the game too fast, one key press repeated. Past N ms behind, the debt is dropped.
++                static const std::chrono::milliseconds maxLag([]
++                                                              {
++                                                                  const char *v = std::getenv("PS2X_PACING_MAX_LAG_MS");
++                                                                  return v ? std::atoll(v) : 0LL; }());
++                std::chrono::steady_clock::duration lagShift{0};
++                if (maxLag.count() > 0)
++                {
++                    const auto lag = std::chrono::steady_clock::now() - (scheduled.hostDeadline + kVBlankPeriod);
++                    if (lag > maxLag)
++                    {
++                        lagShift = lag;
++                        shiftHostDeadlines(lag);
++                    }
++                }
                  scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
-@@ -1854,7 +2673,24 @@ void EeScheduler::processDueDeadlines()
-                               scheduled.hostDeadline + kVBlankPeriod,
+-                              scheduled.hostDeadline + kVBlankDuration,
++                              scheduled.hostDeadline + lagShift + kVBlankDuration,
+                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
+                 scheduleEvent(scheduled.deadlineCycle + kVBlankPeriodCycles,
+-                              scheduled.hostDeadline + kVBlankPeriod,
++                              scheduled.hostDeadline + lagShift + kVBlankPeriod,
                                EeEvent{EeEventType::VBlankStart, 0, 0});
              }
 -            processEvent(scheduled.event);
@@ -5471,7 +5493,7 @@ index c5e31c4..dcdab15 100644
          }
      }
  }
-@@ -1867,7 +2703,13 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1867,7 +2721,13 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
@@ -5485,7 +5507,7 @@ index c5e31c4..dcdab15 100644
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
          {
-@@ -1906,6 +2748,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1906,6 +2766,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          completeExternalWait(event.id, event.value, KE_OK);
          break;
      case EeEventType::VBlankEnd:
@@ -5493,7 +5515,7 @@ index c5e31c4..dcdab15 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
-@@ -2054,6 +2897,16 @@ void EeScheduler::waitForEvent()
+@@ -2054,6 +2915,16 @@ void EeScheduler::waitForEvent()
      }
  }
  
@@ -5510,7 +5532,7 @@ index c5e31c4..dcdab15 100644
  void EeScheduler::scheduleEvent(uint64_t deadlineCycle,
                                  std::chrono::steady_clock::time_point hostDeadline,
                                  EeEvent event)
-@@ -2144,3 +2997,38 @@ void EeScheduler::publishIdleDebugContext()
+@@ -2144,3 +3015,38 @@ void EeScheduler::publishIdleDebugContext()
          publishDebugContext(selected->activeContext());
      }
  }

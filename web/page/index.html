@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PES6 Recomp (web)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #0b0d10; color: #d8dde3; font: 14px/1.45 system-ui, sans-serif; }
+  #stage { position: fixed; inset: 0; display: grid; place-items: center; }
+  canvas { background: #000; image-rendering: auto; max-width: 100vw; max-height: 100vh; aspect-ratio: 4 / 3; width: min(100vw, calc(100vh * 4 / 3)); }
+  #panel { position: fixed; inset: 0; display: grid; place-items: center; background: #0b0d10; }
+  #panel.hidden { display: none; }
+  .box { width: min(560px, 90vw); }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  p { margin: 8px 0; color: #9aa4ae; }
+  button, label.file { display: inline-block; margin-top: 12px; padding: 8px 14px; border-radius: 6px; border: 1px solid #3a434d; background: #1a1f25; color: #e8ecf0; cursor: pointer; font: inherit; }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=file] { display: none; }
+  #log { margin-top: 14px; font: 12px/1.4 ui-monospace, monospace; color: #8b96a1; white-space: pre-wrap; max-height: 40vh; overflow: auto; }
+  #hud { position: fixed; left: 8px; bottom: 6px; font: 11px ui-monospace, monospace; color: #6b7680; }
+  #gear { position: fixed; right: 8px; top: 6px; margin: 0; padding: 2px 8px; opacity: .35; font-size: 16px; }
+  #gear:hover { opacity: 1; }
+  #opts { position: fixed; right: 8px; top: 40px; width: 270px; padding: 12px 14px; border-radius: 8px; background: #14181dee; border: 1px solid #2c343d; }
+  #opts.hidden, #gear.hidden { display: none; }
+  #opts h2 { font-size: 14px; margin: 0 0 8px; }
+  #opts label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 7px 0; }
+  #opts select { font: inherit; background: #1a1f25; color: #e8ecf0; border: 1px solid #3a434d; border-radius: 4px; }
+  #opts .note { font-size: 12px; color: #77828d; margin: 4px 0 0; }
+  #opts .restart { border-top: 1px solid #2c343d; margin-top: 10px; padding-top: 6px; }
+  #opts button { margin-top: 6px; padding: 4px 10px; }
+  canvas.pixelated { image-rendering: pixelated; }
+  kbd { font: 12px ui-monospace, monospace; background: #1a1f25; border: 1px solid #333b44; border-radius: 3px; padding: 0 4px; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="screen" width="640" height="448"></canvas></div>
+<div id="hud"></div>
+<button id="gear" class="hidden" title="Options (F2)">⚙</button>
+<div id="opts" class="hidden">
+  <h2>Options <span class="note">(F2)</span></h2>
+  <label>Frame skip <select id="o-frameskip">
+    <option value="auto">auto</option><option value="0">off</option><option value="1">1 of 2</option>
+    <option value="2">2 of 3</option><option value="3">3 of 4</option></select></label>
+  <p class="note" id="o-skipnow"></p>
+  <label>Sharp pixels <input type="checkbox" id="o-pixelated"></label>
+  <label>Speed counter <input type="checkbox" id="o-hud"></label>
+  <div class="restart">
+    <p class="note">Applied when the game restarts:</p>
+    <label>Picture copy <select id="o-presentation"><option value="sync">synchronous</option><option value="async">asynchronous (freezes)</option></select></label>
+    <label>Drawn with <select id="o-presenter"><option value="webgpu">WebGPU</option><option value="2d">2D canvas</option></select></label>
+    <button id="o-restart">Restart game</button>
+  </div>
+</div>
+<div id="panel"><div class="box">
+  <h1>PES6 Recomp: web build</h1>
+  <p>Choose your own PES6 disc image (PAL, SLES-54203, .iso). It is copied into this browser's private storage and never
+     leaves your computer; next time it is found there.</p>
+  <p>Keys: arrows, <kbd>Z</kbd> cross, <kbd>X</kbd> circle, <kbd>A</kbd> square, <kbd>S</kbd> triangle, <kbd>Q</kbd>/<kbd>W</kbd> L1/R1,
+     <kbd>1</kbd>/<kbd>3</kbd> L2/R2, <kbd>Enter</kbd> start. A gamepad works too.</p>
+  <label class="file" id="pick">Choose ISO…<input type="file" id="iso" accept=".iso"></label>
+  <button id="start" disabled>Start</button>
+  <button id="forget" disabled>Forget stored ISO</button>
+  <div id="log"></div>
+</div></div>
+<script src="pes6.js"></script>
+</body>
+</html>

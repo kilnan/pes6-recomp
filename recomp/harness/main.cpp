@@ -102,6 +102,10 @@ static int overlaySelfTest(const char *elf, const std::string &dir)
     return failures ? 1 : 0;
 }
 
+#ifdef PES6_WEB_PAGE
+void pes6WebAttach(PS2Runtime &runtime);
+#define main pes6_main
+#endif
 int main(int argc, char **argv)
 {
     if (argc >= 4 && std::string(argv[1]) == "--selftest")
@@ -158,6 +162,9 @@ int main(int argc, char **argv)
 #endif
     pes6::installAudio(); // SPU2 output: speakers in the window build, PS2X_WAV_OUT=<file>, PS2X_AUDIO=0 = off
     pes6::installState(runtime); // match state reader: PES6_STATE_DUMP=<file>, PES6_STATE_RAMDUMP=... (docs/MEMORY_MAP.md)
+#ifdef PES6_WEB_PAGE
+    pes6WebAttach(runtime); // web/harness/web_main.cpp: picture and pad for the browser page (docs/WEB_PORT.md)
+#endif
 
     runtime.run();
     pes6::shutdownAudio();

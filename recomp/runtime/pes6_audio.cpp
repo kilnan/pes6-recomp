@@ -237,6 +237,19 @@ namespace
     }
 }
 
+#ifdef __EMSCRIPTEN__
+// web build: the speaker callback for the page's audio pump (48 kHz stereo int16); silence before installAudio
+void pes6WebAudioPull(int16_t *out, unsigned int frames)
+{
+    if (g_out == nullptr || !g_out->speakers)
+    {
+        std::memset(out, 0, size_t(frames) * 4u);
+        return;
+    }
+    speakerCallback(out, frames);
+}
+#endif
+
 namespace pes6
 {
     void installAudio()
@@ -264,6 +277,12 @@ namespace pes6
             std::fprintf(stderr, "[audio] WAV output %s: %s\n", path, o.wav ? "open" : "FAILED");
         }
         const bool headless = std::getenv("PS2X_HEADLESS") != nullptr;
+#ifdef __EMSCRIPTEN__
+        // web build, browser page (web/harness/web_main.cpp): no raylib device; the page's audio pump calls
+        // pes6WebAudioPull (the speaker callback) from its own thread and feeds an AudioWorklet
+        if (std::getenv("PES6_WEB_AUDIO") != nullptr)
+            o.speakers = true;
+#endif
         if (!headless && IsAudioDeviceReady())
         {
             SetAudioStreamBufferSizeDefault(1024);
