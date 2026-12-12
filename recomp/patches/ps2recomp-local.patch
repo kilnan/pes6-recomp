@@ -4335,7 +4335,7 @@ index 67c8184..ee9012c 100644
  };
  
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..00c1d10 100644
+index c5e31c4..b094c06 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,6 +1,17 @@
@@ -4356,7 +4356,7 @@ index c5e31c4..00c1d10 100644
  #include "ps2_runtime_macros.h"
  
  #include <algorithm>
-@@ -9,6 +20,403 @@
+@@ -9,6 +20,428 @@
  #include <limits>
  #include <stdexcept>
  
@@ -4385,6 +4385,31 @@ index c5e31c4..00c1d10 100644
 +uint64_t g_iopBudget = 0u;    // the IOP runs once m_eeCycle - g_iopGiven reaches this (0: at the next call)
 +// below g_ps2xCheckpointFast.fastLimit, a checkpoint has no timer/IOP work (0: none)
 +bool g_eagerIop = false;
++// pes6-recomp (timing wall, 12/12): PS2X_IOP_FRAME_CLOCK=1, only with PS2X_DETERMINISTIC=1. The IOP is not fed the EE's
++// cycles as they are counted; its threads run once per vblank start, for one vblank period of EE cycles. What they do
++// becomes visible to the EE at vblank starts only. What the EE sends the IOP still acts at once (a synchronous RPC runs
++// its IOP handler inside the EE call; SIF DMA writes IOP RAM immediately), but the IOP threads only see it at the next
++// vblank start. So the IOP state at a vblank depends on the vblank count and on the EE's requests in order, frame by
++// frame, and no longer on how many cycles the EE code took between them: a native rewrite that is faster than the
++// original reaches the same IOP state at the same vblank as long as it makes the same requests in the same frames
++// (docs/PORT_PLAN.md §5). The IOP gets the same cycles per vblank as before; only their placement inside the frame
++// changes. Not with PS2X_REALTIME (host-clock jumps); a load turbo (PES6_LOAD_TURBO) is charged per frame but its
++// switching is host-timed, so leave it off in comparisons.
++bool iopFrameClock()
++{
++    static const bool on = []
++    {
++        const char *env = std::getenv("PS2X_IOP_FRAME_CLOCK");
++        const char *rt = std::getenv("PS2X_REALTIME"); // host-clock jumps would place vblanks by host speed
++        const bool realtime = rt != nullptr && *rt != '\0' && std::strcmp(rt, "0") != 0;
++        const bool want = env != nullptr && *env != '\0' && std::strcmp(env, "0") != 0;
++        if (want && (!ps2xDeterministic() || realtime))
++            std::fprintf(stderr, "[sched] PS2X_IOP_FRAME_CLOCK ignored: it needs PS2X_DETERMINISTIC=1 and no PS2X_REALTIME\n");
++        return want && ps2xDeterministic() && !realtime;
++    }();
++    return on;
++}
++constexpr uint64_t kIopNoBudget = ~0ull >> 2; // frame clock: the checkpoints never run the IOP
 +uint64_t satAdd(uint64_t a, uint64_t b) { return b > ~0ull - a ? ~0ull : a + b; }
 +// switches read once at start-up (namespace scope: no guard check in the per-call path)
 +struct CheckpointMode
@@ -4760,7 +4785,7 @@ index c5e31c4..00c1d10 100644
  namespace
  {
      constexpr int KE_OK = 0;
-@@ -31,7 +439,32 @@ namespace
+@@ -31,7 +464,32 @@ namespace
      constexpr uint32_t WEF_OR = 0x01u;
      constexpr uint32_t WEF_CLEAR = 0x10u;
      constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
@@ -4794,7 +4819,7 @@ index c5e31c4..00c1d10 100644
      constexpr auto kVBlankDuration = std::chrono::microseconds(500);
      constexpr uint64_t kAlarmTickMicroseconds = 64u;
      constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
-@@ -50,7 +483,7 @@ namespace
+@@ -50,7 +508,7 @@ namespace
          return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
      }
  
@@ -4803,17 +4828,17 @@ index c5e31c4..00c1d10 100644
      constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
      constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
  
-@@ -111,7 +544,23 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+@@ -111,7 +569,23 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      m_timeSliceExpired = false;
      m_insideInterrupt = false;
      m_pendingEeTimerInterrupts = 0u;
-+    if (g_eeCycleNow == &m_eeCycle && m_eeCycle > g_iopGiven) // pes6-recomp: cycles summed for the IOP go to its carry
++    if (g_eeCycleNow == &m_eeCycle && m_eeCycle > g_iopGiven && !iopFrameClock()) // pes6-recomp: cycles summed for the IOP go to its carry
 +        m_runtime.advanceIopEeCycles(m_eeCycle - g_iopGiven);
      m_eeCycle = 0u;
 +    g_eeCycleNow = &m_eeCycle;
 +    g_timerGiven = 0u; // the timers are reset below (resetEeTimers)
 +    g_iopGiven = 0u;
-+    g_iopBudget = 0u;
++    g_iopBudget = iopFrameClock() ? kIopNoBudget : 0u;
 +    g_ps2xCheckpointFast.fastLimit = 0u;
 +    g_eagerIop = std::getenv("PS2X_IOP_EAGER_CYCLES") != nullptr;
 +    g_checkpointMode = CheckpointMode{};
@@ -4827,7 +4852,24 @@ index c5e31c4..00c1d10 100644
      m_sliceEndCycle = kDefaultTimeSliceCycles;
      m_stopRequested.store(false, std::memory_order_release);
      m_checkpointPending.store(false, std::memory_order_release);
-@@ -164,6 +613,112 @@ void EeScheduler::run()
+@@ -146,9 +620,13 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+     main.status = EeThreadStatus::Ready;
+     m_threads.emplace(main.id, std::move(main));
+     m_readyQueues[0].push_back(kMainThreadId);
+-    scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
+-                  std::chrono::steady_clock::now() + kVBlankPeriod,
+-                  EeEvent{EeEventType::VBlankStart, 0, 0});
++    {
++        // pes6-recomp (timing wall): the event carries the period it was scheduled with, the IOP's share of that frame
++        // (only with the wall on: the event is part of the saved/hashed kernel state, which stays as before otherwise)
++        const uint64_t period = kVBlankPeriodCycles;
++        scheduleEvent(m_eeCycle + period, std::chrono::steady_clock::now() + kVBlankPeriod,
++                      EeEvent{EeEventType::VBlankStart, 0, iopFrameClock() ? period : 0u});
++    }
+     publishSnapshot();
+ }
+ 
+@@ -164,6 +642,112 @@ void EeScheduler::run()
          {
              break;
          }
@@ -4940,7 +4982,7 @@ index c5e31c4..00c1d10 100644
  
          if (m_currentThreadId == 0)
          {
-@@ -286,6 +841,34 @@ void EeScheduler::run()
+@@ -286,6 +870,34 @@ void EeScheduler::run()
              continue;
          }
          PS2Runtime::RecompiledFunction function = m_runtime.lookupFunction(context.pc);
@@ -4975,7 +5017,7 @@ index c5e31c4..00c1d10 100644
  
          if (checkpointDue(kGuestDispatchCycles))
          {
-@@ -314,6 +897,13 @@ void EeScheduler::run()
+@@ -314,6 +926,13 @@ void EeScheduler::run()
          }
  
          processPendingEvents();
@@ -4989,7 +5031,7 @@ index c5e31c4..00c1d10 100644
          if (m_rescheduleRequested && m_currentThreadId != 0)
          {
              GuestThread *preempted = currentThread();
-@@ -356,44 +946,189 @@ void EeScheduler::postEvent(EeEvent event)
+@@ -356,44 +975,194 @@ void EeScheduler::postEvent(EeEvent event)
  
  bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
  {
@@ -5039,7 +5081,7 @@ index c5e31c4..00c1d10 100644
 +        }
 +        else
 +            accountCycles(cycles);
-+        if (fastCheck) [[unlikely]]
++        if (fastCheck && !iopFrameClock()) [[unlikely]] // (the model is the per-checkpoint IOP feed)
 +        {
 +            // PS2X_EE_FAST_CHECK: a model of IopEmulator::runEeCycles fed at every call, as before; the IOP must run at
 +            // the same calls and keep the same carry
@@ -5179,7 +5221,7 @@ index c5e31c4..00c1d10 100644
 +{
 +    if (g_eeCycleNow)
 +        g_iopGiven = *g_eeCycleNow;
-+    g_iopBudget = 0u;
++    g_iopBudget = iopFrameClock() ? kIopNoBudget : 0u;
 +    g_ps2xCheckpointFast.fastLimit = 0u;
  }
  
@@ -5194,7 +5236,12 @@ index c5e31c4..00c1d10 100644
 +    g_timerGiven = m_eeCycle;
 +    m_pendingEeTimerInterrupts |= m_runtime.memory().advanceEeTimers(timerCycles);
 +    const uint64_t iopCycles = m_eeCycle - g_iopGiven;
-+    if (iopCycles >= g_iopBudget || g_eagerIop)
++    if (iopFrameClock()) [[unlikely]] // the IOP runs at vblank start (processEvent)
++    {
++        g_iopGiven = m_eeCycle;
++        g_iopBudget = kIopNoBudget;
++    }
++    else if (iopCycles >= g_iopBudget || g_eagerIop)
 +    {
 +        g_iopGiven = m_eeCycle;
 +        m_runtime.advanceIopEeCycles(iopCycles);
@@ -5204,7 +5251,7 @@ index c5e31c4..00c1d10 100644
      if (m_pendingEeTimerInterrupts != 0u)
      {
          m_checkpointPending.store(true, std::memory_order_release);
-@@ -526,6 +1261,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
+@@ -526,6 +1295,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
          m_runtime.guestFree(ownedStack);
      }
      publishSnapshot();
@@ -5212,7 +5259,7 @@ index c5e31c4..00c1d10 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -815,6 +1551,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
+@@ -815,6 +1585,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
      m_rescheduleRequested = false;
      m_timeSliceExpired = false;
      publishSnapshot();
@@ -5220,7 +5267,7 @@ index c5e31c4..00c1d10 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1118,6 +1855,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -1118,6 +1889,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
      invocation.sequence = ++m_invocationSequence;
      owner->invocations.push_back(std::move(invocation));
      publishSnapshot();
@@ -5228,7 +5275,7 @@ index c5e31c4..00c1d10 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1137,6 +1875,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -1137,6 +1909,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
          owner->invocations.push_back(std::move(*it));
      }
      publishSnapshot();
@@ -5236,7 +5283,7 @@ index c5e31c4..00c1d10 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1219,7 +1958,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
+@@ -1219,7 +1992,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
      {
          handlers.erase(it);
      }
@@ -5255,7 +5302,7 @@ index c5e31c4..00c1d10 100644
  }
  
  int EeScheduler::setIrqHandlerEnabled(bool dmac, int id, bool enabled)
-@@ -1240,6 +1989,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1240,6 +2023,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
      if (cause < 32u)
      {
          uint32_t &mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
@@ -5274,7 +5321,7 @@ index c5e31c4..00c1d10 100644
          if (enabled)
          {
              mask |= 1u << cause;
-@@ -1248,6 +2009,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1248,6 +2043,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
          {
              mask &= ~(1u << cause);
          }
@@ -5282,7 +5329,7 @@ index c5e31c4..00c1d10 100644
      }
      return KE_OK;
  }
-@@ -1255,7 +2017,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1255,7 +2051,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
  void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
  {
      assertExecutor();
@@ -5297,7 +5344,7 @@ index c5e31c4..00c1d10 100644
      if (cause < 32u && (mask & (1u << cause)) == 0u)
      {
          return;
-@@ -1476,14 +2244,28 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
+@@ -1476,14 +2278,28 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
      }
  }
  
@@ -5326,7 +5373,7 @@ index c5e31c4..00c1d10 100644
      EeKernelSnapshot next{};
      next.sequence = ++m_snapshotSequence;
      next.eeCycle = m_eeCycle;
-@@ -1613,6 +2395,25 @@ void EeScheduler::removeReady(GuestThread &item)
+@@ -1613,6 +2429,25 @@ void EeScheduler::removeReady(GuestThread &item)
  
  GuestThread *EeScheduler::selectReady()
  {
@@ -5352,7 +5399,7 @@ index c5e31c4..00c1d10 100644
      for (auto &queue : m_readyQueues)
      {
          if (queue.empty())
-@@ -1688,6 +2489,7 @@ void EeScheduler::blockCurrent(EeWaitState wait)
+@@ -1688,6 +2523,7 @@ void EeScheduler::blockCurrent(EeWaitState wait)
      self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
      m_currentThreadId = 0;
      publishSnapshot();
@@ -5360,7 +5407,7 @@ index c5e31c4..00c1d10 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1720,12 +2522,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
+@@ -1720,12 +2556,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
      }
  }
  
@@ -5394,7 +5441,7 @@ index c5e31c4..00c1d10 100644
      if (m_currentThreadId == 0)
      {
          m_rescheduleRequested = false;
-@@ -1740,9 +2563,16 @@ void EeScheduler::applyPendingPreemption()
+@@ -1740,9 +2597,16 @@ void EeScheduler::applyPendingPreemption()
      m_timeSliceExpired = false;
  }
  
@@ -5411,7 +5458,7 @@ index c5e31c4..00c1d10 100644
      processDueDeadlines();
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
-@@ -1775,13 +2605,30 @@ void EeScheduler::processPendingEvents()
+@@ -1775,13 +2639,30 @@ void EeScheduler::processPendingEvents()
  
  void EeScheduler::processDueDeadlines()
  {
@@ -5444,7 +5491,7 @@ index c5e31c4..00c1d10 100644
              for (const ScheduledEvent &item : m_deadlines)
              {
                  if (item.deadlineCycle <= m_eeCycle &&
-@@ -1798,11 +2645,31 @@ void EeScheduler::processDueDeadlines()
+@@ -1798,11 +2679,31 @@ void EeScheduler::processDueDeadlines()
                  return;
              }
  
@@ -5477,7 +5524,7 @@ index c5e31c4..00c1d10 100644
                  if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
                  {
                      updateNextDeadline();
-@@ -1814,7 +2681,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1814,7 +2715,7 @@ void EeScheduler::processDueDeadlines()
              auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
                                                [this, pacedNow](const ScheduledEvent &item)
                                                { return item.deadlineCycle <= m_eeCycle &&
@@ -5486,7 +5533,7 @@ index c5e31c4..00c1d10 100644
              due.insert(due.end(),
                         std::make_move_iterator(m_deadlines.begin()),
                         std::make_move_iterator(firstFuture));
-@@ -1822,6 +2689,8 @@ void EeScheduler::processDueDeadlines()
+@@ -1822,6 +2723,8 @@ void EeScheduler::processDueDeadlines()
              updateNextDeadline();
          }
  
@@ -5495,7 +5542,7 @@ index c5e31c4..00c1d10 100644
          std::sort(due.begin(), due.end(), [](const ScheduledEvent &left, const ScheduledEvent &right)
                    {
                        if (left.deadlineCycle != right.deadlineCycle)
-@@ -1843,18 +2712,58 @@ void EeScheduler::processDueDeadlines()
+@@ -1843,18 +2746,59 @@ void EeScheduler::processDueDeadlines()
              return;
          }
  
@@ -5531,12 +5578,14 @@ index c5e31c4..00c1d10 100644
 -                              scheduled.hostDeadline + kVBlankDuration,
 +                              scheduled.hostDeadline + lagShift + kVBlankDuration,
                                EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
-                 scheduleEvent(scheduled.deadlineCycle + kVBlankPeriodCycles,
+-                scheduleEvent(scheduled.deadlineCycle + kVBlankPeriodCycles,
 -                              scheduled.hostDeadline + kVBlankPeriod,
+-                              EeEvent{EeEventType::VBlankStart, 0, 0});
++                const uint64_t period = kVBlankPeriodCycles; // (carried by the event, see processEvent)
++                scheduleEvent(scheduled.deadlineCycle + period,
 +                              scheduled.hostDeadline + lagShift + kVBlankPeriod,
-                               EeEvent{EeEventType::VBlankStart, 0, 0});
-             }
--            processEvent(scheduled.event);
++                              EeEvent{EeEventType::VBlankStart, 0, iopFrameClock() ? period : 0u});
++            }
 +            try
 +            {
 +                processEvent(scheduled.event);
@@ -5554,14 +5603,20 @@ index c5e31c4..00c1d10 100644
 +                    updateNextDeadline();
 +                }
 +                throw;
-+            }
+             }
+-            processEvent(scheduled.event);
          }
      }
  }
-@@ -1867,7 +2776,13 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1867,7 +2811,18 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
++        // PS2X_IOP_FRAME_CLOCK: the IOP's whole frame, before the EE sees the vblank. The cycles are the period this
++        // event was scheduled with (the frame that just ended), so a rate change (load turbo, PAL/NTSC) charges each
++        // frame its own length; 0 = an event from a save state made before the field was set.
++        if (iopFrameClock())
++            m_runtime.advanceIopEeCycles(event.value != 0u ? event.value : kVBlankPeriodCycles);
 +        m_runtime.memory().raiseIntcStat(1u << 2u); // pes6-recomp patch
          ++m_vsyncTick;
 +        g_benchRuntime = &m_runtime;
@@ -5572,7 +5627,7 @@ index c5e31c4..00c1d10 100644
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
          {
-@@ -1906,6 +2821,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1906,6 +2861,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          completeExternalWait(event.id, event.value, KE_OK);
          break;
      case EeEventType::VBlankEnd:
@@ -5580,7 +5635,7 @@ index c5e31c4..00c1d10 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
-@@ -2029,14 +2945,19 @@ void EeScheduler::waitForEvent()
+@@ -2029,14 +2985,19 @@ void EeScheduler::waitForEvent()
      if (hasTimerDeadline)
      {
          const auto timerHostDeadline = std::chrono::steady_clock::now() + eeCyclesToHostDuration(timerCycles);
@@ -5602,7 +5657,7 @@ index c5e31c4..00c1d10 100644
                                                 { return !m_events.empty() ||
                                                          m_stopRequested.load(std::memory_order_acquire); });
      if (!signaled)
-@@ -2054,6 +2975,16 @@ void EeScheduler::waitForEvent()
+@@ -2054,6 +3015,16 @@ void EeScheduler::waitForEvent()
      }
  }
  
@@ -5619,7 +5674,7 @@ index c5e31c4..00c1d10 100644
  void EeScheduler::scheduleEvent(uint64_t deadlineCycle,
                                  std::chrono::steady_clock::time_point hostDeadline,
                                  EeEvent event)
-@@ -2144,3 +3075,38 @@ void EeScheduler::publishIdleDebugContext()
+@@ -2144,3 +3115,38 @@ void EeScheduler::publishIdleDebugContext()
          publishDebugContext(selected->activeContext());
      }
  }

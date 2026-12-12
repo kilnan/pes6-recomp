@@ -104,7 +104,12 @@ JOBS=2 LOGIC=1 EXIT_VB=32000 tools/rewrite_run.sh ref &
 JOBS=2 LOGIC=1 EXIT_VB=32000 tools/rewrite_run.sh test PES6_REWRITE=<funzione> &
 wait; cmp work/portcheck-rewrite/runs/{ref,test}/statehash.txt
 # accettazione finale: con il VU1 (senza profilo, o PS2X_UNPACED=1 PES6_SPIN_SKIP=1), confronto senza esclusioni
+# sostituzione di un confine lato EE (pad, card, file) che cambia i cicli: col muro dei tempi, in entrambe le run
+JOBS=2 LOGIC=1 WALL=1 tools/rewrite_run.sh ref_w & JOBS=2 LOGIC=1 WALL=1 tools/rewrite_run.sh test_w PES6_PAD_NATIVE=1 &
 ```
+`WALL=1` (`PS2X_IOP_FRAME_CLOCK`, `PORT_PLAN.md` §5) è un'altra linea temporale: le sue run si confrontano solo fra
+loro. Non modificare `tools/rewrite_run.sh` mentre delle run lo stanno eseguendo: `sh` legge lo script a pezzi e le
+run ripartono a metà (successo il 12/12).
 
 Lo script ora prende le righe `[statehash]` ovunque siano nel log (una poteva seguire la riga non finita di un altro
 thread e veniva persa) e fallisce se ne manca una o ce n'è una doppia. `FAST=0`/`LOGIC=0` valgono spento, e i due

@@ -116,6 +116,21 @@ The following abbreviations are used in the tables. [F]
 | `1105C8` | SDK clock reader | 119, `1CDA00`, `2B0C50`, `netlib:…` | [F] Reads timer 2 COUNT/MODE with interrupts disabled. 100 sites are in `netlib`. | `MEM`, `RT` |
 | `110E58` | SDK clock conversion | 121, `1CDA00`, `2B0C50`, `2B1360` | [F] Converts the time result using integer arithmetic helpers. | Recompiled EE code |
 
+**Update 12/12 (Codex static census, spot-checked) [F]:** 149 EE-time reads in 94 functions: `110578` 6 callers,
+`1105C8` 119 sites in 80 functions (100 in `netlib`), direct T0 COUNT 23 sites in 7 functions, direct T1 COUNT 1.
+`10F420` is `DIntr`, not a clock; `1105C8` repeats the `110578` calculation with interrupts masked, and every caller
+converts through `110E58`. Uses in an offline match:
+- `0x3F0BD0` is the start timestamp of SDK timer entry 0 (pool of 128 × `0x40` at `3F0BC0`, initialised by `10FD30`;
+  `1108A0 @110910` stores the `110578` result). `110210`, `110080` and the interrupt handler `1102D0` use it to order and
+  fire alarms, so it drives decisions while the alarm is active. One route is `21CA90 @21CAC4 → DelayThread(1)`.
+- `1CDB60` (`Pes6FrameTimer_Measure`, T1) is not only profiling: `121180 @12125C` tests the measured value `≥ 2` and
+  sets `3FAE65`, which `1210E0 @121128` uses to choose `13EA20` or `13E310` for presentation.
+- Movie loops (`135840`, `1360F0`, `136710`, `136860`, `137690`, `137A50`) are bounded waits on T0.
+- Seeds: `netlib` seeds the game RNG at `376A98` from milliseconds (`841170`, `8415A0`) and a second LCG (`854790`,
+  `854FB0`); offline play does not reach them [I].
+- Recommendation [I]: a native clock replaces `1105C8` first (ticks at 147,456,000 Hz, `110E58` kept); `110578` stays
+  with the alarm comparator and interrupt until T2 is virtualised as a whole.
+
 [F] The display scheduler and profiling timers are distinct. The main frame wait polls a field counter, while `1CDB60` measures elapsed work.
 
 [I] Introduce a guest-time abstraction with field ticks, elapsed monotonic time and profiling time. In deterministic mode, derive it from the simulation scheduler. Preserve the observed ordering of clock reads and asynchronous completion before replacing the timers.

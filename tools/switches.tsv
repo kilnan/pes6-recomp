@@ -70,6 +70,7 @@ PES6_DISPLAY_FILL	prova	acceso (con PES6_OWN_TARGET e PES6_WIDE)	`=0`: la copia 
 PES6_EDGE_WATCH	diagnostica	spento	`=<dir>`: cerca picchi di sfarfallio sui bordi laterali dell'immagine, li logga e salva i primi come PNG.
 PES6_EDGE_WATCH_THR	diagnostica	6	Con PES6_EDGE_WATCH: soglia di blocchi cambiati per dichiarare un picco.
 PES6_EDGE_WATCH_VB	diagnostica	0	Con PES6_EDGE_WATCH: vblank da cui iniziare a guardare.
+PES6_FILE_PROBE	diagnostica	spento	`=1`: logga ogni lettura di file del gioco attraverso ADXF (apertura, settori, vblank di inizio e di fine, checksum dei dati caricati) e un riassunto all'uscita; `=2` anche ogni cambio di stato. Non cambia lo stato del gioco (docs/FILE_SERVICE_PLAN.md).
 PES6_FINAL	utente	spento	HUD della partita disegnato da noi alla risoluzione della finestra, immagine ingrandita con bicubico.
 PES6_FINAL_DUMP	diagnostica	spento	`=<dir>`: salva immagini di uscita final_<n>.png a mezza risoluzione (max 10 per run).
 PES6_FINAL_DUMP_EVERY	diagnostica	200	Con PES6_FINAL_DUMP: una ogni n immagini di uscita.
@@ -357,6 +358,7 @@ PS2X_IOP_BREAK	diagnostica	spento	`=<pc>[,...]`: breakpoint IOP che loggano quan
 PS2X_IOP_BREAK_MAX	diagnostica	20	Con PS2X_IOP_BREAK: colpi massimi loggati per indirizzo.
 PS2X_IOP_CHECK	diagnostica	spento	Verifica a ogni istruzione il ciclo minimo in cache dell'IOP contro la mappa.
 PS2X_IOP_EAGER_CYCLES	prova	spento	Torna a passare i cicli all'IOP a ogni checkpoint (vecchio percorso).
+PS2X_IOP_FRAME_CLOCK	diagnostica	spento	Solo con PS2X_DETERMINISTIC: «muro dei tempi», l'IOP non segue i cicli dell'EE ma gira tutto a ogni inizio di vblank (un periodo di vblank di cicli): una riscrittura più veloce dell'originale arriva allo stesso stato dell'IOP allo stesso vblank (docs/PORT_PLAN.md §5).
 PS2X_IOP_PROF	diagnostica	spento	Conta istruzioni IOP per pc e per thread, cicli idle e lavoro host.
 PS2X_IOP_STARVATION_RELIEF	prova	spento	Un thread IOP pronto senza CPU per 300k cicli ottiene un quanto anche contro priorità più alte.
 PS2X_IOP_TRACE	diagnostica	spento	Tabella dei thread IOP, registrazioni RPC, interrupt e DMA SPU2.

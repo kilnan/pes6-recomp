@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 442: utente 99, prova 91, diagnostica 229, interno 12, da rimuovere 11.
+Totale 444: utente 99, prova 91, diagnostica 231, interno 12, da rimuovere 11.
 
 ## utente (99)
 
@@ -214,7 +214,7 @@ Totale 442: utente 99, prova 91, diagnostica 229, interno 12, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (229)
+## diagnostica (231)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -239,6 +239,7 @@ Totale 442: utente 99, prova 91, diagnostica 229, interno 12, da rimuovere 11.
 | `PES6_EDGE_WATCH` | spento | `=<dir>`: cerca picchi di sfarfallio sui bordi laterali dell'immagine, li logga e salva i primi come PNG. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_THR` | 6 | Con PES6_EDGE_WATCH: soglia di blocchi cambiati per dichiarare un picco. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_VB` | 0 | Con PES6_EDGE_WATCH: vblank da cui iniziare a guardare. | `rt/gs/hw/gs_fast_interp.inl` |
+| `PES6_FILE_PROBE` | spento | `=1`: logga ogni lettura di file del gioco attraverso ADXF (apertura, settori, vblank di inizio e di fine, checksum dei dati caricati) e un riassunto all'uscita; `=2` anche ogni cambio di stato. Non cambia lo stato del gioco (docs/FILE_SERVICE_PLAN.md). | `recomp/runtime/pes6_fileprobe.cpp` |
 | `PES6_FINAL_DUMP` | spento | `=<dir>`: salva immagini di uscita final_<n>.png a mezza risoluzione (max 10 per run). | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_FINAL_DUMP_EVERY` | 200 | Con PES6_FINAL_DUMP: una ogni n immagini di uscita. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_FINAL_DUMP_FROM` | 0 | Con PES6_FINAL_DUMP: prima immagine di uscita da salvare. | `rt/gs/hw/gs_fast_interp.inl` |
@@ -394,6 +395,7 @@ Totale 442: utente 99, prova 91, diagnostica 229, interno 12, da rimuovere 11.
 | `PS2X_IOP_BREAK` | spento | `=<pc>[,...]`: breakpoint IOP che loggano quando vengono raggiunti. | `ps2xIOP/src/emulator/iop_emulator.cpp` |
 | `PS2X_IOP_BREAK_MAX` | 20 | Con PS2X_IOP_BREAK: colpi massimi loggati per indirizzo. | `ps2xIOP/src/emulator/iop_emulator.cpp` |
 | `PS2X_IOP_CHECK` | spento | Verifica a ogni istruzione il ciclo minimo in cache dell'IOP contro la mappa. | `ps2xIOP/src/emulator/iop_emulator.cpp` |
+| `PS2X_IOP_FRAME_CLOCK` | spento | Solo con PS2X_DETERMINISTIC: «muro dei tempi», l'IOP non segue i cicli dell'EE ma gira tutto a ogni inizio di vblank (un periodo di vblank di cicli): una riscrittura più veloce dell'originale arriva allo stesso stato dell'IOP allo stesso vblank (docs/PORT_PLAN.md §5). | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_IOP_PROF` | spento | Conta istruzioni IOP per pc e per thread, cicli idle e lavoro host. | `ps2xIOP/src/emulator/iop_emulator.cpp` |
 | `PS2X_IOP_TRACE` | spento | Tabella dei thread IOP, registrazioni RPC, interrupt e DMA SPU2. | `ps2xIOP/src/emulator/iop_emulator.cpp` (+3) |
 | `PS2X_IOP_TRACE_HW` | spento | Logga le scritture ai canali DMA e ai registri di trasferimento SPU2. | `ps2xIOP/src/emulator/core/iop_memory.cpp` |

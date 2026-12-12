@@ -90,17 +90,54 @@ lavoro che il renderer nativo toglie (pista A). Le funzioni pesanti mai citate (
 ## 5. I prossimi passi concreti
 
 1. **Copertura per esecuzione** (§4): fatto il 12/12, `FRAME_MAP.md` e `function_names.tsv`. Tutte le 551
-   funzioni sopra lo 0,1% hanno un nome; il tempo proprio in funzioni con nome passa dal 56% all'83,5% (circa 98%
-   col secondo giro). Prossimo gruppo di riscritture suggerito: l'animazione (`FRAME_MAP.md` §6).
+   funzioni sopra lo 0,1% hanno un nome; il tempo proprio in funzioni con nome passa dal 56% all'83,5%, e al 95,1%
+   col secondo giro (718 funzioni, `FRAME_MAP.md` §6b). Prossimo gruppo di riscritture suggerito: l'animazione (`FRAME_MAP.md` §6).
 2. **Il primo confine del censimento**: il pad, chiuso il 12/12 (`PAD.md`, `PES6_PAD_NATIVE`). È pista libera:
-   lo stesso codice di gioco con tempi diversi. Prossimi: memory card (44 siti; il comando 21 ora è capito, si può
-   ignorare) e CD/archivi (45 + 14 siti).
+   lo stesso codice di gioco con tempi diversi. Prossimi: memory card (44 siti, 43 già legati all'host; il comando
+   21 è una notifica senza effetto, e con `PES6_IOP_MODULES=min` MCSERV non si carica nemmeno) e CD/archivi
+   (45 + 14 siti): progetto in `FILE_SERVICE_PLAN.md` (12/12), taglio alle nove funzioni ADXF sotto i wrapper
+   `180FE0`–`181290`, prima le letture in blocco, streaming audio e filmati sul percorso di oggi.
    **Lezione per tutta la pista A [F]**: una sostituzione che non paga esattamente i cicli dell'EE dell'originale
    sposta l'intreccio con l'IOP, quindi i tempi del CD. Un caricamento finisce un frame dopo e la partita CPU contro
-   CPU prende un'altra strada (`PAD.md` §3). Per confrontare bit per bit il lavoro della pista A servirebbe un
-   **muro dei tempi**: nel modo deterministico, completamenti di IOP e CD legati al conteggio dei vblank (o a una
-   tabella registrata) e non ai cicli dell'EE. Senza, la verifica della pista A resta comportamentale: scene, stato
-   della partita, RAM del gioco fuori dall'audio.
+   CPU prende un'altra strada (`PAD.md` §3).
+   **Il muro dei tempi, fatto il 12/12 [F]** (`PS2X_IOP_FRAME_CLOCK=1`, solo con `PS2X_DETERMINISTIC`;
+   `tools/rewrite_run.sh … WALL=1`). I thread dell'IOP non seguono più i cicli dell'EE: girano tutti a ogni inizio di
+   vblank, per un periodo di vblank di cicli (il periodo è portato dall'evento, quindi un cambio di frequenza paga a
+   ogni frame la sua durata). Le RPC sincrone e la SIF DMA agiscono ancora subito, ma i thread dell'IOP le vedono al
+   vblank successivo. Lo stato dell'IOP a un vblank dipende quindi dal conteggio dei vblank e dalle richieste dell'EE
+   frame per frame, non da quanti cicli impiega il codice dell'EE fra una richiesta e l'altra.
+   - **Pad nativo, partita intera CPU contro CPU** (62.000 vblank, entrambe col muro): **IOP e scratchpad identici
+     in tutte le 1.237 impronte**, scene identiche al vblank. La RAM dell'EE differisce in 4 parole a vb3.000 e 6.500,
+     11 a vb30.000: l'istante di partenza del primo allarme dell'SDK (`0x3F0BD0`, voce 0 della tabella a `0x3F0BC0`,
+     scritto da `0x1108A0` con `0x110578`, che legge `T2_COUNT` a `0x10001000` più gli overflow; lo usa per esempio
+     `DelayThread(1)` nell'attesa della memory card `0x21CA90`; la copia nello stack a `0x1FEBF30`), due numeri di
+     bind RPC (`0x3FB6A4`,
+     `0x58C694`: `rpc_id` dato in ordine ai bind, il percorso nativo ne fa uno di più) e residui di stack morto.
+     Senza muro la stessa coppia divergeva al caricamento (`PAD.md` §3).
+   - **Senza l'interruttore nulla cambia**: la partita intera dà l'hash finale di riferimento (`45f4b3a4a4379e93` a
+     vb61950). Col muro è un'altra linea temporale (l'avvio slitta di un vblank): si confrontano run `WALL` solo con
+     run `WALL`. Due run col muro danno gli stessi hash.
+   - **Cosa il muro non copre [F]**: un cambio *dentro* l'IOP. Con `PES6_IOP_MODULES=min` (meno moduli, meno thread
+     IOP) lo stato audio dell'EE differisce da subito (CRI `0x374770`–`0x396590`, PCM `0x56xxxx`), e verso vb5.860 un
+     caricamento che aspetta l'audio finisce un frame prima: il generatore casuale (`0x376A98`) estrae a vb5.861
+     invece di 5.862 e la partita parte a vb6.433 invece di 6.432. Lo stesso per `PES6_AUDIO_CRI=native` (scene
+     diverse da vb136). Per questi tagli il confronto resta comportamentale, oppure va reso identico anche il tempo
+     dei thread audio dell'IOP.
+   - Limiti noti (revisione indipendente con Codex): un turbo dei caricamenti (`PES6_LOAD_TURBO`) cambia frequenza
+     su un timeout dell'host, quindi va spento nei confronti; `PS2X_REALTIME` disattiva il muro; il controllo
+     `PS2X_EE_FAST_CHECK` ignora il muro. Nell'IOP un callback può far sforare di poco il budget di un passo e lo
+     sforamento non è scalato dal passo successivo (già prima del muro, `iop_emulator.cpp` `runCycles`).
+   Conseguenza per la pista A: una sostituzione lato EE (pad, card, file, CD) si verifica ora bit per bit su una
+   partita intera, salvo le letture del timer, i numeri di sequenza e lo stack morto.
+   **Chi legge il tempo dell'EE** (censimento Codex, `BOUNDARY_CENSUS.md` §2.2, aggiornamento 12/12): 149 letture in
+   94 funzioni, quasi tutte nella rete (`netlib`). Nella partita offline contano tre cose: gli allarmi dell'SDK
+   (`DelayThread`, decisioni vere finché l'allarme è attivo), i filmati (attese col timer 0) e soprattutto
+   **`Pes6FrameTimer_Measure` `0x1CDB60`**: misura col timer 1 il lavoro del frame, e `0x121180` (`@12125C`, se ≥ 2)
+   cambia il percorso di presentazione (`0x3FAE65`, poi `0x1210E0` sceglie `0x13EA20` o `0x13E310`) [F]. È il punto
+   in cui la velocità dell'EE può cambiare il gioco anche col muro: una riscrittura che rende un frame più veloce o
+   più lento può spostare quella scelta. Misurato: in una partita intera CPU contro CPU (LOGIC) e in 8.000 vblank col
+   VU1 il flag `0x3FAE65` non cambia mai, quindi oggi non succede. Per un orologio nativo il punto stretto è `0x1105C8` (119 chiamate), non
+   `0x110578` (va tenuto insieme al comparatore e all'interrupt degli allarmi).
 3. **Classi d'azione**: verificare dal vivo, con le run veloci, i nomi proposti in `GAME_PLAYERS.md` §11 (un
    campionamento per tick insieme agli eventi della palla); poi riscrivere le classi più frequenti (7, 24, 253, 43).
 4. **Regole**: i falli in area e i cartellini, con una partita che li produca (`GAME_RULES.md` §9).

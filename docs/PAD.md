@@ -70,6 +70,11 @@ la stessa run senza interruttore:
   in un altro modo (la schermata dopo la partita arriva a vb53029 invece di 52530). La catena è quella dell'audio: meno cicli sull'EE, un intreccio
   diverso con l'IOP, tempi del CD diversi, un caricamento che chiude un frame più tardi. Nella run da 12.000 vblank
   nessun caricamento era caduto a cavallo di un frame.
+- **Col muro dei tempi** (`PS2X_IOP_FRAME_CLOCK`, `PORT_PLAN.md` §5, 12/12): la stessa partita intera, con e senza
+  pad nativo, resta **la stessa partita**. IOP e scratchpad identici in tutte le 1.237 impronte, scene identiche al
+  vblank; nella RAM dell'EE restano solo l'istante di partenza di un allarme dell'SDK (`0x3F0BD0`, letto dal timer 2, e la sua copia nello stack), due numeri
+  di bind RPC (`0x3FB6A4`, `0x58C694`) e stack morto. Il pad nativo è quindi verificato bit per bit su una partita
+  intera, nel modo col muro.
 - **Senza interruttore**: il binario nuovo dà gli stessi 239 hash del binario di prima delle modifiche, su 12.000
   vblank. Sulla partita intera dà lo stesso hash finale della partita di riferimento del mattino
   (`45f4b3a4a4379e93` a vb61950).

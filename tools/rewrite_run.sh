@@ -18,6 +18,10 @@
 #            reads back from the GS and what it makes of them. XCMP=1 (in both runs of a comparison across profiles)
 #            hands the game zeros for every read-back (PS2X_GS_READBACK_ZERO), so the whole EE RAM can be compared.
 # The final acceptance of a change stays a run with the VU1 (plain or FAST) compared without exclusions.
+#   WALL=1   (with any profile) the timing wall (PS2X_IOP_FRAME_CLOCK, docs/PORT_PLAN.md §5): the IOP runs once per vblank
+#            start instead of following the EE's cycles, so a change that makes EE code faster or slower (a native
+#            replacement of an SDK boundary) still meets the same IOP state at the same vblank. Compare WALL runs only
+#            with WALL runs: it is another timeline than the plain one.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NAME="$1"; [ -n "$NAME" ] || { echo "usage: $0 <name> [NAME=value ...]"; exit 2; }
 shift
@@ -73,6 +77,7 @@ on "$LOGIC" && export PS2X_UNPACED=1 PS2X_VU1_OFF=1 PS2X_GS_NO_UPLOAD=1 PES6_SPI
 # XCMP=1: the run is compared with a run of another profile (LOGIC against a run with the VU1): every GS read-back
 # gives zeros, in both runs. Not needed between two runs of the same profile.
 on "$XCMP" && export PS2X_GS_READBACK_ZERO=1
+on "$WALL" && export PS2X_IOP_FRAME_CLOCK=1
 for kv in "$@"; do export "$kv"; done
 start=$(date +%s)
 # own process group, killed whole after T seconds

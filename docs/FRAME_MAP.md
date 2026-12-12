@@ -14,8 +14,9 @@ dall'alto. Viene da un campionamento e dal codice, non da ipotesi. È il punto 1
   cinque chiamate del §2. Le quattro funzioni del tick di partita (`0x271E40`, `0x271DB0`, `0x271BA0`, `0x271080`)
   le ho lette io.
 - **Copertura per nome**: il tempo proprio del codice del gioco passa in funzioni con un nome nel progetto. Prima di
-  questo lavoro era il **56%**, dopo il primo giro è l'**83,5%**: tutte le 551 funzioni sopra lo 0,1% inclusivo hanno
-  un nome. Le 400 funzioni ancora senza nome con più tempo proprio porterebbero la copertura a circa il 98%: §7.
+  questo lavoro era il **56%**, dopo il primo giro l'**83,5%** (tutte le 551 funzioni sopra lo 0,1% inclusivo hanno
+  un nome), dopo il secondo giro (12/12 sera, le 400 funzioni senza nome con più tempo proprio) il **95,1%**:
+  718 funzioni in `function_names.tsv`, 499 [F] e 218 [I].
 
 I nomi `Pes6<Area>_<Verbo>` sono descrittivi, non simboli originali. SDK, CRI e zlib portano il nome della
 libreria. **[F]** = letto nel codice, **[I]** = dedotto.
@@ -151,13 +152,35 @@ matrici gerarchiche. Lo specchiamento passa da `0x131D40 → 0x132280 → 0x1322
 procedurali dello sguardo (`0x278610 → 0x27A2A0 → 0x279920 / 0x278C30`) e i morph ausiliari
 (`0x1B36A0 → 0x1B3820`) [I]. Questo blocco è il candidato naturale per il prossimo gruppo di riscritture.
 
+## 6b. Il secondo giro: meccanismi trovati (12/12 sera)
+
+Tre lotti Codex (gpt-6.3-astra, sforzo medio) sulle 400 funzioni senza nome con più tempo proprio. Verifiche a
+campione: adler32 `0x125840` (costanti 5552 e 0xFFF1), i gruppi di flussi a `0x588DB0` in `0x252880`, i 10 record
+di evento da `0x40` a `0xCB5F20` in `0x30FE30`, la tabella SJ a `0x391448`. **Correzione al primo giro [F]**:
+`0x177688` è `SJRBF_UngetChunk` (posto +28 della tabella SJ), non `PutChunk` (+32 = `0x1774B8`).
+- **Suoni e telecronaca della partita [F/I]**: `0x271DB0 → 0x255EF0 → 0x305F60` fa girare uno scheduler di
+  callback (nodi con la callback a `+0`, il contesto a `+0x18`); `0x342570` lo invoca e svuota la coda `0x332E70`.
+  Le callback `0x2FEC10`–`0x3030B0` e `0x31xxxx`–`0x34xxxx` sorvegliano gli eventi della partita (rimesse, angoli,
+  cambi di giocatore, recuperi palla, pressione sul portatore) e creano lavori sonori. La storia degli eventi è a
+  `0xCB5F20` (record da 64 byte: tipo `+4`, giocatore `+8`, posizione `+0x10/18`, tick `+0x1C`; il tick della
+  partita è `0x591DC4`). I suoni effettivi sono ancora da verificare dal vivo.
+- **Replay [F/I]**: `0x9B4D70` registra un anello di 300 frame da `0x354` byte, `0x9B5820` lo azzera; `0xBC71E0`
+  cattura i momenti nei sei posti a `0xCBD390`.
+- **Storia dell'input [F/I]**: `0x9A3210`/`0x9A3110` avanzano e riavvolgono un anello di istantanee del pad virtuale
+  da `0xC0` byte; `0x9A3520` decide se il tick normale della partita gira.
+- **Rete della porta [F]**: `0x9A7240` simula 239 nodi (`0x9A84B0` smorza, `0x9A8670` molle a coppie, `0x9A7910`
+  integra, `0x9AB6D0` ripristina la mesh).
+- **HUD [F]**: i componenti si registrano a `0xCCD08C + id×32` (`0xC88EC0`), il task `0xC8ADB0` li chiama; le
+  dissolvenze condivise sono `0x2D5870`/`0x2D58A0`/`0x2D5850`.
+- **Audio e CRI [F]**: `0x250740` aggiorna gli inviluppi di 8 canali; quattro posti di flusso a `0x5850E0`;
+  `adxt_ExecHndl` (`0x169CF8`) smista gli stati di riproduzione.
+- **Altro**: allocazione della VRAM (`0x149E40`, `0x14A380`, `0x14A410`), effetti dello stadio (`0x2D70D0`,
+  `0x18C090`), l'input dei menu per 8 controller (`0x1BC8D0`), l'inseguimento difensivo delle azioni 22/23
+  (`0xA2D930`, `0xA31D20`, `0xA327E0`).
+
 ## 7. Cosa resta
 
-- **Secondo giro di nomi**: le 400 funzioni senza nome con più tempo proprio (in maggioranza foglie: matematica,
-  copie, decodificatori, emettitori di pacchetti), circa 0,05% l'una. I tre lotti Codex sono pronti ma il 12/12 si
-  sono fermati al limite d'uso del piano. Il contesto si rigenera con l'elenco ordinato per tempo proprio; i risultati
-  vanno in coda a `function_names.tsv` dopo le verifiche a campione.
-- **I nomi [I]** (77 su 314 nel primo giro) vanno confermati dal vivo o leggendo i chiamanti.
+- **I nomi [I]** (218 su 718) vanno confermati dal vivo o leggendo i chiamanti.
 - **Le radici spezzate dell'albero** si possono ricomporre solo con un campionamento che segua i cambi di thread
   dell'EE, oppure con un contatore nel dispatch (`PES6_RANGE_TRACE`).
 
