@@ -4,6 +4,7 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
+#include "Stubs/Pad.h"
 
 #include <algorithm>
 #include <cmath>
@@ -44,6 +45,7 @@ namespace pes6
         struct Poke { uint64_t from, to; uint32_t addr; char size; double value; };
         Poke g_pokes[16];
         int g_pokeCount = 0;
+        bool g_replaySkip = false; // PES6_REPLAY_SKIP
 
         void applyPokes(uint8_t *ram, uint64_t vb)
         {
@@ -80,6 +82,33 @@ namespace pes6
         {
             ++g_frame;
             const uint64_t realVb = rt->eeScheduler().currentVSyncTick();
+            // PES6_REPLAY_SKIP=1 (study runs, CPU vs CPU): after a goal the replay viewer (match state 0xCBBDE0: level 0 = 4,
+            // level 1 = 12, level 2 = 2) waits for START, which no script can time; press START (pad 0) for 6 vblanks
+            // every 60 while it is open. START in play would open the pause menu, so only there.
+            if (g_replaySkip)
+            {
+                static bool pressing = false;
+                static uint64_t until = 0, next = 0;
+                const bool viewer = rdram[0xCBBDE0u] == 4u && rdram[0xCBBDE1u] == 12u && rdram[0xCBBDE2u] == 2u;
+                // the half-time screen, (4, 12, 1, 8) (docs/GAME_RULES.md §8), at half time and at full time: it waits for START too
+                const bool halfTime = rdram[0xCBBDE0u] == 4u && rdram[0xCBBDE1u] == 12u && rdram[0xCBBDE2u] == 1u &&
+                                      rdram[0xCBBDE3u] == 8u;
+                if (pressing && realVb >= until)
+                {
+                    ps2_stubs::clearPadOverrideState();
+                    pressing = false;
+                    next = realVb + 54u;
+                }
+                else if (!pressing && (viewer || halfTime) && realVb >= next)
+                {
+                    const unsigned bit = 3u; // START in both (half time: seen live, CROSS and CIRCLE do nothing there)
+                    ps2_stubs::setPadOverrideStateFor(0, 0, static_cast<uint16_t>(~(1u << bit)), 0x80u, 0x80u, 0x80u, 0x80u);
+                    pressing = true;
+                    until = realVb + 6u;
+                    std::fprintf(stderr, "[pes6:state] %s: vb%llu %s\n", viewer ? "replay viewer" : "half time",
+                                 (unsigned long long)realVb, "START");
+                }
+            }
             if (g_matchStart == 0u && rd32(rdram, 0x00510FD0u) == 8u)
             {
                 g_matchStart = g_frame;
@@ -338,7 +367,8 @@ namespace pes6
                 pos = end + 1;
             }
         }
-        if (!g_json.is_open() && g_ramDir.empty() && g_logTo == 0u && g_pokeCount == 0)
+        g_replaySkip = std::getenv("PES6_REPLAY_SKIP") != nullptr;
+        if (!g_json.is_open() && g_ramDir.empty() && g_logTo == 0u && g_pokeCount == 0 && !g_replaySkip)
             return;
         if (!runtime.hasFunction(0x001210E0u))
         {

@@ -4,7 +4,7 @@
 // 2. pes6_web.js (Emscripten, main() in a pthread, WasmFS OPFS backend at /opfs) is started.
 // 3. Each animation frame: the latest GS picture is copied from shared memory to the canvas, and the keyboard and
 //    gamepad state is written into shared memory for the pad.
-// Development: ?iso=<url> fetches the ISO from the server instead of the file picker; ?env=NAME=VALUE,... passes
+// ?iso=<url> (or <html data-iso="url">) fetches the ISO from the server instead of the file picker; ?env=NAME=VALUE,... passes
 // runtime options.
 'use strict';
 
@@ -392,7 +392,7 @@ async function init() {
     log('stored ISO removed (memory card kept)');
     $('start').disabled = true; $('forget').disabled = true;
   });
-  const url = params.get('iso');
+  const url = params.get('iso') || document.documentElement.dataset.iso; // a hosted copy may name its ISO on <html data-iso>
   if (url && !ready) {
     try {
       const r = await fetch(url);

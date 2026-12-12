@@ -194,6 +194,7 @@ PES6_PROBE_EVERY	diagnostica	spento	Con PES6_PROBE: ogni n chiamate stampa anche
 PES6_PROBE_MAX	diagnostica	6	Con PES6_PROBE: numero massimo di chiamate loggate.
 PES6_RANGE_TRACE	diagnostica	spento	`=<lo>-<hi>` (hex): conta ogni dispatch in quell'intervallo di indirizzi.
 PES6_RENDERER	utente	spento	`own:players[:msaa][:shadows][:stadium][:scene][:grain]`: giocatori e scena dal nostro renderer.
+PES6_REPLAY_SKIP	diagnostica	spento	Run di studio: preme START (pad 0) per 6 vblank ogni 60 mentre la partita è nel visore del replay (4, 12, 2) o nella schermata di fine periodo (4, 12, 1, 8), così le run CPU contro CPU arrivano a fine partita (docs/GAME_RULES.md §7, §8).
 PES6_REWRITE	prova	spento	Fase 4 (docs/REWRITE.md): le funzioni del gioco riscritte a mano in C++ (recomp/game) girano al posto di quelle ricompilate: `all`, un gruppo (`camera`; `aiclassic` = la variante "AI classica, decifrata": tutti i gruppi leggibili dell'AI, aipos + aiteam + aidec + aibhv, docs/GAME_AI.md) o indirizzi esadecimali separati da virgole; stato e tempo emulato identici (port_check).
 PES6_REWRITE_DIFFS	diagnostica	20	Con PES6_REWRITE_VERIFY: quante righe [rewrite:diff] scrivere al massimo.
 PES6_REWRITE_EVERY	diagnostica	1000	Con PES6_REWRITE/_VERIFY: una riga [rewrite] di contatori per funzione ogni n vblank (e sempre a fine run).
@@ -214,6 +215,9 @@ PES6_SCENE_VBLANKS	diagnostica	250	Con PES6_SCENE: quanti vblank registrare.
 PES6_SKIN_DBG	diagnostica	spento	A fine run stampa le parti trasformate su GPU per tipo, kernel e formato.
 PES6_SKIP_ENTRANCE	diagnostica	spento	Salta l'ingresso in campo come se si premesse Croce (usato con gli script pad).
 PES6_SKIP_INTRO	utente	spento	`1` risponde al dialogo PAL e accorcia i loghi fino al titolo; `title` arriva al menu. Con tutti e due il filmato introduttivo (PES6_MOVIES=mac) si salta e, con PES6_LOAD_TURBO, il turbo vale anche nel dialogo PAL e aspetta 8 s (non 2) nella scena 2 prima di decidere che aspetta il giocatore.
+PES6_SPIN_LOG	diagnostica	spento	Con PES6_SPIN_SKIP: `=<vb>`: fino a quel vblank logga ogni cambio del contatore e ogni salto (cicli, limiti) ([pes6:spinlog]).
+PES6_SPIN_MARGIN	diagnostica	1	Con PES6_SPIN_SKIP: giri lasciati girare normalmente prima del limite (un numero enorme = nessun salto, per le prove).
+PES6_SPIN_SKIP	diagnostica	spento	Run veloci (docs/SPEED.md §4): nell'attesa del frame del main loop (0x13E5C8, legge il contatore dei vblank con 0x14AAA0) i giri da 40 cicli che resterebbero tutti sul percorso veloce dei checkpoint diventano cicli aggiunti in blocco; stesso stato ciclo per ciclo (statehash identico, "more" compreso). In LOGIC di tools/rewrite_run.sh; non con PS2X_VU1_THREAD.
 PES6_STATE_ALL	diagnostica	spento	Con PES6_STATE_DUMP: anche fuori dalla scena di partita.
 PES6_STATE_DUMP	diagnostica	spento	`=<file>`: una riga JSON per frame con scena, punteggio, giocatori, palla, camera.
 PES6_STATE_EVERY	diagnostica	1	Con PES6_STATE_DUMP: solo un frame ogni n.
@@ -240,6 +244,7 @@ PES6_UNIT_EVERY	diagnostica	16	Con PES6_UNIT_CAPTURE: una chiamata su n.
 PES6_UNIT_FROM_VB	diagnostica	0	Con PES6_UNIT_CAPTURE: non prima di questo vblank.
 PES6_UNIT_MAX	diagnostica	400	Con PES6_UNIT_CAPTURE: campioni al massimo per funzione.
 PES6_WATCH_MEM	diagnostica	spento	`=<addr hex>`: riporta tra quali dispatch cambia quella parola (serve PES6_RANGE_TRACE).
+PES6_WEB_AUDIO	interno	spento	Versione web: la pagina chiede l'audio, il gioco apre gli speaker e la pompa audio della pagina li legge (pes6WebAudioPull, docs/WEB_PORT.md).
 PES6_WIDE	utente	spento	Partita larga (16:9 o PES6_WIDE_ASPECT; richiede PES6_OWN_TARGET): dal 30/11 la vista larga la fa la proiezione del gioco (PES6_WIDE_SOURCE).
 PES6_WIDE_ASPECT	utente	16:9	Formato della partita larga: `16:9` (default), `16:10`, `auto`, `<w>:<h>` o un rapporto.
 PES6_WIDE_CULL	prova	acceso	`=0`: nessun allargamento del culling oltre l'immagine (via vecchia: culling 4:3; alla fonte: senza margine).
@@ -311,8 +316,10 @@ PS2X_GS_METAL_INPASS_BARRIER	prova	spento	Esperimento: barriere dentro la passat
 PS2X_GS_METAL_REF	prova	spento	Usa lo shader della sessione 35 come renderer principale (interruttore di ripiego).
 PS2X_GS_METAL_TIMING	diagnostica	spento	Tempi per command buffer (coda, GPU, completamento, attese) ogni 2 s.
 PS2X_GS_NODRAIN_FINISH	prova	spento	Renderer software: FINISH non aspetta il rasterizzatore (cambiava alcuni frame).
+PS2X_GS_NO_UPLOAD	diagnostica	spento	I trasferimenti host→GS avanzano senza scrivere pixel nella memoria locale; con PS2X_VU1_OFF stato del gioco identico (docs/SPEED.md §3).
 PS2X_GS_OPSTATS	diagnostica	spento (play.sh: fps)	Statistiche del GS (immagini/s, primitive); `fps` solo frame e primitive senza costo.
 PS2X_GS_PASSLOG	diagnostica	spento	`=<ogni>`: logga le primitive grandi verso FBP 0 in un frame ogni n (epoca schermo nero).
+PS2X_GS_READBACK_ZERO	diagnostica	spento	Ogni rilettura di immagini dal GS (VIF1 GS→EE) dà zeri: in entrambe le run di un confronto tra profili (con e senza VU1) il gioco calcola dagli stessi dati e la RAM si confronta intera (XCMP=1 di tools/rewrite_run.sh, docs/SPEED.md §3).
 PS2X_GS_RECORD	diagnostica	spento	`=<file>`: registra i comandi GS in una traccia per il replay (gs_replay).
 PS2X_GS_RECORD_CHECK	diagnostica	0	`=<n>`: nella traccia anche un hash della memoria locale ogni n chiamate (lento).
 PS2X_GS_RECORD_DUMP_AT	diagnostica	spento	`=<chiamata>` o `all`: scrive la memoria locale dopo quella chiamata in <trace>.call<N>.vram.
@@ -362,6 +369,7 @@ PS2X_MULTITAP	utente	both	Multitap emulati: `both`, `1`, `2`, `none`.
 PS2X_NEURAL4_MODEL	interno	spento	Percorso del modello x4 del filtro `neural4`; lo impostano launcher e play.sh.
 PS2X_NEURAL_MODEL	interno	spento	Percorso del modello x2 del filtro `neural`; lo impostano launcher e play.sh da PES6_NEURAL_SIZE.
 PS2X_NEURAL_UNITS	prova	ane	Unità Core ML per il filtro neurale: `ane`, `all`, `gpu`, `cpu`.
+PS2X_PACING_MAX_LAG_MS	interno	spento	`=<ms>`: oltre quel ritardo sull'orologio il debito di vblank viene lasciato cadere invece di recuperarlo di corsa (la pagina web imposta 100: scheda nascosta, Mac in stop).
 PS2X_PACING_STATS	diagnostica	spento	Ogni 2 s quanto tempo dorme lo scheduler perché il gioco è avanti sull'orologio.
 PS2X_PAD_CONNECT	diagnostica	spento	`=<pos>[,...]`: in headless, posizioni pad collegate oltre a quelle dello script.
 PS2X_PAD_DEADZONE	utente	0.12	Zona morta delle levette.
@@ -388,6 +396,8 @@ PS2X_SPU2_TRACE	diagnostica	spento	Traccia della SPU2.
 PS2X_SPU2_TRACE_REGS	diagnostica	spento	Traccia degli accessi ai registri SPU2.
 PS2X_STATE_DUMP_AT	diagnostica	spento	`=<vblank>[,...]`: scrive ee_ram_<vblank>.bin nella cartella di lavoro.
 PS2X_STATE_HASH_EVERY	diagnostica	spento	`=<n>`: una riga statehash ogni n vblank (confronto tra run).
+PS2X_STATE_HASH_SKIP	diagnostica	spento	`=<inizio hex>:<lunghezza hex>[,...]`: l'hash ee di [statehash] vede quelle zone della RAM come zeri; una zona non valida ferma la run (docs/SPEED.md §3).
+PS2X_UNPACED	diagnostica	spento	Solo con PS2X_DETERMINISTIC: lo scheduler non aspetta l'orologio dell'host (né gli eventi dovuti né il gioco in attesa), la run headless va veloce quanto l'host; stesso stato del gioco (docs/SPEED.md §2).
 PS2X_VBLANK_HZ	utente	60 (app: 50; play.sh: auto)	Frequenza dei vblank: numero 10..120 o `auto` (segue PAL 50 / NTSC 59,94 del gioco).
 PS2X_VIF_LOG	diagnostica	spento	`=<da>,<a>`: logga ogni UNPACK VIF1 nella finestra di vblank.
 PS2X_VIF_TRACE_DIRECT	diagnostica	spento	Traccia dei trasferimenti DIRECT del VIF1 (epoca schermo nero).
@@ -407,6 +417,7 @@ PS2X_VU1_JR_HAZARD	da rimuovere	spento	JR/JALR rileggono il VI vecchio come i br
 PS2X_VU1_KICKDUMP	diagnostica	spento	Dump dei pacchetti XGKICK del VU1 (epoca schermo nero; forza l'interprete originale).
 PS2X_VU1_MODE	utente	accurate (app: fast)	`fast` stesso risultato con meno lavoro, `accurate`, `ab` alterna i due e misura.
 PS2X_VU1_NO_BRANCH_HAZARD	da rimuovere	spento	I branch condizionali leggono il VI corrente (esperimento); bug chiuso.
+PS2X_VU1_OFF	diagnostica	spento	Nessun microprogramma VU1 gira e il VIF1 non scrive la memoria VU1: niente 3D, stato del gioco identico tranne l'immagine riletta dal GS (docs/SPEED.md §3; LOGIC di tools/rewrite_run.sh).
 PS2X_VU1_PROGDUMP	diagnostica	spento	`=<file>,<da>,<a>[,<pc>...]`: registra stato e memoria VU1 prima e dopo ogni programma.
 PS2X_VU1_PROGSTATS	diagnostica	spento	`=<ogni>`: conta i run VU1 per pc d'ingresso e MSCAL/MSCNT, stampa ogni n.
 PS2X_VU1_THREAD	utente	spento (app: 1)	VIF1/VU1/GS su un secondo thread (risultato identico).

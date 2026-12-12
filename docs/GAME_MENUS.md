@@ -642,3 +642,33 @@ Run headless deterministiche (`work/menus_cam/run.sh`, card = copia di `work/opt
 - "Super wide" solo in inglese (le altre lingue del disco: stessa parola); in pausa la nostra camera parte quando il
   gioco ricalcola la vista (anteprima con `0x200080`), non è stata guardata dal nostro renderer (la pausa sopra il 3D
   passa dal presentatore: foto solo dal GS emulato, stessi pacchetti).
+
+## 12. Il flusso dei menu fuori dalla partita (12/12, primo giro)
+
+Run headless deterministiche (`tools/rewrite_run.sh`, build `work/harness-build-aistudy`), script del pad con il
+percorso fino alla partita (`mc_to_match_noentrance.txt`) e un giro del menu principale; `PS2X_WATCH_CHANGES`,
+`PES6_STATE_RAMDUMP` (diff tra dump dopo ogni DOWN), `PES6_WATCH_MEM` + `PES6_RANGE_TRACE`, foto del GS ogni 25-50
+vblank.
+
+- **Lo smistatore di `select.ovl`** `0x931A70` (`Pes6SelectMenu_Update`) salta su una delle 15 funzioni secondo
+  la **fase** s16 `0x53C302` [F codice]. Non è la pagina del menu principale: è la fase del flusso verso la partita.
+  Visti dal vivo [F]:
+
+  | Fase `0x53C302` | Quando | Schermata |
+  |---|---|---|
+  | 0 | dal title fino alla conferma di "Exhibition" | tutto l'albero dei menu: menu principale, MODE SELECT, i sottomenu di Master League, Allenamento, Edit (foto) |
+  | 1 | 1 vblank (vb2410) | passaggio |
+  | 5 | vb2411-3461 | **Select Team** (casa/ospiti, continenti, club) |
+  | 3 | da vb3461 | **impostazioni della partita** (formazioni, "Match Start", Simple/Auto/Manual Settings) |
+
+  La metà bassa della parola (`0x53C300`) è una sotto-fase (1, 2, 4, 7 visti) [?].
+- **Il menu principale** (MATCH, MASTER LEAGUE, LEAGUE, CUP, TRAINING, EDIT, OPTIONS, INTERNATIONAL CHALLENGE, RANDOM
+  SELECTION MATCH, NETWORK): **cursore in `0x3E9A8C`** (u32, 0 = MATCH ... 9 = NETWORK) [F: diff di 5 dump con
+  DOWN, DOWN, DOWN, UP → 0, 1, 2, 3, 2]. Nessun accesso statico a quell'indirizzo: è un campo di un oggetto lista. Lo
+  scrive `0x23F240` (main, una lista generica [I]) chiamata da `select.ovl` con ra `0x9340DC`, dentro **`0x933F40`**,
+  che è quindi il gestore della fase 0 [I: è anche il primo salto dello smistatore].
+- **Scene**: menu = scena 4 (`select.ovl`), Edit = scena 6 (cambio a vb4757 entrando in Edit) [F scene log].
+- TRIANGLE non riporta sempre al menu principale: dal MODE SELECT della Master League resta lì (giro del menu).
+
+Aperti: la tabella delle 15 fasi completa (quale funzione per quale fase), come una voce del menu principale porta
+alla sua schermata, dove finiscono le squadre scelte in Select Team.

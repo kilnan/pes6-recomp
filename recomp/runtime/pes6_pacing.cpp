@@ -49,6 +49,108 @@ namespace pes6
         }
     }
 
+    // PES6_SPIN_SKIP=1 (fast checks, docs/SPEED.md §4): the main loop's frame wait (0x13E5C8..0x13E680) calls 0x14AAA0
+    // (the vblank counter, gp-relative, raised by the vblank interrupt) again and again until it moves. Every lap is
+    // the same: the call's checkpoint, the counter read, the back edge's checkpoint. While all of a lap's checkpoints
+    // stay on the fast path (below the next deadline, the IOP/timer limit and the end of the thread's slice, nothing
+    // pending), a lap changes nothing but the EE cycle count. So when the same call site reads the same counter twice
+    // in a row, 40 cycles apart both times (the lap's cost, nothing else ran) and below the fast-path limit seen at the
+    // call before, the laps that would still all stay on the fast path are added as cycles at once; the last ones run
+    // normally and reach the deadline exactly where they would have. Same guest state, cycle for cycle (statehash,
+    // docs/SPEED.md). Not meant for runs where another host thread posts guest events (PS2X_VU1_THREAD): there the
+    // lap at which such an event is seen depends on host timing anyway.
+    void installSpinSkip(PS2Runtime &runtime)
+    {
+        const char *e = std::getenv("PES6_SPIN_SKIP");
+        if (!e || !*e || std::strcmp(e, "0") == 0)
+            return;
+        static PS2Runtime::RecompiledFunction s_orig = runtime.lookupFunction(0x0014AAA0u);
+        runtime.replaceFunction(0x0014AAA0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            s_orig(rdram, ctx, rt);
+            struct Last
+            {
+                uint32_t ra = 0u, v = 0u;
+                uint64_t cycle = 0u, lap = 0u;
+                uint64_t limit = 0u; // fast-path limit seen at this call (0: not on the fast path)
+                bool trusted = false; // lap measured entirely on the fast path
+            };
+            static Last last;
+            static uint64_t s_skipped = 0u, s_laps = 0u, s_calls = 0u;
+            const uint32_t ra = GPR_U32(ctx, 31), v = GPR_U32(ctx, 2);
+            bool spinning = false;
+            if (ra == 0x0013E610u) // beq s0, v0: wait for the counter to move
+                spinning = GPR_U64(ctx, 16) == GPR_U64(ctx, 2);
+            else if (ra == 0x0013E630u || ra == 0x0013E660u) // (counter - last frame) < interval, sltu on the sign-extended difference
+            {
+                uint32_t lastFrame;
+                std::memcpy(&lastFrame, rdram + 0x004FDC14u, 4);
+                const uint64_t diff = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(v - lastFrame)));
+                spinning = diff < static_cast<uint64_t>(rdram[0x004FDC11u]);
+            }
+            Ps2xCheckpointFast &k = g_ps2xCheckpointFast;
+            static const uint64_t s_logTo = std::getenv("PES6_SPIN_LOG") ? std::strtoull(std::getenv("PES6_SPIN_LOG"), nullptr, 10) : 0u;
+            if (s_logTo != 0u && k.eeCycle != nullptr && v != last.v && rt->eeScheduler().currentVSyncTick() < s_logTo)
+                std::fprintf(stderr, "[pes6:spinlog] vb%llu ra %x v %x spinning %d cycle %llu fastLimit %llu sliceEnd %llu next %llu\n",
+                             (unsigned long long)rt->eeScheduler().currentVSyncTick(), ra, v, spinning ? 1 : 0, (unsigned long long)*k.eeCycle,
+                             (unsigned long long)k.fastLimit, (unsigned long long)*k.sliceEnd, (unsigned long long)k.nextDeadline->load());
+            if (!spinning || k.eeCycle == nullptr)
+            {
+                last = Last{};
+                return;
+            }
+            ++s_calls;
+            uint64_t now = *k.eeCycle;
+            const uint64_t lap = (last.ra == ra && last.v == v && now > last.cycle) ? now - last.cycle : 0u;
+            // a lap counts only if it ran below the limit seen at the previous call: a lap that crossed a limit, or
+            // came back through the scheduler after an event (8 cycles more), went through the slow path
+            const bool trusted = lap != 0u && last.limit != 0u && now < last.limit;
+            uint64_t limit = 0u;
+            const uint32_t *gifStat = g_ps2xGifStatFastSlot;
+            if (k.leaf && !k.realtime && gifStat != nullptr && (*gifStat & 0x1F000000u) == 0u &&
+                !k.pending->load(std::memory_order_acquire) && !k.stop->load(std::memory_order_acquire))
+            {
+                limit = std::min(k.fastLimit, *k.sliceEnd);
+                const uint64_t nextEvent = k.nextDeadline->load(std::memory_order_acquire);
+                if (nextEvent != 0u)
+                    limit = std::min(limit, nextEvent);
+                if (limit <= now)
+                    limit = 0u;
+            }
+            // the lap of this loop in this build: 8 cycles for the call's checkpoint (EeScheduler::kGuestDispatchCycles)
+            // and 32 for the back edge's (eeCheckpointDue's default). Anything else means something ran in between (an
+            // interrupt handler, another thread, the scheduler): no skip
+            constexpr uint64_t kLap = 40u;
+            if (trusted && last.trusted && lap == kLap && last.lap == kLap && limit != 0u)
+            {
+                // every checkpoint of the laps added must be below the limit: the last one is at now + laps * lap
+                uint64_t laps = (limit - now - 1u) / lap;
+                static const uint64_t margin = std::getenv("PES6_SPIN_MARGIN") ? std::strtoull(std::getenv("PES6_SPIN_MARGIN"), nullptr, 10) : 1u;
+                laps = laps > margin ? laps - margin : 0u; // laps of margin, run normally (PES6_SPIN_MARGIN, default 1; huge = no skip)
+                if (s_logTo != 0u && rt->eeScheduler().currentVSyncTick() < s_logTo)
+                    std::fprintf(stderr, "[pes6:spinlog]   skip at %llu lap %llu laps %llu limit %llu\n", (unsigned long long)now,
+                                 (unsigned long long)lap, (unsigned long long)laps, (unsigned long long)limit);
+                if (laps != 0u)
+                {
+                    *k.eeCycle = now + laps * lap;
+                    now = *k.eeCycle;
+                    s_skipped += laps * lap;
+                    s_laps += laps;
+                }
+            }
+            last = Last{ra, v, now, lap, limit, trusted};
+            static uint64_t s_nextLog = 0u;
+            const uint64_t vb = rt->eeScheduler().currentVSyncTick();
+            if (vb >= s_nextLog)
+            {
+                if (s_nextLog != 0u)
+                    std::fprintf(stderr, "[pes6:spin] vb%llu frame wait: %llu laps skipped (%llu cycles), %llu calls\n",
+                                 (unsigned long long)vb, (unsigned long long)s_laps, (unsigned long long)s_skipped, (unsigned long long)s_calls);
+                s_nextLog = vb + 2500u;
+            }
+        });
+        std::cerr << "[pes6] override 0x14AAA0: frame wait laps skipped while on the fast path (PES6_SPIN_SKIP)" << std::endl;
+    }
+
     // PES6_LOAD_TURBO=1 (or a rate in Hz, default 300; docs/LOADING_TIMES.md): while the scene stack shows a loading
     // or transition scene (level 0: 0/2 boot, memory card and logos; 9 pre-match; not 1, the PAL dialog, nor a scene
     // waiting for input), the vblank rate is raised (ps2xSetVblankTurboPeriod, EeScheduler.cpp), the speakers are muted

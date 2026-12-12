@@ -15,6 +15,7 @@ namespace pes6
         rewrite::installRewrites(runtime); // recomp/game: PES6_REWRITE / _VERIFY, first so every other wrapper sits on top
         installPlatformHle(runtime);   // pes6_hle.cpp: kernel scan, dev9, movie loop
         installFrameInterval(runtime); // pes6_pacing.cpp: 0x14AAA0
+        installSpinSkip(runtime);      // pes6_pacing.cpp: 0x14AAA0 (PES6_SPIN_SKIP), on top of the frame interval
         installWideCulling(runtime);   // pes6_camera.cpp: 0x142B80, 0x143040, 0x1420F0, 0x142090
         installWideSource(runtime);    // pes6_camera.cpp: 0x12A110 (PES6_WIDE: projection widened at the source)
         installMatchCamera(runtime);   // pes6_camera.cpp: 0x1A3940, 0x200080 (PES6_CAM=superwide)

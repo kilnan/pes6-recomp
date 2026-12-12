@@ -35,6 +35,7 @@ namespace pes6
 
     // pes6_pacing.cpp
     void installFrameInterval(PS2Runtime &runtime); // PES6_FRAME_INTERVAL_MAX / _LOG
+    void installSpinSkip(PS2Runtime &runtime);      // PES6_SPIN_SKIP (docs/SPEED.md)
     SceneHandler loadTurboHandler();                 // PES6_LOAD_TURBO (nullptr when off)
 
     // pes6_camera.cpp

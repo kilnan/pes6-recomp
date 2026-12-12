@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 430: utente 99, prova 90, diagnostica 220, interno 10, da rimuovere 11.
+Totale 441: utente 99, prova 90, diagnostica 229, interno 12, da rimuovere 11.
 
 ## utente (99)
 
@@ -213,7 +213,7 @@ Totale 430: utente 99, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (220)
+## diagnostica (229)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -299,6 +299,7 @@ Totale 430: utente 99, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 | `PES6_PROBE_EVERY` | spento | Con PES6_PROBE: ogni n chiamate stampa anche f12/f13 e i float dietro a0..a3 e t0. | `recomp/runtime/pes6_probes.cpp` |
 | `PES6_PROBE_MAX` | 6 | Con PES6_PROBE: numero massimo di chiamate loggate. | `recomp/runtime/pes6_probes.cpp` |
 | `PES6_RANGE_TRACE` | spento | `=<lo>-<hi>` (hex): conta ogni dispatch in quell'intervallo di indirizzi. | `recomp/runtime/pes6_images.cpp` |
+| `PES6_REPLAY_SKIP` | spento | Run di studio: preme START (pad 0) per 6 vblank ogni 60 mentre la partita è nel visore del replay (4, 12, 2) o nella schermata di fine periodo (4, 12, 1, 8), così le run CPU contro CPU arrivano a fine partita (docs/GAME_RULES.md §7, §8). | `recomp/runtime/pes6_state.cpp` |
 | `PES6_REWRITE_DIFFS` | 20 | Con PES6_REWRITE_VERIFY: quante righe [rewrite:diff] scrivere al massimo. | `recomp/game/rewrite.cpp` |
 | `PES6_REWRITE_EVERY` | 1000 | Con PES6_REWRITE/_VERIFY: una riga [rewrite] di contatori per funzione ogni n vblank (e sempre a fine run). | `recomp/game/unit_test.cpp` (+1) |
 | `PES6_REWRITE_EXITDUMP` | spento | `=<file>`: con PES6_REWRITE/_VERIFY, la RAM dell'EE a fine run (con PS2X_EXIT_AT_VB, il vblank di [statehash]) per trovare i byte di un hash diverso. | `recomp/game/rewrite.cpp` |
@@ -314,6 +315,9 @@ Totale 430: utente 99, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 | `PES6_SCENE_VBLANKS` | 250 | Con PES6_SCENE: quanti vblank registrare. | `recomp/runtime/pes6_native.cpp` |
 | `PES6_SKIN_DBG` | spento | A fine run stampa le parti trasformate su GPU per tipo, kernel e formato. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_SKIP_ENTRANCE` | spento | Salta l'ingresso in campo come se si premesse Croce (usato con gli script pad). | `recomp/runtime/pes6_images.cpp` (+1) |
+| `PES6_SPIN_LOG` | spento | Con PES6_SPIN_SKIP: `=<vb>`: fino a quel vblank logga ogni cambio del contatore e ogni salto (cicli, limiti) ([pes6:spinlog]). | `recomp/runtime/pes6_pacing.cpp` |
+| `PES6_SPIN_MARGIN` | 1 | Con PES6_SPIN_SKIP: giri lasciati girare normalmente prima del limite (un numero enorme = nessun salto, per le prove). | `recomp/runtime/pes6_pacing.cpp` |
+| `PES6_SPIN_SKIP` | spento | Run veloci (docs/SPEED.md §4): nell'attesa del frame del main loop (0x13E5C8, legge il contatore dei vblank con 0x14AAA0) i giri da 40 cicli che resterebbero tutti sul percorso veloce dei checkpoint diventano cicli aggiunti in blocco; stesso stato ciclo per ciclo (statehash identico, "more" compreso). In LOGIC di tools/rewrite_run.sh; non con PS2X_VU1_THREAD. | `recomp/runtime/pes6_pacing.cpp` |
 | `PES6_STATE_ALL` | spento | Con PES6_STATE_DUMP: anche fuori dalla scena di partita. | `recomp/runtime/pes6_state.cpp` |
 | `PES6_STATE_DUMP` | spento | `=<file>`: una riga JSON per frame con scena, punteggio, giocatori, palla, camera. | `recomp/runtime/pes6_state.cpp` |
 | `PES6_STATE_EVERY` | 1 | Con PES6_STATE_DUMP: solo un frame ogni n. | `recomp/runtime/pes6_state.cpp` |
@@ -358,8 +362,10 @@ Totale 430: utente 99, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 | `PS2X_GS_KICKSTATS` | spento | Conta i kick di vertici (disegno o ADC) per tipo di primitiva. | `rt/gs/gs_frontend.cpp` |
 | `PS2X_GS_METAL_EXP` | spento | Solo misura (immagine sbagliata): `noop` shader vuoto, `cover` fermo dopo la copertura. | `rt/gs/hw/gs_metal_device.mm` |
 | `PS2X_GS_METAL_TIMING` | spento | Tempi per command buffer (coda, GPU, completamento, attese) ogni 2 s. | `rt/gs/hw/gs_metal_device.mm` |
+| `PS2X_GS_NO_UPLOAD` | spento | I trasferimenti host→GS avanzano senza scrivere pixel nella memoria locale; con PS2X_VU1_OFF stato del gioco identico (docs/SPEED.md §3). | `rt/gs/gs_cpu_backend.cpp` |
 | `PS2X_GS_OPSTATS` | spento (play.sh: fps) | Statistiche del GS (immagini/s, primitive); `fps` solo frame e primitive senza costo. | `rt/gs/gs_frontend.cpp` (+2) |
 | `PS2X_GS_PASSLOG` | spento | `=<ogni>`: logga le primitive grandi verso FBP 0 in un frame ogni n (epoca schermo nero). | `rt/ps2_memory.cpp` (+2) |
+| `PS2X_GS_READBACK_ZERO` | spento | Ogni rilettura di immagini dal GS (VIF1 GS→EE) dà zeri: in entrambe le run di un confronto tra profili (con e senza VU1) il gioco calcola dagli stessi dati e la RAM si confronta intera (XCMP=1 di tools/rewrite_run.sh, docs/SPEED.md §3). | `rt/ps2_memory.cpp` |
 | `PS2X_GS_RECORD` | spento | `=<file>`: registra i comandi GS in una traccia per il replay (gs_replay). | `rt/gs/gs_record_backend.cpp` |
 | `PS2X_GS_RECORD_CHECK` | 0 | `=<n>`: nella traccia anche un hash della memoria locale ogni n chiamate (lento). | `rt/gs/gs_record_backend.cpp` |
 | `PS2X_GS_RECORD_DUMP_AT` | spento | `=<chiamata>` o `all`: scrive la memoria locale dopo quella chiamata in <trace>.call<N>.vram. | `rt/gs/gs_record_backend.cpp` |
@@ -409,6 +415,8 @@ Totale 430: utente 99, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 | `PS2X_SPU2_TRACE_REGS` | spento | Traccia degli accessi ai registri SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_STATE_DUMP_AT` | spento | `=<vblank>[,...]`: scrive ee_ram_<vblank>.bin nella cartella di lavoro. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_STATE_HASH_EVERY` | spento | `=<n>`: una riga statehash ogni n vblank (confronto tra run). | `rt/Kernel/EeScheduler.cpp` |
+| `PS2X_STATE_HASH_SKIP` | spento | `=<inizio hex>:<lunghezza hex>[,...]`: l'hash ee di [statehash] vede quelle zone della RAM come zeri; una zona non valida ferma la run (docs/SPEED.md §3). | `rt/Kernel/EeScheduler.cpp` |
+| `PS2X_UNPACED` | spento | Solo con PS2X_DETERMINISTIC: lo scheduler non aspetta l'orologio dell'host (né gli eventi dovuti né il gioco in attesa), la run headless va veloce quanto l'host; stesso stato del gioco (docs/SPEED.md §2). | `rt/Kernel/ps2_deterministic.h` |
 | `PS2X_VIF_LOG` | spento | `=<da>,<a>`: logga ogni UNPACK VIF1 nella finestra di vblank. | `rt/ps2_vif1_interpreter.cpp` |
 | `PS2X_VIF_TRACE_DIRECT` | spento | Traccia dei trasferimenti DIRECT del VIF1 (epoca schermo nero). | `rt/ps2_vif1_interpreter.cpp` |
 | `PS2X_VIF_TRACE_ITOP` | spento | Traccia di ITOP/ITOPS del VIF1 (epoca schermo nero). | `rt/ps2_vif1_interpreter.cpp` |
@@ -418,6 +426,7 @@ Totale 430: utente 99, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 | `PS2X_VU1_DUMP_PROG` | spento | `=<pc>,<skip>,<ogni>`: dump di 64 qword dati VU1 da TOP agli avvii di quel programma. | `rt/vu/ps2_vu1_core.cpp` |
 | `PS2X_VU1_FASTSTATS` | spento | `=<n>`: statistiche dell'esecutore VU1 veloce ogni n run. | `rt/vu/ps2_vu1_fast.cpp` |
 | `PS2X_VU1_KICKDUMP` | spento | Dump dei pacchetti XGKICK del VU1 (epoca schermo nero; forza l'interprete originale). | `rt/vu/ps2_vu1_core.cpp` (+1) |
+| `PS2X_VU1_OFF` | spento | Nessun microprogramma VU1 gira e il VIF1 non scrive la memoria VU1: niente 3D, stato del gioco identico tranne l'immagine riletta dal GS (docs/SPEED.md §3; LOGIC di tools/rewrite_run.sh). | `rt/ps2_runtime.cpp` (+1) |
 | `PS2X_VU1_PROGDUMP` | spento | `=<file>,<da>,<a>[,<pc>...]`: registra stato e memoria VU1 prima e dopo ogni programma. | `rt/vu/ps2_vu1_core.cpp` |
 | `PS2X_VU1_PROGSTATS` | spento | `=<ogni>`: conta i run VU1 per pc d'ingresso e MSCAL/MSCNT, stampa ogni n. | `rt/vu/ps2_vu1_core.cpp` |
 | `PS2X_VU1_THREAD_CHECKM3P` | spento | Con PS2X_VU1_THREAD: controlla le previsioni M3P del thread VU1 e conta le differenze. | `rt/ps2_vif1_async.cpp` |
@@ -438,17 +447,19 @@ Totale 430: utente 99, prova 90, diagnostica 220, interno 10, da rimuovere 11.
 | `PS2X_WATCH_RARE_MAX` | 3 | Con PS2X_WATCH_RARE: cambi massimi per considerare un byte raro. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_WATCH_RARE_SHOW` | 400 | Con PS2X_WATCH_RARE: righe massime per elenco. | `rt/Kernel/EeScheduler.cpp` |
 
-## interno (10)
+## interno (12)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
 | `PES6_NATIVE_SKIN` | spento | Parti trasformate su GPU (ball, players, stadium, all); lo impostano launcher e play.sh con INTERP o RENDERER. | `recomp/runtime/pes6_native_objects.cpp` (+2) |
+| `PES6_WEB_AUDIO` | spento | Versione web: la pagina chiede l'audio, il gioco apre gli speaker e la pompa audio della pagina li legge (pes6WebAudioPull, docs/WEB_PORT.md). | `recomp/runtime/pes6_audio.cpp` |
 | `PES6_WINDOWED` | spento (app: 1) | Impostato da launcher e play.sh: finestra raylib con pad reali invece del ciclo headless. | `recomp/harness/main.cpp` (+2) |
 | `PS2X_GAMEPAD_MAPPINGS` | spento | Percorso del file di mappature SDL dei pad; lo impostano launcher e play.sh se il file esiste. | `rt/ps2_pad.cpp` (+3) |
 | `PS2X_HEADLESS` | spento | Senza finestra né audio; lo imposta recomp/harness/main.cpp fuori da PES6_WINDOWED. | `rt/ps2_runtime.cpp` (+4) |
 | `PS2X_HEADLESS_SECONDS` | 20 | Durata della run headless; la imposta main.cpp dal terzo argomento. | `rt/ps2_runtime.cpp` (+1) |
 | `PS2X_NEURAL4_MODEL` | spento | Percorso del modello x4 del filtro `neural4`; lo impostano launcher e play.sh. | `rt/ps2_neural.mm` (+2) |
 | `PS2X_NEURAL_MODEL` | spento | Percorso del modello x2 del filtro `neural`; lo impostano launcher e play.sh da PES6_NEURAL_SIZE. | `rt/ps2_neural.mm` (+2) |
+| `PS2X_PACING_MAX_LAG_MS` | spento | `=<ms>`: oltre quel ritardo sull'orologio il debito di vblank viene lasciato cadere invece di recuperarlo di corsa (la pagina web imposta 100: scheda nascosta, Mac in stop). | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_VU1_AOT` | spento | Percorso di vu1_aot.dylib (microcodice compilato in anticipo); lo impostano launcher e play.sh. | `rt/vu/ps2_vu1_fast.cpp` (+3) |
 | `PS2X_VU1_AOT_EMIT` | spento | `=<file.cpp>`: scrive il C++ dei microprogrammi eseguiti; usato da recomp/vu1_aot.sh. | `rt/vu/ps2_vu1_fast.cpp` (+1) |
 | `PS2X_VU1_AOT_FROM` | spento | Con PS2X_VU1_AOT_EMIT: rigenera da un modulo precedente senza giocare, poi esce (vu1_aot.sh). | `rt/vu/ps2_vu1_fast.cpp` (+1) |
