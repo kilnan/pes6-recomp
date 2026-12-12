@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 441: utente 99, prova 90, diagnostica 229, interno 12, da rimuovere 11.
+Totale 442: utente 99, prova 91, diagnostica 229, interno 12, da rimuovere 11.
 
 ## utente (99)
 
@@ -118,7 +118,7 @@ Totale 441: utente 99, prova 90, diagnostica 229, interno 12, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (90)
+## prova (91)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -165,6 +165,7 @@ Totale 441: utente 99, prova 90, diagnostica 229, interno 12, da rimuovere 11.
 | `PES6_OT_NOFADE` | spento | Niente dissolvenza di 0,4 s quando si passa dall'immagine GS al nostro target in 16:9. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_OT_NOLEAD` | spento | I draw GS che aprono il frame (clear, sfondi) non entrano nella prima run del nostro target. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_OT_NOTRAIL` | spento | Spegne il trattamento dei draw lean in coda dopo l'HUD nel nostro target. | `rt/gs/hw/gs_fast_metal.mm` |
+| `PES6_PAD_NATIVE` | spento | Il livello pad del gioco (0x155510, 0x1551D0, 0x155680) legge direttamente i controller dell'host (e PS2X_PAD_SCRIPT): niente libpad emulato né la sua negoziazione dei modi. Pista libera: stessi input, tempi EE/IOP diversi (docs/PAD.md). | `recomp/runtime/pes6_pad.cpp` |
 | `PES6_PRESENT_FORCE` | spento | `=snapshot`: in bassa latenza mostra sempre lo snapshot invece dell'immagine appena composta. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_REWRITE` | spento | Fase 4 (docs/REWRITE.md): le funzioni del gioco riscritte a mano in C++ (recomp/game) girano al posto di quelle ricompilate: `all`, un gruppo (`camera`; `aiclassic` = la variante "AI classica, decifrata": tutti i gruppi leggibili dell'AI, aipos + aiteam + aidec + aibhv, docs/GAME_AI.md) o indirizzi esadecimali separati da virgole; stato e tempo emulato identici (port_check). | `recomp/game/unit_test.cpp` (+1) |
 | `PES6_RT_BUILD` | work/ps2runtime-build | play.sh: cartella di build del runtime da usare (es. una build di prova). | `recomp/play.sh` |
@@ -413,7 +414,7 @@ Totale 441: utente 99, prova 90, diagnostica 229, interno 12, da rimuovere 11.
 | `PS2X_SPU2_PROF` | spento | Una riga `[spu2:prof]` per secondo di suono (tempo host della SPU2 e del sink, blocchi, voci, hash dell'uscita) e una `[spu2:reads]` ogni 100.000 letture dei registri (hash di cosa l'IOP ha letto e a quale campione): per confrontare fast e ref. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_TRACE` | spento | Traccia della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_TRACE_REGS` | spento | Traccia degli accessi ai registri SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
-| `PS2X_STATE_DUMP_AT` | spento | `=<vblank>[,...]`: scrive ee_ram_<vblank>.bin nella cartella di lavoro. | `rt/Kernel/EeScheduler.cpp` |
+| `PS2X_STATE_DUMP_AT` | spento | `=<vblank>[,...]`: scrive ee_ram_<vblank>.bin e iop_ram_<vblank>.bin (RAM grezze, per confrontare due run byte per byte) nella cartella di lavoro. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_STATE_HASH_EVERY` | spento | `=<n>`: una riga statehash ogni n vblank (confronto tra run). | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_STATE_HASH_SKIP` | spento | `=<inizio hex>:<lunghezza hex>[,...]`: l'hash ee di [statehash] vede quelle zone della RAM come zeri; una zona non valida ferma la run (docs/SPEED.md §3). | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_UNPACED` | spento | Solo con PS2X_DETERMINISTIC: lo scheduler non aspetta l'orologio dell'host (né gli eventi dovuti né il gioco in attesa), la run headless va veloce quanto l'host; stesso stato del gioco (docs/SPEED.md §2). | `rt/Kernel/ps2_deterministic.h` |

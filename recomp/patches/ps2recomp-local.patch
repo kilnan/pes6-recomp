@@ -4335,7 +4335,7 @@ index 67c8184..ee9012c 100644
  };
  
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..bc9feb6 100644
+index c5e31c4..00c1d10 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,6 +1,17 @@
@@ -4356,7 +4356,7 @@ index c5e31c4..bc9feb6 100644
  #include "ps2_runtime_macros.h"
  
  #include <algorithm>
-@@ -9,6 +20,393 @@
+@@ -9,6 +20,403 @@
  #include <limits>
  #include <stdexcept>
  
@@ -4441,7 +4441,8 @@ index c5e31c4..bc9feb6 100644
 +            const char *e = std::getenv("PS2X_STATE_HASH_EVERY");
 +            return e ? std::strtoull(e, nullptr, 10) : 0u;
 +        }();
-+        // PS2X_STATE_DUMP_AT=<vblank>[,<vblank>...]: writes ee_ram_<vblank>.bin in the working folder (a list: 29/11)
++        // PS2X_STATE_DUMP_AT=<vblank>[,<vblank>...]: writes ee_ram_<vblank>.bin (and iop_ram_<vblank>.bin) in the working
++        // folder (a list: 29/11)
 +        static const std::vector<uint64_t> dumpAts = []
 +        {
 +            std::vector<uint64_t> v;
@@ -4468,6 +4469,15 @@ index c5e31c4..bc9feb6 100644
 +                std::fwrite(g_benchRuntime->memory().getRDRAM(), 1, PS2_RAM_SIZE, f);
 +                std::fclose(f);
 +            }
++            // and the IOP RAM (2 MiB) next to it: iop_ram_<vblank>.bin (pes6-recomp, 12/12)
++            std::vector<uint8_t> iopRam(0x200000u);
++            std::snprintf(name, sizeof(name), dumpCount > 1 ? "iop_ram_%llu_%d.bin" : "iop_ram_%llu.bin", (unsigned long long)tick, dumpCount - 1);
++            if (g_benchRuntime->readIopMemory(0u, iopRam.data(), iopRam.size()))
++                if (FILE *f = std::fopen(name, "wb"))
++                {
++                    std::fwrite(iopRam.data(), 1, iopRam.size(), f);
++                    std::fclose(f);
++                }
 +        }
 +        // PS2X_WATCH32=<hex address>: that EE RAM word at each statehash line (save state debugging)
 +        static const uint32_t watch = std::getenv("PS2X_WATCH32") ? static_cast<uint32_t>(std::strtoul(std::getenv("PS2X_WATCH32"), nullptr, 16)) : 0u;
@@ -4750,7 +4760,7 @@ index c5e31c4..bc9feb6 100644
  namespace
  {
      constexpr int KE_OK = 0;
-@@ -31,7 +429,32 @@ namespace
+@@ -31,7 +439,32 @@ namespace
      constexpr uint32_t WEF_OR = 0x01u;
      constexpr uint32_t WEF_CLEAR = 0x10u;
      constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
@@ -4784,7 +4794,7 @@ index c5e31c4..bc9feb6 100644
      constexpr auto kVBlankDuration = std::chrono::microseconds(500);
      constexpr uint64_t kAlarmTickMicroseconds = 64u;
      constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
-@@ -50,7 +473,7 @@ namespace
+@@ -50,7 +483,7 @@ namespace
          return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
      }
  
@@ -4793,7 +4803,7 @@ index c5e31c4..bc9feb6 100644
      constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
      constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
  
-@@ -111,7 +534,23 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+@@ -111,7 +544,23 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      m_timeSliceExpired = false;
      m_insideInterrupt = false;
      m_pendingEeTimerInterrupts = 0u;
@@ -4817,7 +4827,7 @@ index c5e31c4..bc9feb6 100644
      m_sliceEndCycle = kDefaultTimeSliceCycles;
      m_stopRequested.store(false, std::memory_order_release);
      m_checkpointPending.store(false, std::memory_order_release);
-@@ -164,6 +603,112 @@ void EeScheduler::run()
+@@ -164,6 +613,112 @@ void EeScheduler::run()
          {
              break;
          }
@@ -4930,7 +4940,7 @@ index c5e31c4..bc9feb6 100644
  
          if (m_currentThreadId == 0)
          {
-@@ -286,6 +831,34 @@ void EeScheduler::run()
+@@ -286,6 +841,34 @@ void EeScheduler::run()
              continue;
          }
          PS2Runtime::RecompiledFunction function = m_runtime.lookupFunction(context.pc);
@@ -4965,7 +4975,7 @@ index c5e31c4..bc9feb6 100644
  
          if (checkpointDue(kGuestDispatchCycles))
          {
-@@ -314,6 +887,13 @@ void EeScheduler::run()
+@@ -314,6 +897,13 @@ void EeScheduler::run()
          }
  
          processPendingEvents();
@@ -4979,7 +4989,7 @@ index c5e31c4..bc9feb6 100644
          if (m_rescheduleRequested && m_currentThreadId != 0)
          {
              GuestThread *preempted = currentThread();
-@@ -356,44 +936,189 @@ void EeScheduler::postEvent(EeEvent event)
+@@ -356,44 +946,189 @@ void EeScheduler::postEvent(EeEvent event)
  
  bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
  {
@@ -5194,7 +5204,7 @@ index c5e31c4..bc9feb6 100644
      if (m_pendingEeTimerInterrupts != 0u)
      {
          m_checkpointPending.store(true, std::memory_order_release);
-@@ -526,6 +1251,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
+@@ -526,6 +1261,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
          m_runtime.guestFree(ownedStack);
      }
      publishSnapshot();
@@ -5202,7 +5212,7 @@ index c5e31c4..bc9feb6 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -815,6 +1541,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
+@@ -815,6 +1551,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
      m_rescheduleRequested = false;
      m_timeSliceExpired = false;
      publishSnapshot();
@@ -5210,7 +5220,7 @@ index c5e31c4..bc9feb6 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1118,6 +1845,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -1118,6 +1855,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
      invocation.sequence = ++m_invocationSequence;
      owner->invocations.push_back(std::move(invocation));
      publishSnapshot();
@@ -5218,7 +5228,7 @@ index c5e31c4..bc9feb6 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1137,6 +1865,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -1137,6 +1875,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
          owner->invocations.push_back(std::move(*it));
      }
      publishSnapshot();
@@ -5226,7 +5236,7 @@ index c5e31c4..bc9feb6 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1219,7 +1948,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
+@@ -1219,7 +1958,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
      {
          handlers.erase(it);
      }
@@ -5245,7 +5255,7 @@ index c5e31c4..bc9feb6 100644
  }
  
  int EeScheduler::setIrqHandlerEnabled(bool dmac, int id, bool enabled)
-@@ -1240,6 +1979,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1240,6 +1989,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
      if (cause < 32u)
      {
          uint32_t &mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
@@ -5264,7 +5274,7 @@ index c5e31c4..bc9feb6 100644
          if (enabled)
          {
              mask |= 1u << cause;
-@@ -1248,6 +1999,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1248,6 +2009,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
          {
              mask &= ~(1u << cause);
          }
@@ -5272,7 +5282,7 @@ index c5e31c4..bc9feb6 100644
      }
      return KE_OK;
  }
-@@ -1255,7 +2007,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1255,7 +2017,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
  void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
  {
      assertExecutor();
@@ -5287,7 +5297,7 @@ index c5e31c4..bc9feb6 100644
      if (cause < 32u && (mask & (1u << cause)) == 0u)
      {
          return;
-@@ -1476,14 +2234,28 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
+@@ -1476,14 +2244,28 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
      }
  }
  
@@ -5316,7 +5326,7 @@ index c5e31c4..bc9feb6 100644
      EeKernelSnapshot next{};
      next.sequence = ++m_snapshotSequence;
      next.eeCycle = m_eeCycle;
-@@ -1613,6 +2385,25 @@ void EeScheduler::removeReady(GuestThread &item)
+@@ -1613,6 +2395,25 @@ void EeScheduler::removeReady(GuestThread &item)
  
  GuestThread *EeScheduler::selectReady()
  {
@@ -5342,7 +5352,7 @@ index c5e31c4..bc9feb6 100644
      for (auto &queue : m_readyQueues)
      {
          if (queue.empty())
-@@ -1688,6 +2479,7 @@ void EeScheduler::blockCurrent(EeWaitState wait)
+@@ -1688,6 +2489,7 @@ void EeScheduler::blockCurrent(EeWaitState wait)
      self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
      m_currentThreadId = 0;
      publishSnapshot();
@@ -5350,7 +5360,7 @@ index c5e31c4..bc9feb6 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1720,12 +2512,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
+@@ -1720,12 +2522,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
      }
  }
  
@@ -5384,7 +5394,7 @@ index c5e31c4..bc9feb6 100644
      if (m_currentThreadId == 0)
      {
          m_rescheduleRequested = false;
-@@ -1740,9 +2553,16 @@ void EeScheduler::applyPendingPreemption()
+@@ -1740,9 +2563,16 @@ void EeScheduler::applyPendingPreemption()
      m_timeSliceExpired = false;
  }
  
@@ -5401,7 +5411,7 @@ index c5e31c4..bc9feb6 100644
      processDueDeadlines();
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
-@@ -1775,13 +2595,30 @@ void EeScheduler::processPendingEvents()
+@@ -1775,13 +2605,30 @@ void EeScheduler::processPendingEvents()
  
  void EeScheduler::processDueDeadlines()
  {
@@ -5434,7 +5444,7 @@ index c5e31c4..bc9feb6 100644
              for (const ScheduledEvent &item : m_deadlines)
              {
                  if (item.deadlineCycle <= m_eeCycle &&
-@@ -1798,11 +2635,31 @@ void EeScheduler::processDueDeadlines()
+@@ -1798,11 +2645,31 @@ void EeScheduler::processDueDeadlines()
                  return;
              }
  
@@ -5467,7 +5477,7 @@ index c5e31c4..bc9feb6 100644
                  if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
                  {
                      updateNextDeadline();
-@@ -1814,7 +2671,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1814,7 +2681,7 @@ void EeScheduler::processDueDeadlines()
              auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
                                                [this, pacedNow](const ScheduledEvent &item)
                                                { return item.deadlineCycle <= m_eeCycle &&
@@ -5476,7 +5486,7 @@ index c5e31c4..bc9feb6 100644
              due.insert(due.end(),
                         std::make_move_iterator(m_deadlines.begin()),
                         std::make_move_iterator(firstFuture));
-@@ -1822,6 +2679,8 @@ void EeScheduler::processDueDeadlines()
+@@ -1822,6 +2689,8 @@ void EeScheduler::processDueDeadlines()
              updateNextDeadline();
          }
  
@@ -5485,7 +5495,7 @@ index c5e31c4..bc9feb6 100644
          std::sort(due.begin(), due.end(), [](const ScheduledEvent &left, const ScheduledEvent &right)
                    {
                        if (left.deadlineCycle != right.deadlineCycle)
-@@ -1843,18 +2702,58 @@ void EeScheduler::processDueDeadlines()
+@@ -1843,18 +2712,58 @@ void EeScheduler::processDueDeadlines()
              return;
          }
  
@@ -5548,7 +5558,7 @@ index c5e31c4..bc9feb6 100644
          }
      }
  }
-@@ -1867,7 +2766,13 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1867,7 +2776,13 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
@@ -5562,7 +5572,7 @@ index c5e31c4..bc9feb6 100644
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
          {
-@@ -1906,6 +2811,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1906,6 +2821,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          completeExternalWait(event.id, event.value, KE_OK);
          break;
      case EeEventType::VBlankEnd:
@@ -5570,7 +5580,7 @@ index c5e31c4..bc9feb6 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
-@@ -2029,14 +2935,19 @@ void EeScheduler::waitForEvent()
+@@ -2029,14 +2945,19 @@ void EeScheduler::waitForEvent()
      if (hasTimerDeadline)
      {
          const auto timerHostDeadline = std::chrono::steady_clock::now() + eeCyclesToHostDuration(timerCycles);
@@ -5592,7 +5602,7 @@ index c5e31c4..bc9feb6 100644
                                                 { return !m_events.empty() ||
                                                          m_stopRequested.load(std::memory_order_acquire); });
      if (!signaled)
-@@ -2054,6 +2965,16 @@ void EeScheduler::waitForEvent()
+@@ -2054,6 +2975,16 @@ void EeScheduler::waitForEvent()
      }
  }
  
@@ -5609,7 +5619,7 @@ index c5e31c4..bc9feb6 100644
  void EeScheduler::scheduleEvent(uint64_t deadlineCycle,
                                  std::chrono::steady_clock::time_point hostDeadline,
                                  EeEvent event)
-@@ -2144,3 +3065,38 @@ void EeScheduler::publishIdleDebugContext()
+@@ -2144,3 +3075,38 @@ void EeScheduler::publishIdleDebugContext()
          publishDebugContext(selected->activeContext());
      }
  }
@@ -5886,7 +5896,7 @@ index 2a71bb2..0869b93 100644
      struct MemoryCardDebugOpenFile
      {
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
-index b50a4cf..1483b3f 100644
+index b50a4cf..33b4978 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
 @@ -1,5 +1,10 @@
@@ -6215,7 +6225,7 @@ index b50a4cf..1483b3f 100644
                      PadDebugPortSnapshot &dst = snapshot.ports[port][slot];
                      dst.open = src.open;
                      dst.analogMode = src.analogMode;
-@@ -845,19 +969,167 @@ namespace ps2_stubs
+@@ -845,19 +969,194 @@ namespace ps2_stubs
  
      void setPadOverrideState(uint16_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
      {
@@ -6261,6 +6271,33 @@ index b50a4cf..1483b3f 100644
 +        if (!runtime || !runtime->padBackend().readState(port, slot, data, sizeof(data)))
 +            return false;
 +        buttons = static_cast<uint16_t>(data[2] | (data[3] << 8));
++        return true;
++    }
++
++    bool readPadNow(PS2Runtime *runtime, int port, int slot, uint8_t out[6])
++    {
++        if (port < 0 || port >= static_cast<int>(kPadPortCount) || slot < 0 || slot >= static_cast<int>(kPadSlotCount))
++            return false;
++        {
++            std::lock_guard<std::mutex> lock(g_padOverrideMutex);
++            if (g_padOverrideEnabled)
++            {
++                if (!g_padOverrideConnected[port][slot])
++                    return false;
++                const PadInputState &s = g_padOverrideState[port][slot];
++                out[0] = static_cast<uint8_t>(s.buttons & 0xFFu);
++                out[1] = static_cast<uint8_t>(s.buttons >> 8);
++                out[2] = s.rx;
++                out[3] = s.ry;
++                out[4] = s.lx;
++                out[5] = s.ly;
++                return true;
++            }
++        }
++        uint8_t data[32]{};
++        if (!runtime || !runtime->padBackend().readState(port, slot, data, sizeof(data)))
++            return false;
++        std::memcpy(out, data + 2, 6);
 +        return true;
 +    }
 +
@@ -6390,7 +6427,7 @@ index b50a4cf..1483b3f 100644
      }
  }
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
-index c4de234..2489ad4 100644
+index c4de234..aaa20e4 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
 @@ -4,6 +4,7 @@
@@ -6410,7 +6447,7 @@ index c4de234..2489ad4 100644
      static constexpr size_t kPadDebugDataSize = 32u;
  
      struct PadDebugPortSnapshot
-@@ -78,4 +79,22 @@ namespace ps2_stubs
+@@ -78,4 +79,25 @@ namespace ps2_stubs
      PadDebugSnapshot getPadDebugSnapshot();
      void setPadOverrideState(uint16_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry);
      void clearPadOverrideState();
@@ -6422,6 +6459,9 @@ index c4de234..2489ad4 100644
 +    // pes6-recomp (phase 2d, movies): the buttons the game would read now from that port/slot (the scripted override
 +    // when one is active, otherwise the host pads/keyboard), as the active-low mask; false when nothing is plugged in
 +    bool readPadButtonsNow(PS2Runtime *runtime, int port, int slot, uint16_t &buttons);
++    // pes6-recomp (PES6_PAD_NATIVE, recomp/runtime/pes6_pad.cpp): the same source with the sticks: out = buttons low,
++    // high (active low), rx, ry, lx, ly; false when nothing is plugged in at port/slot
++    bool readPadNow(PS2Runtime *runtime, int port, int slot, uint8_t out[6]);
 +
 +    // pes6-recomp (save states, NATIVE_PORT.md 2.21): the pad HLE's guest-visible state (ports, multitap, scripted input)
 +    std::shared_ptr<void> padSaveState();

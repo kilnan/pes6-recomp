@@ -89,10 +89,18 @@ lavoro che il renderer nativo toglie (pista A). Le funzioni pesanti mai citate (
 
 ## 5. I prossimi passi concreti
 
-1. **Copertura per esecuzione** (§4): dall'elenco della partita intera, capire le funzioni pesanti mai citate
-   (`0x271080`, `0x271E40`, ...). Dà la lista di lavoro della pista B.
-2. **Il primo confine del censimento da chiudere** (pista A, punto 1): scegliere tra memory card (44 siti, un comando
-   non legato), CD/archivi (45 + 14 siti) e pad (20 + 38 siti) in base a cosa la run di copertura mostra eseguito.
+1. **Copertura per esecuzione** (§4): fatto il 12/12, `FRAME_MAP.md` e `function_names.tsv`. Tutte le 551
+   funzioni sopra lo 0,1% hanno un nome; il tempo proprio in funzioni con nome passa dal 56% all'83,5% (circa 98%
+   col secondo giro). Prossimo gruppo di riscritture suggerito: l'animazione (`FRAME_MAP.md` §6).
+2. **Il primo confine del censimento**: il pad, chiuso il 12/12 (`PAD.md`, `PES6_PAD_NATIVE`). È pista libera:
+   lo stesso codice di gioco con tempi diversi. Prossimi: memory card (44 siti; il comando 21 ora è capito, si può
+   ignorare) e CD/archivi (45 + 14 siti).
+   **Lezione per tutta la pista A [F]**: una sostituzione che non paga esattamente i cicli dell'EE dell'originale
+   sposta l'intreccio con l'IOP, quindi i tempi del CD. Un caricamento finisce un frame dopo e la partita CPU contro
+   CPU prende un'altra strada (`PAD.md` §3). Per confrontare bit per bit il lavoro della pista A servirebbe un
+   **muro dei tempi**: nel modo deterministico, completamenti di IOP e CD legati al conteggio dei vblank (o a una
+   tabella registrata) e non ai cicli dell'EE. Senza, la verifica della pista A resta comportamentale: scene, stato
+   della partita, RAM del gioco fuori dall'audio.
 3. **Classi d'azione**: verificare dal vivo, con le run veloci, i nomi proposti in `GAME_PLAYERS.md` §11 (un
    campionamento per tick insieme agli eventi della palla); poi riscrivere le classi più frequenti (7, 24, 253, 43).
 4. **Regole**: i falli in area e i cartellini, con una partita che li produca (`GAME_RULES.md` §9).

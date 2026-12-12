@@ -394,7 +394,7 @@ PS2X_SPU2_NOREVERB	prova	spento	Spegne il riverbero della SPU2.
 PS2X_SPU2_PROF	diagnostica	spento	Una riga `[spu2:prof]` per secondo di suono (tempo host della SPU2 e del sink, blocchi, voci, hash dell'uscita) e una `[spu2:reads]` ogni 100.000 letture dei registri (hash di cosa l'IOP ha letto e a quale campione): per confrontare fast e ref.
 PS2X_SPU2_TRACE	diagnostica	spento	Traccia della SPU2.
 PS2X_SPU2_TRACE_REGS	diagnostica	spento	Traccia degli accessi ai registri SPU2.
-PS2X_STATE_DUMP_AT	diagnostica	spento	`=<vblank>[,...]`: scrive ee_ram_<vblank>.bin nella cartella di lavoro.
+PS2X_STATE_DUMP_AT	diagnostica	spento	`=<vblank>[,...]`: scrive ee_ram_<vblank>.bin e iop_ram_<vblank>.bin (RAM grezze, per confrontare due run byte per byte) nella cartella di lavoro.
 PS2X_STATE_HASH_EVERY	diagnostica	spento	`=<n>`: una riga statehash ogni n vblank (confronto tra run).
 PS2X_STATE_HASH_SKIP	diagnostica	spento	`=<inizio hex>:<lunghezza hex>[,...]`: l'hash ee di [statehash] vede quelle zone della RAM come zeri; una zona non valida ferma la run (docs/SPEED.md §3).
 PS2X_UNPACED	diagnostica	spento	Solo con PS2X_DETERMINISTIC: lo scheduler non aspetta l'orologio dell'host (né gli eventi dovuti né il gioco in attesa), la run headless va veloce quanto l'host; stesso stato del gioco (docs/SPEED.md §2).
@@ -442,3 +442,4 @@ PS2X_WATCH_RARE_MAX	diagnostica	3	Con PS2X_WATCH_RARE: cambi massimi per conside
 PS2X_WATCH_RARE_SHOW	diagnostica	400	Con PS2X_WATCH_RARE: righe massime per elenco.
 PS2X_WAV_OUT	utente	spento	`=<file>`: registra anche in WAV quello che il gioco suona.
 PS2X_WINDOW_PAD_SCRIPT	da rimuovere	spento	Alias di PS2X_PAD_SCRIPT nella finestra.
+PES6_PAD_NATIVE	prova	spento	Il livello pad del gioco (0x155510, 0x1551D0, 0x155680) legge direttamente i controller dell'host (e PS2X_PAD_SCRIPT): niente libpad emulato né la sua negoziazione dei modi. Pista libera: stessi input, tempi EE/IOP diversi (docs/PAD.md).

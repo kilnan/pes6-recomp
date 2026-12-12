@@ -16,6 +16,7 @@ namespace pes6
 {
     void isoSearchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime); // pes6_iso.cpp
     void installMultitap(PS2Runtime &runtime);                                   // pes6_mtap.cpp
+    void installPadNative(PS2Runtime &runtime);                                  // pes6_pad.cpp
 
     void ret0(uint8_t *, R5900Context *ctx, PS2Runtime *)
     {
@@ -122,6 +123,7 @@ namespace pes6
         runtime.replaceFunction(0x00113868u, isoSearchFile);
         std::cerr << "[pes6] override 0x113868: sceCdSearchFile answered from the ISO9660 directory" << std::endl;
         installMultitap(runtime); // libmtap -> the runtime's multitap (session 41)
+        installPadNative(runtime); // PES6_PAD_NATIVE: the game's pad layer reads the host, no libpad
     }
 
     void dumpSdkCalls(std::ostream &os)

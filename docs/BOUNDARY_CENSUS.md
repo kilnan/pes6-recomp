@@ -1255,6 +1255,8 @@ The following abbreviations are used in the tables. [F]
 
 [I] **Recommended cut:** replace `1551D0` with a host controller snapshot, and `155510`/`155140` with host enumeration. Keep original logical mapping and edge/repeat processing initially. Maintain a distinct abstraction for the memory-card-side multitap ports.
 
+**Status 12/12:** done behind `PES6_PAD_NATIVE=1` (`docs/PAD.md`): `155510`, `1551D0` and `155680` are native, libpad is no longer called, `155140` and libmtap unchanged. Same inputs and game code, but not bit-exact: the EE does less work, so the timing against the IOP moves. Over a 12,000-vblank run only the audio streaming phase changed; in a full CPU-vs-CPU match a load ended one vblank later and the match played out differently.
+
 ### 11.3 Memory card
 
 [F] The game calls the following functions directly.
@@ -1290,6 +1292,8 @@ The following abbreviations are used in the tables. [F]
 [F] The other unbound commands identified in `sdk_extra_bindings.txt` are 53 at `116178`, 22 at `1171C0` and 27 at `1172D0`. Their functions have zero direct callers in this scan.
 
 [?] Whether command 21 executes in normal card management, how it is answered in all runtime configurations, and its effect on multitap or card detection remain unresolved.
+
+**Update 12/12 [F]:** the only caller, `memorycard:623D70(which)`, opens the memory-card side of the multitap (`sceMtapPortOpen(port + 2)`, flags at `0x65C0D0 + port`). For every port whose open succeeded it calls `sceMtapGetConnection(port + 2)` and then command 21 with the port number at request `+4`, ignoring both results. The function returns whether any open failed. So command 21 is a notification to MCSERV that the port has a multitap, not a query. Measured: it is dispatched once at boot during the card check (`PES6_RANGE_TRACE=1157d8-1157dc`, 6,000-vblank menu run), it is answered through the runtime's generic `SifCallRpc`, and no unknown-RPC message is logged. A native card service can treat it as a no-op that returns 0.
 
 [I] **Recommended cut:** implement a native saved-game storage service behind the existing libmc interface, preserving the game's serialization, directory structure, card identity and asynchronous result codes. Resolve command 21 before retiring the legacy RPC path.
 
