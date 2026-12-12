@@ -31,6 +31,58 @@ Partita intera CPU contro CPU (`cpu_vs_cpu.txt`, `LOGIC`, `WALL=1`, `PES6_REPLAY
 - **Pad nativo contro originale, col muro**: il log delle letture è **identico riga per riga** (file, vblank,
   checksum). È il riferimento con cui confrontare il servizio nativo.
 
+## Backend, ombra e letture native (passi 2–4, 12/12) [F]
+
+`recomp/runtime/pes6_fileservice.cpp`, interruttore `PES6_FILE_SERVICE` (spento di default).
+
+**Il backend.** Vede il disco come un file di settori da 2048 byte, trova i file nella directory ISO9660
+(`isoLocate`) e le voci degli archivi AFS dalla tabella dell'archivio stesso. Su questo disco, in tutti e cinque gli
+archivi, l'offset di ogni voce è un settore intero e coincide con la disposizione cumulativa arrotondata che costruisce
+`ADXF_GetPtStat`: il dubbio del §2 sul padding non si pone.
+
+**Ombra (`=shadow`).** Il percorso della CRI fa il lavoro vero; quando il gioco vede una lettura completa, il backend
+rilegge gli stessi settori e li confronta con la RAM dell'EE. Partita intera col muro: **453 letture su 453
+identiche** (32,5 MiB), nessuna dimensione diversa; impronte, scene e registro della sonda uguali alla run di
+riferimento.
+
+**Il ritmo della CRI, misurato.** Il server file (`0x15E3C8`, fasi 1–8 nella parola `0x37AC70`) fa al più **una
+richiesta al disco per passaggio**, alla fase 8 (server dvci/srd `0x16D138`); uno stream chiede al più 512 settori per
+volta (il limite della handle, `+0x2C`). Una lettura chiesta fra due passaggi prende il disco alla fase 8 del passaggio
+successivo, uno slot ogni 512 settori, e diventa completa alla fase 5 (`adxf_ExecServer`) dopo l'ultimo slot:
+`1 + ceil(n/512)` passaggi. Se in quel passaggio il disco serve già uno stream audio (`0_SOUND`, la musica), la lettura
+aspetta un passaggio: sono le 10 letture su 453 che prendevano un passaggio in più. Questa regola, applicata alle
+letture dal disco registrate (`PES6_FILE_SERVICE_LOG`), prevede **tutte le 453 letture** al passaggio esatto. Le
+aperture non leggono il disco e partono sempre col server fermo (fase 0).
+
+**Letture native (`=native`).** `ADXF_ReadNw` su una handle il cui file è noto all'host: la handle riceve gli stessi
+campi che le dà `adxf_ReadNw32`, ma nessuno stream joint e nessuna richiesta ad ADXSTM. `adxf_ExecOne` su quella handle
+aspetta gli slot del disco con la regola sopra (gli stream audio restano sul percorso della CRI e il servizio vede le
+loro letture), poi copia i settori nella RAM dell'EE e porta la handle a «completa» con il cursore avanzato. Le
+aperture tornano quasi sempre in un altro dispatch (pompano il server), quindi una handle si abbina alla sua apertura
+per ordine e si conferma sui suoi campi (`+0x30` offset della voce nell'archivio, `+0x0C` dimensione); se non
+coincidono la lettura resta alla CRI.
+
+Partita intera CPU contro CPU col muro, contro l'ombra e contro la run di riferimento:
+- **453 letture servite dall'host su 453**, nessuna lasciata alla CRI; 10 slot ceduti agli stream.
+- **Ogni lettura completa allo stesso passaggio e allo stesso vblank** del riferimento.
+- **Scene, scratchpad e IOP identici in tutte le 1.239 impronte.**
+- La RAM dell'EE differisce solo nella contabilità della CRI, circa 50 parole stabili (dump a vb3.000, 8.000,
+  30.000): le globali di ADXF `0x3789E0`–`0x378B04`, i contatori delle richieste SRD `0x3850F0` (scritti da
+  `16C6D0`…`16D05C`), lo stato del lock SVM `0x396E10`, una parola di stack morto. Nessun dato del gioco.
+
+Revisione di Codex (sola lettura, sforzo medio), correzioni applicate e partita rifatta con lo stesso risultato:
+ogni lettura nativa ha una generazione (una handle chiusa, fermata o riusata non consuma slot), lo stop sincrono
+`0x15D738` (da `Seek`, `Close` e dal caricatore delle partizioni) annulla la lettura nativa come fa con lo stream,
+l'abbinamento controlla anche il nome del file nella handle (`+0x38`), le destinazioni devono essere RAM principale
+allineata a 64 byte (lo scratchpad non viene più ripiegato nella RAM dalla maschera), `+0x20` cresce di 512 settori a
+ogni slot come il cursore dello stream, il backend legge tutto o niente e azzera lo stato d'errore del file, e i
+passaggi si contano all'ingresso del server. Lo stop asincrono `0x15D860` è gestito ma il gioco non lo usa (la sua
+funzione pubblica `0x15D828` non ha chiamanti). Con l'interruttore spento l'hash finale resta `45f4b3a4a4379e93`.
+
+Restano sul percorso della CRI: aperture, seek, chiusure, montaggio delle partizioni, gli stream audio (`ADXT`) e il
+caricatore audio `253B80`. Prossimi passi: le aperture e le partizioni native (passo 6), poi uno strato sotto gli
+stream audio, dove la regola degli slot va rovesciata (sarà il servizio a decidere quando legge lo stream).
+
 ---
 
 

@@ -103,6 +103,8 @@ namespace pes6
     void dumpIopProbe();                       // ... its table per scene
     void installFileProbe(PS2Runtime &runtime); // pes6_fileprobe.cpp: PES6_FILE_PROBE (ADXF file reads, docs/FILE_SERVICE_PLAN.md)
     void dumpFileProbe();                       // ... its summary
+    void installFileService(PS2Runtime &runtime); // pes6_fileservice.cpp: PES6_FILE_SERVICE=shadow (native reads, compared)
+    void dumpFileService();                       // ... its summary
     void dumpIopAot();                         // pes6_iopmods.cpp: PES6_IOP_AUDIO_AOT counters
     void installIopModules(PS2Runtime &runtime); // pes6_iopmods.cpp: PES6_IOP_MODULES=min (phase 3a)
     void installAudioCri(PS2Runtime &runtime);   // pes6_audio_cri.cpp: PES6_AUDIO_CRI=native, PES6_AUDIO_CLIPS (phase 3b)
@@ -115,6 +117,7 @@ namespace pes6
         installAudioCri(runtime);
         installIopProbe(runtime);
         installFileProbe(runtime);
+        installFileService(runtime); // after the file probe: outermost, so the probe still sees every call
         const char *env = std::getenv("PES6_PROBE");
         if (!env)
             return;
@@ -143,6 +146,7 @@ namespace pes6
     {
         dumpIopProbe();
         dumpFileProbe();
+        dumpFileService();
         dumpIopAot();
         dumpAudioCri();
         for (size_t i = 0; i < g_probeCount; ++i)

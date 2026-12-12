@@ -97,6 +97,10 @@ lavoro che il renderer nativo toglie (pista A). Le funzioni pesanti mai citate (
    21 è una notifica senza effetto, e con `PES6_IOP_MODULES=min` MCSERV non si carica nemmeno) e CD/archivi
    (45 + 14 siti): progetto in `FILE_SERVICE_PLAN.md` (12/12), taglio alle nove funzioni ADXF sotto i wrapper
    `180FE0`–`181290`, prima le letture in blocco, streaming audio e filmati sul percorso di oggi.
+   Letture in blocco native fatte (12/12, `PES6_FILE_SERVICE=native`): 453 letture su 453 servite dall'host in una
+   partita intera, ognuna completa allo stesso passaggio del server e allo stesso vblank (regola degli slot del disco,
+   `FILE_SERVICE_PLAN.md`), scene/scratchpad/IOP identici col muro; nella RAM dell'EE cambia solo la contabilità
+   della CRI.
    **Lezione per tutta la pista A [F]**: una sostituzione che non paga esattamente i cicli dell'EE dell'originale
    sposta l'intreccio con l'IOP, quindi i tempi del CD. Un caricamento finisce un frame dopo e la partita CPU contro
    CPU prende un'altra strada (`PAD.md` §3).

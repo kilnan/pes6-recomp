@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 444: utente 99, prova 91, diagnostica 231, interno 12, da rimuovere 11.
+Totale 446: utente 99, prova 92, diagnostica 232, interno 12, da rimuovere 11.
 
 ## utente (99)
 
@@ -118,7 +118,7 @@ Totale 444: utente 99, prova 91, diagnostica 231, interno 12, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (91)
+## prova (92)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -137,6 +137,7 @@ Totale 444: utente 99, prova 91, diagnostica 231, interno 12, da rimuovere 11.
 | `PES6_CAM_RAMP` | 12 | Con PES6_CAM: immagini per passare dalla camera del gioco alla nostra dopo un taglio (1 = subito). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_STADIUM` | 1 | Con PES6_CAM: mentre la nostra camera è accesa le parti dello stadio che il gioco nasconde secondo dove guarda la sua camera (0x20E3A0) restano visibili; `=0` come il gioco (docs/GAME_CAMERA.md §7). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_DISPLAY_FILL` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | `=0`: la copia al display torna a essere disegnata dal GS (un frame vuoto) invece di ricevere la nostra immagine; con 0 il fermo immagine dopo l'ingresso è nero (docs/GS_OFF.md §4). | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_FILE_SERVICE` | spento | `shadow`: ogni lettura ADXF completata viene riletta dal backend nativo (immagine del disco, tabelle AFS) e confrontata byte per byte con la RAM dell'EE, senza cambiare lo stato del gioco; `native`: le letture ADXF dei file noti le serve l'host, con la stessa coda del disco della CRI (uno slot per passaggio del server, ceduto agli stream audio), senza ADXSTM (docs/FILE_SERVICE_PLAN.md). | `recomp/runtime/pes6_fileservice.cpp` |
 | `PES6_GS_NORASTER` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | Fase 2e: mentre l'immagine più recente viene dal nostro target, il GS emulato non rasterizza la copia al display, il secondo disegno dei frame 2D (menu) né i draw a solo alfa; caricamenti, CLUT e trasferimenti restano; una lettura di pagine non disegnate (righe [gs:stale]) fa disegnare al GS le immagini dopo. `=0`: il GS li disegna come prima (docs/GS_OFF.md). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_HARNESS_BUILD` | work/harness-build | play.sh: cartella di build dell'harness da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_HUD_ZALL` | spento | Anche i draw della fase HUD testati contro la Z della scena vanno nell'HUD finale. | `rt/gs/hw/gs_fast_metal.mm` |
@@ -214,7 +215,7 @@ Totale 444: utente 99, prova 91, diagnostica 231, interno 12, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (231)
+## diagnostica (232)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -240,6 +241,7 @@ Totale 444: utente 99, prova 91, diagnostica 231, interno 12, da rimuovere 11.
 | `PES6_EDGE_WATCH_THR` | 6 | Con PES6_EDGE_WATCH: soglia di blocchi cambiati per dichiarare un picco. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_VB` | 0 | Con PES6_EDGE_WATCH: vblank da cui iniziare a guardare. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_FILE_PROBE` | spento | `=1`: logga ogni lettura di file del gioco attraverso ADXF (apertura, settori, vblank di inizio e di fine, checksum dei dati caricati) e un riassunto all'uscita; `=2` anche ogni cambio di stato. Non cambia lo stato del gioco (docs/FILE_SERVICE_PLAN.md). | `recomp/runtime/pes6_fileprobe.cpp` |
+| `PES6_FILE_SERVICE_LOG` | spento | Con `PES6_FILE_SERVICE`: logga per ogni lettura i passaggi del server file fino al completamento, ogni lettura dal disco (sceCdRead) col passaggio e il proprietario, e gli slot ceduti agli stream. | `recomp/runtime/pes6_fileservice.cpp` |
 | `PES6_FINAL_DUMP` | spento | `=<dir>`: salva immagini di uscita final_<n>.png a mezza risoluzione (max 10 per run). | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_FINAL_DUMP_EVERY` | 200 | Con PES6_FINAL_DUMP: una ogni n immagini di uscita. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_FINAL_DUMP_FROM` | 0 | Con PES6_FINAL_DUMP: prima immagine di uscita da salvare. | `rt/gs/hw/gs_fast_interp.inl` |
