@@ -346,6 +346,17 @@ namespace pes6::rewrite
                     std::fwrite(g_rt->memory().getRDRAM(), 1, PS2_RAM_SIZE, o);
                     std::fclose(o);
                 }
+            // PES6_REWRITE_EXITDUMP_IOP=<file>: the IOP RAM (2 MB) at the same moment, for the [statehash] iop column
+            if (const char *f = std::getenv("PES6_REWRITE_EXITDUMP_IOP"))
+            {
+                std::vector<uint8_t> iop(0x200000u);
+                if (g_rt->readIopMemory(0u, iop.data(), iop.size()))
+                    if (FILE *o = std::fopen(f, "wb"))
+                    {
+                        std::fwrite(iop.data(), 1, iop.size(), o);
+                        std::fclose(o);
+                    }
+            }
         }
 
         // ---------------------------------------------------------------------------------------- running

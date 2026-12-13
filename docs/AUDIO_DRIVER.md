@@ -17,6 +17,27 @@ new native audio baseline (`work/portcheck-rewrite/runs/wa_audio`, `wa_audio2`).
 
 ---
 
+**Stage 3, first step, done (13/12, evening): SDRDRV's dispatcher runs natively** (`PES6_SDRDRV_NATIVE=1`,
+`ps2xIOP/src/emulator/services/iop_rpc.cpp`, in `ps2recomp-local.patch`). The emulator already runs RPC servers
+synchronously (`IopRpcBridge::handleRpc` calls the server function with `executeGuestFunction`), so the native
+dispatcher replaces SDRDRV's function at module offset `0x588` in that same place: for the six function numbers
+PES6 sends it clears the return word (offset `0x14E0`), reads the request from the server buffer, calls LIBSD
+through SDRDRV's own import stubs (`0x10D4` Init, `0x10DC` SetParam, `0x10EC` SetSwitch, `0x110C` SetCoreAttr,
+`0x115C` SetEffectAttr: read from the disassembly of the IRX), stores the result where the dispatcher stores it
+(Init and SetEffectAttr only) and returns the same pointer. Anything else, or a module whose first words are not
+SDRDRV's dispatcher, runs the original. SDRDRV.IRX is still loaded (its start registers the server).
+- **29 of 29 calls served natively** in a match (1 Init, 16 SetParam, 4 SetSwitch, 4 SetCoreAttr, 2+2
+  SetEffectAttr, which returns -210 as the original does).
+- **To vb1.300** (`LOGIC`): EE RAM identical in all 25 hashes (the game gets the same replies); IOP RAM differs in 77
+  words: 74 in the stack of the synchronous calls (`0x1FFD60`–`0x1FFEE4`, the dispatcher's dead frame), two saved
+  return addresses in a thread stack (`0x14AEC8`, `0x14AEE0`) and one word of AUDIO's memory (`0xD1F2C`): the IOP
+  saves the dispatcher's instructions and its threads are a little further on at the snapshot [I].
+- **Whole match with the timing wall** (`sd_long_wall` against `wa_ref`): **scenes identical, vblanks included**,
+  scratchpad identical in all 1.239 hashes; IOP different (the timing above), EE from vb3.250. Without the wall the
+  IOP's shift reaches the EE at vb1.950 and the CPU match takes another course (as for the minimal modules).
+- Next: charge the dispatcher's instruction count to the IOP clock (then the IOP state could become exact), then
+  register the server natively and stop loading SDRDRV.IRX.
+
 **Correction to stage 1 and the first real step (Claude, 13/12).** LIBSD already runs as native code through the
 IOP AOT (`IOP_AUDIO.md` §11): only the hardware access goes through the emulator's `read16`/`write16`. Replacing
 `GetParam` (stage 1 below) would therefore remove nothing. The first stage that removes a module is stage 3, SDRDRV

@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 451: utente 102, prova 93, diagnostica 233, interno 12, da rimuovere 11.
+Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 
 ## utente (102)
 
@@ -121,7 +121,7 @@ Totale 451: utente 102, prova 93, diagnostica 233, interno 12, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (93)
+## prova (94)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -176,6 +176,7 @@ Totale 451: utente 102, prova 93, diagnostica 233, interno 12, da rimuovere 11.
 | `PES6_RT_BUILD` | work/ps2runtime-build | play.sh: cartella di build del runtime da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_SCENE_LEAN` | acceso | `=0`: i draw lean non entrano nel passaggio scena del nostro renderer. | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_SCENE_NOAFAIL` | spento | Niente pipeline per i frammenti che falliscono il test alfa nella scena nostra. | `rt/gs/hw/gs_fast_own_class.inl` |
+| `PES6_SDRDRV_NATIVE` | spento | Audio, tappa 3 (docs/AUDIO_DRIVER.md): il dispatcher RPC di SDRDRV.IRX (sid 0x80000701: Init, SetParam, SetSwitch, SetCoreAttr, SetEffectAttr) gira nativo e chiama LIBSD dagli stub d'import di SDRDRV; stesse risposte all'EE, i tempi dell'IOP cambiano di poco. | `ps2xIOP/src/emulator/services/iop_rpc.cpp` |
 | `PES6_STEREO_IPD` | spento | Con PES6_STEREO: distanza vera fra gli occhi in metri al posto di PES6_STEREO_DEPTH (ortostereo, per un visore il cui campo visivo è quello della camera). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_STEREO_MAXDISP` | 0,0125 | Con PES6_STEREO: spostamento massimo di ciascun occhio, frazione della larghezza (0,0125 = 2,5% fra gli occhi): limita quanto escono le cose vicine. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_TEX_DEDUP` | spento | `=1` evita la scrittura CPU degli upload identici con pagine intatte. Mantiene l'ordine degli upload, l'invalidazione delle texture e le copie GPU per i piani ×N. `=verify` esegue le scritture e confronta le pagine (righe [gs:dedup]). | `rt/gs/hw/gs_fast_metal.mm` |
@@ -219,7 +220,7 @@ Totale 451: utente 102, prova 93, diagnostica 233, interno 12, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (233)
+## diagnostica (235)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -311,6 +312,7 @@ Totale 451: utente 102, prova 93, diagnostica 233, interno 12, da rimuovere 11.
 | `PES6_REWRITE_DIFFS` | 20 | Con PES6_REWRITE_VERIFY: quante righe [rewrite:diff] scrivere al massimo. | `recomp/game/rewrite.cpp` |
 | `PES6_REWRITE_EVERY` | 1000 | Con PES6_REWRITE/_VERIFY: una riga [rewrite] di contatori per funzione ogni n vblank (e sempre a fine run). | `recomp/game/unit_test.cpp` (+1) |
 | `PES6_REWRITE_EXITDUMP` | spento | `=<file>`: con PES6_REWRITE/_VERIFY, la RAM dell'EE a fine run (con PS2X_EXIT_AT_VB, il vblank di [statehash]) per trovare i byte di un hash diverso. | `recomp/game/rewrite.cpp` |
+| `PES6_REWRITE_EXITDUMP_IOP` | spento | `=<file>`: con PES6_REWRITE/_VERIFY, la RAM dell'IOP (2 MB) a fine run, accanto a PES6_REWRITE_EXITDUMP (colonna iop di [statehash]). | `recomp/game/rewrite.cpp` |
 | `PES6_REWRITE_VERIFY` | spento | Fase 4: confronto differenziale, a ogni chiamata originale e riscrittura girano sullo stesso stato e si confrontano RAM, pila, registri, cicli e chiamate; il gioco prosegue con il risultato dell'originale (stessa lista di PES6_REWRITE). | `recomp/game/unit_test.cpp` (+1) |
 | `PES6_REWRITE_VERIFY_FULL` | 32 | Con PES6_REWRITE_VERIFY: una chiamata ogni n confrontata su tutta la RAM (le altre sulle regioni dichiarate e la pila). | `recomp/game/unit_test.cpp` (+1) |
 | `PES6_REWRITE_VERIFY_POKE` | spento | Con PES6_REWRITE_VERIFY: `=<addr hex>:<dimensione 1, 2, 4 o f>:<valore>[;...]` scritti nella RAM prima di ogni confronto (prima del gate), per provare rami che nessuna run raggiunge (es. i modi FOV della camera); la run non è più il gioco, ogni confronto resta valido. | `recomp/game/rewrite.cpp` |
@@ -321,6 +323,7 @@ Totale 451: utente 102, prova 93, diagnostica 233, interno 12, da rimuovere 11.
 | `PES6_SCENE_ONLY` | spento | Debug: solo alcune classi nel passaggio scena: `l` illuminati, `h` ombre, `s` stadio. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_SCENE_SCENE` | 8+600 | `=<scena>+<ritardo>`: con PES6_SCENE, da dove parte l'inventario. | `recomp/runtime/pes6_native.cpp` |
 | `PES6_SCENE_VBLANKS` | 250 | Con PES6_SCENE: quanti vblank registrare. | `recomp/runtime/pes6_native.cpp` |
+| `PES6_SDRDRV_NATIVE_LOG` | spento | Con PES6_SDRDRV_NATIVE: logga le prime 40 chiamate servite ([sdrdrv:native] numero di funzione, risultato). | `ps2xIOP/src/emulator/services/iop_rpc.cpp` |
 | `PES6_SKIN_DBG` | spento | A fine run stampa le parti trasformate su GPU per tipo, kernel e formato. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_SKIP_ENTRANCE` | spento | Salta l'ingresso in campo come se si premesse Croce (usato con gli script pad). | `recomp/runtime/pes6_images.cpp` (+1) |
 | `PES6_SPIN_LOG` | spento | Con PES6_SPIN_SKIP: `=<vb>`: fino a quel vblank logga ogni cambio del contatore e ogni salto (cicli, limiti) ([pes6:spinlog]). | `recomp/runtime/pes6_pacing.cpp` |

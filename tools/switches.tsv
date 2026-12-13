@@ -206,6 +206,7 @@ PES6_REWRITE	prova	spento	Fase 4 (docs/REWRITE.md): le funzioni del gioco riscri
 PES6_REWRITE_DIFFS	diagnostica	20	Con PES6_REWRITE_VERIFY: quante righe [rewrite:diff] scrivere al massimo.
 PES6_REWRITE_EVERY	diagnostica	1000	Con PES6_REWRITE/_VERIFY: una riga [rewrite] di contatori per funzione ogni n vblank (e sempre a fine run).
 PES6_REWRITE_EXITDUMP	diagnostica	spento	`=<file>`: con PES6_REWRITE/_VERIFY, la RAM dell'EE a fine run (con PS2X_EXIT_AT_VB, il vblank di [statehash]) per trovare i byte di un hash diverso.
+PES6_REWRITE_EXITDUMP_IOP	diagnostica	spento	`=<file>`: con PES6_REWRITE/_VERIFY, la RAM dell'IOP (2 MB) a fine run, accanto a PES6_REWRITE_EXITDUMP (colonna iop di [statehash]).
 PES6_REWRITE_VERIFY	diagnostica	spento	Fase 4: confronto differenziale, a ogni chiamata originale e riscrittura girano sullo stesso stato e si confrontano RAM, pila, registri, cicli e chiamate; il gioco prosegue con il risultato dell'originale (stessa lista di PES6_REWRITE).
 PES6_REWRITE_VERIFY_FULL	diagnostica	32	Con PES6_REWRITE_VERIFY: una chiamata ogni n confrontata su tutta la RAM (le altre sulle regioni dichiarate e la pila).
 PES6_REWRITE_VERIFY_POKE	diagnostica	spento	Con PES6_REWRITE_VERIFY: `=<addr hex>:<dimensione 1, 2, 4 o f>:<valore>[;...]` scritti nella RAM prima di ogni confronto (prima del gate), per provare rami che nessuna run raggiunge (es. i modi FOV della camera); la run non è più il gioco, ogni confronto resta valido.
@@ -219,6 +220,8 @@ PES6_SCENE_NOAFAIL	prova	spento	Niente pipeline per i frammenti che falliscono i
 PES6_SCENE_ONLY	diagnostica	spento	Debug: solo alcune classi nel passaggio scena: `l` illuminati, `h` ombre, `s` stadio.
 PES6_SCENE_SCENE	diagnostica	8+600	`=<scena>+<ritardo>`: con PES6_SCENE, da dove parte l'inventario.
 PES6_SCENE_VBLANKS	diagnostica	250	Con PES6_SCENE: quanti vblank registrare.
+PES6_SDRDRV_NATIVE	prova	spento	Audio, tappa 3 (docs/AUDIO_DRIVER.md): il dispatcher RPC di SDRDRV.IRX (sid 0x80000701: Init, SetParam, SetSwitch, SetCoreAttr, SetEffectAttr) gira nativo e chiama LIBSD dagli stub d'import di SDRDRV; stesse risposte all'EE, i tempi dell'IOP cambiano di poco.
+PES6_SDRDRV_NATIVE_LOG	diagnostica	spento	Con PES6_SDRDRV_NATIVE: logga le prime 40 chiamate servite ([sdrdrv:native] numero di funzione, risultato).
 PES6_SKIN_DBG	diagnostica	spento	A fine run stampa le parti trasformate su GPU per tipo, kernel e formato.
 PES6_SKIP_ENTRANCE	diagnostica	spento	Salta l'ingresso in campo come se si premesse Croce (usato con gli script pad).
 PES6_SKIP_INTRO	utente	spento	`1` risponde al dialogo PAL e accorcia i loghi fino al titolo; `title` arriva al menu. Con tutti e due il filmato introduttivo (PES6_MOVIES=mac) si salta e, con PES6_LOAD_TURBO, il turbo vale anche nel dialogo PAL e aspetta 8 s (non 2) nella scena 2 prima di decidere che aspetta il giocatore.
