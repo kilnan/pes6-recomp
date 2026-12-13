@@ -187,6 +187,14 @@ namespace pes6::rewrite
     void addClass253Rewrites(); // game_class253.cpp
     void addClass2Rewrites(); // game_class2.cpp
     void addClass43Rewrites(); // game_class43.cpp
+    void addClass5Rewrites(); // game_class5.cpp
+    void addLogic1Rewrites(); // game_logic1.cpp
+    void addClass4Rewrites(); // game_class4.cpp
+    void addLogic2Rewrites(); // game_logic2.cpp
+    void addClass14Rewrites(); // game_class14.cpp
+    void addLogic3Rewrites(); // game_logic3.cpp
+    void addClass0Rewrites(); // game_class0.cpp
+    void addLogic4Rewrites(); // game_logic4.cpp
     void addAiRewrites();     // game_ai.cpp
     void addSwitchRewrites(); // game_switch.cpp
     void addAiPositioningRewrites(); // ai_positioning.cpp

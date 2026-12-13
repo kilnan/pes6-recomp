@@ -1142,3 +1142,84 @@ taker's first touch, then class 7), five sub-actions, 35 call sites, seven backw
 commands `+0xB4`, target `+0x6C/+0x70`. Drafted by Codex (after its usage limit reset at 08:53), checked here.
 - **Check** (cpu_vs_cpu, `LOGIC`, window, to vb12.000): **0 differences** in 2.398 compared calls.
 - **Long match** (`PES6_REWRITE=class43`): **identical to the reference**; 63.533 of 63.541 calls run whole.
+
+## 46. Game logic, lots 1 and 2, and the pass and shot classes (13/12, afternoon)
+
+Chosen from the time-weighted measure of `PORT_PLAN.md` §4.1 (the heaviest game-logic functions not yet rewritten),
+drafted by Codex, checked here. All in their own groups, off by default.
+
+**`logic1`** (`recomp/game/game_logic1.cpp`): `0x973EC0` `Pes6Player_UpdateBallGoalAndPlayerDistances` (bearing
+and distance to ball `+0x10C..0x114`, to goal `+0x118..0x124`, to the other players `+0x128/+0x158`, the two sorted
+nearest-player lists at `+0x1B4`), `0x99DCB0` `Pes6Match_BuildVirtualPads` (eight virtual controllers at `0xCB62B0`,
+stride 24), `0xBDB8B0` `Pes6Player_IsOnPitch` and `0xBDB730` `Pes6Player_IsRosterActive` (squad record checks),
+`0x9B4D70` `Pes6Replay_RecordFrame` (23 actor records into the 300-frame ring, 852 bytes a frame),
+`0x99D5E0` `Pes6Ai_RefreshFormationRoles` (squad slots to formation roles, pages at `0x5A2020`). Declined by Codex as
+too large to be sure of: `0x930240`, `0x9C1230`, `0x944A50` (a third lot was started and stopped at the usage limit).
+- Long match: **identical**; whole runs `IsRosterActive` 19.640.976, `IsOnPitch` 12.090.442, the distances 1.311.749,
+  formation roles 49.427, replay 37.391, virtual pads 8.218 of 54.752.
+- Check (window, without `0x99DCB0`; stopped by the timeout at vb7.650): **0 differences** (at vb7.000: `IsOnPitch`
+  122.014 compared, `IsRosterActive` 23.491, the distances 9.798, formation roles 431, replay 325). **With `0x99DCB0` the windowed check hangs** at vb7.408,
+  like the `frame` group (§42) whose `SceneFrame` calls it: the pads are I/O (the pad script) and cannot run twice [I].
+
+**`logic2`** (`recomp/game/game_logic2.cpp`): `0x208210` `Pes6Match_FindResourceIndex`, `0x284EA0`
+`Pes6Ball_PredictTrajectory` (the ball's future path with the game's integrator: six 224-sample arrays),
+`0x1CD6B0` `Pes6Math_PitchBearing` (fixed-point atan2, table `0x3D2670`), `0x1398B0` `Pes6GfxRing_Alloc` (graphics
+packets in the 768 KiB arena `0x43C880`; graphics, rewritten anyway), `0xAFBFD0` `Pes6Player_ResolveOverlaps`,
+`0xAA9F90` `Pes6Ball_FindInterceptStep`, `0x953400` `Pes6Ai_BuildDirectionPenalties` (eight directions scored
+against opponents and the pitch's edges).
+- Check (window, to vb9.000): **0 differences** (at vb8.000: `PitchBearing` 582.968 compared, `GfxRing_Alloc`
+  185.708, `FindResourceIndex` 25.519, `FindInterceptStep` 3.926, `BuildDirectionPenalties` 1.661,
+  `PredictTrajectory` 1.364, `ResolveOverlaps` 1.341).
+- Long match: **identical**; whole runs `PitchBearing` 25.624.196, `GfxRing_Alloc` 6.170.990, `FindResourceIndex`
+  1.080.359, `FindInterceptStep` 109.061, `BuildDirectionPenalties` 57.553, `ResolveOverlaps` 52.280,
+  `PredictTrajectory` 51.932.
+
+**`class5`** (`recomp/game/game_class5.cpp`): the handler `0xA7C090` of classes 5 and 6 (`pass`, `through_pass`),
+25 sub-actions, motion and touch choice, the kick through `0xA75010`, the receiver, the player after the kick.
+Long match **identical**, but 0 of 6.473 calls run whole (like the dribble, §44). Check (window, `class5` alone, to
+vb20.000): **0 differences** in 1.419 compared calls.
+
+**`class4`** (`recomp/game/game_class4.cpp`): the handler `0xAD7000` of class 4 (`shoot`), 21 sub-actions (charge
+`+0x4D`, ticks `+0x4E`, motion windows, kick, cancellation). Check (window, to vb20.000): **0 differences** in 379
+compared calls. Long match **identical**, 0 of 1.124 calls run whole.
+
+The three ball-playing handlers (dribble, pass, shot) never run whole in a CPU match: each reaches a checkpoint early
+(the kick and motion helpers they call first), so their tails rest on the windowed check.
+
+**`logic3`** (`recomp/game/game_logic3.cpp`; the three functions Codex had declined, written in a second run with
+permission to hand branches to the original, none needed): `0x930240` `Pes6Player_ApplyMotionMovement` (movement
+rules from the animation `info+0x30` and frame `+0x38`: speed `+0x1C/+0x20`, heading `+0x26`, travel `+0x28`),
+`0x9C1230` `Pes6Ball_ResolvePlayerContact` (24 animated contact points, bone/radius pairs at `0xCAA5C0`, the closest
+qualifying contact moves the ball), `0x944A50` `Pes6Ai_ScoreRestartReceivers` (passing options for CPU restarts:
+scores `+0x202`, pass modes `+0x20C`).
+- Check (window, to vb9.000): **0 differences** (`ApplyMotionMovement` 20.573 compared, `ScoreRestartReceivers`
+  2.453, `ResolvePlayerContact` 1.087).
+- Long match: **identical**; whole runs `ApplyMotionMovement` 467.871 of 467.962, `ScoreRestartReceivers` 52.169,
+  `ResolvePlayerContact` 19.677.
+
+**`class14`** (`recomp/game/game_class14.cpp`): the handler `0xB18620` of class 14 (`trap_ball`, first touch of an
+incoming ball), 20 sub-actions, 605 call sites. Check (window, to vb20.000): **0 differences** in 718 compared calls.
+Long match **identical**, 0 of 2.611 calls run whole (the ball-handler pattern above).
+
+**`class0`** (`recomp/game/game_class0.cpp`): the handler `0xACA520` of class 0 (`control_ball`: catching the
+ball, orientation, shielding, start of the dribble and kicks), seven sub-actions, 141 call sites; opponent `+0x2E`,
+target `+0x6C/+0x70`.
+- Check (window, to vb20.000): **9 differences** in 4.171 compared calls, all the same: at a window stop inside the
+  leaf `0x207BE0` (loop head `0x207C40`), called from `0xACAA00` / `0xACAA54`, the scratch register `a3` is 0 in the
+  original and 1 in the rewrite. No path of the rewrite writes 1 into `a3` itself: a callee called (or not) on a rare
+  path leaves it [?]. **Open**: by the contract (§1) scratch registers count, since the game saves them with `sq`.
+- Long match: **identical** (16.493 of 16.703 calls whole): the difference has no visible effect in this match.
+
+**`logic4`** (`recomp/game/game_logic4.cpp`, the next tail of the list; Codex skipped four that turned out to be
+graphics: `0x17B6B0` stadium and world drawing, `0x17B2C0`, `0x1ED030` GS primitive packets, `0x1EBF50` 2D vertices):
+`0x2B9280` `Pes6Pad_RemapButtons` and `0x1551D0` `Pes6Pad_Read` (the controller layer: physical buttons to
+football controls), `0x12BFE0` `Pes6Math_ComposeRotation` (quaternion composition for skeletons and ball spin, VU0),
+`0x97CF20` / `0x97D840` free running and jogging (sub-states 32/33 and 40 of class 7), `0xA08020`
+`Pes6Anim_UsesImmediateMotionSpeed` (119 motion ids), `0xC168D0` `Pes6Match_DetectFormationChange`, `0x973CA0`
+`Pes6Ai_RankActivePlayersByBallDistance`, `0x9C4E20` `Pes6Ai_ClassifyKeeperThreat`.
+- Check (window, without the two pad functions, which are I/O like `0x99DCB0`; stopped by the timeout at vb7.658):
+  **0 differences** (at vb7.000: `ComposeRotation` 145.213 compared, `UsesImmediateMotionSpeed` 1.942, free run
+  1.482, keeper threat 637, formation change 629, ranking 431, free jog 211).
+- Long match: **identical**; whole runs `ComposeRotation` 14.202.904, `RemapButtons` 1.742.321 of 1.752.064,
+  `Pad_Read` 490.800, `UsesImmediateMotionSpeed` 486.733, free run 164.494, free jog 132.356, formation change 69.972,
+  keeper threat 68.148, ranking 52.322.

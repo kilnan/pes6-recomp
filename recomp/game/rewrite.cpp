@@ -934,6 +934,14 @@ namespace pes6::rewrite
         addClass253Rewrites();
         addClass2Rewrites();
         addClass43Rewrites();
+        addClass5Rewrites();
+        addLogic1Rewrites();
+        addClass4Rewrites();
+        addLogic2Rewrites();
+        addClass14Rewrites();
+        addLogic3Rewrites();
+        addClass0Rewrites();
+        addLogic4Rewrites();
         addAiRewrites();
         addSwitchRewrites();
         addAiPositioningRewrites();

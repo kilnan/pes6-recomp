@@ -87,6 +87,28 @@ grosso è la preparazione della grafica (`0x144CA0`, `0x142ED0`, `0x1435B0`, la 
 lavoro che il renderer nativo toglie (pista A). Le funzioni pesanti mai citate (ad es. `0x271080`, `0x271E40`,
 `0x271DB0`, 11–12% inclusivo) sono i primi candidati da leggere.
 
+### 4.1 La misura che conta per la pista B (13/12)
+
+Tempo proprio del codice del gioco sul thread di gioco, partita CPU contro CPU in `LOGIC` (`sample` di 45 s a partita
+in corso, `tools/coverage_from_sample.py`), diviso a mano in tre parti (nome in `function_names.tsv` o intervallo di
+indirizzi; stima grezza):
+
+| parte | quota del tempo | riscritta (funzioni registrate in `recomp/game`) |
+|---|---|---|
+| **logica del gioco** (AI, azioni, regole, animazione, palla, partita) | ~57% | **~21%** |
+| grafica PS2 (pacchetti VIF/GS, texture: `0x13D000`–`0x14C000` e simili) | ~33% | ~1% |
+| SDK, CRI, librerie | ~9% | 0% |
+
+La grafica e le librerie non si riscrivono: spariscono con la pista A. L'obiettivo della pista B è la riga della
+logica. In istruzioni statiche le riscritture sono l'1,6% di tutto il codice (3,9% dell'overlay della partita), perché
+il totale comprende menu, modalità, rete e librerie che in partita non girano.
+
+**Le più pesanti ancora da riscrivere** (tempo proprio, inclusivo): `0x973EC0` (1,4%, 2,8%), `0x99DCB0` (1,4%, 1,9%),
+`0x930240` Pes6Player_ApplyMotionMovement (0,8%, 1,9%), `0xBDB8B0` e `0xBDB730` (rosa attiva), `0x944A50`,
+`0x208210` Pes6Match_FindResourceIndex, `0x9B4D70` Pes6Replay_RecordFrame, `0x99D5E0` ruoli della formazione,
+`0x9C1230` contatto palla-giocatore; poi le classi d'azione ancora aperte (passaggio 5/6, tiro 4, controllo 14 e 0,
+cross 9, pressing 12/13/15/22/23, portieri). Ordine: tempo e quanto c'è da imparare (AI, mosse, animazione prima).
+
 ## 5. I prossimi passi concreti
 
 1. **Copertura per esecuzione** (§4): fatto il 12/12, `FRAME_MAP.md` e `function_names.tsv`. Tutte le 551
