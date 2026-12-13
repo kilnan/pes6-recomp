@@ -258,11 +258,21 @@ namespace pes6
             return s;
         }
 
+        // PES6_FILE_SERVICE_LOG: when an open starts and ends, in server passes (the open pumps the server)
+        void logOpen(const char *what, const std::string &file)
+        {
+            if (g_verbose)
+                std::fprintf(stderr, "[filesvc] vb%llu pass %llu phase %u %s %s\n", (unsigned long long)vb(),
+                             (unsigned long long)g_passes, u32(0x37AC70u), what, file.c_str());
+        }
         void wOpenAfs(uint8_t *r, R5900Context *c, PS2Runtime *rt)
         {
             const uint32_t p = GPR_U32(c, 4), e = GPR_U32(c, 5), ra = GPR_U32(c, 31), sp = GPR_U32(c, 29);
             g_pendingOpen = resolveAfs(p, e);
+            logOpen("open", g_pendingOpen.what);
             g_orig[kOpenAfs](r, c, rt);
+            if (returned(c, ra, sp))
+                logOpen("open returned", g_pendingOpen.what);
             if (returned(c, ra, sp) && GPR_U32(c, 2) != 0u)
                 g_handles[GPR_U32(c, 2)] = g_pendingOpen;
         }
@@ -270,7 +280,10 @@ namespace pes6
         {
             const uint32_t path = GPR_U32(c, 4), ra = GPR_U32(c, 31), sp = GPR_U32(c, 29);
             g_pendingOpen = resolvePath(path ? str(path) : std::string());
+            logOpen("open", g_pendingOpen.what);
             g_orig[kOpen](r, c, rt);
+            if (returned(c, ra, sp))
+                logOpen("open returned", g_pendingOpen.what);
             if (returned(c, ra, sp) && GPR_U32(c, 2) != 0u)
                 g_handles[GPR_U32(c, 2)] = g_pendingOpen;
         }
@@ -438,6 +451,7 @@ namespace pes6
             s.dst = GPR_U32(c, 6);
             s.readPass = g_passes;
             s.readPhase = u32(0x37AC70u);
+            logOpen("read", s.what);
             s.flipped = false;
             // the guest's own idea of the file's size, against the native one
             const uint32_t guestSize = u32(h + 0x0Cu);

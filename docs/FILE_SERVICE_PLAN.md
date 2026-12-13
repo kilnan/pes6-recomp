@@ -83,6 +83,36 @@ Restano sul percorso della CRI: aperture, seek, chiusure, montaggio delle partiz
 caricatore audio `253B80`. Prossimi passi: le aperture e le partizioni native (passo 6), poi uno strato sotto gli
 stream audio, dove la regola degli slot va rovesciata (sarà il servizio a decidere quando legge lo stream).
 
+## Aperture, chiusure, montaggio: misura e decisione (13/12) [F]
+
+Misura (`PES6_FILE_SERVICE_LOG` registra anche il passaggio del server all'apertura e alla lettura; partita fino a
+vb7.000, 283 aperture): **ogni apertura fa girare il server esattamente una volta** prima della lettura, nello stesso
+vblank, e in quel passaggio il disco non legge mai; **nessuna apertura torna in un pezzo solo** (dentro c'è un cambio
+di thread).
+
+Analisi statica di Codex (sola lettura, sforzo medio), verificata a campione da me sul disassemblato (`163340`, la
+chiusura):
+- `163340` apre lo stream ADXSTM e chiama il server `15E3A0` finché il byte `+0x45` dello stream (richiesta di
+  apertura) non torna a zero: normalmente una volta. In quel passaggio un altro stream può leggere il disco.
+- La chiusura di una handle con uno stream aperto fa girare il server **quattro volte** (stop, chiusura, liberazione,
+  stop ripetuto); con `+04` nullo nessuna.
+- `ADXF_GetFsizeSct` interroga lo stream (`164170`) anche per le dimensioni ordinarie; `Seek` su una handle ferma
+  tocca solo `+0x14`.
+- Il montaggio (`15C038`) usa una handle privata con funzioni interne (`15CDC8`, `15C414 → 15D6C0`), non le
+  pubbliche; `ADXF_GetPtStat` analizza l'intestazione AFS e pubblica il record nel registro `3785D8`, che
+  `ADXT_StartAfs` usa per gli stream audio.
+- Pool ADXSTM `383D20` (40 × `0x60`), CVFS `50E440`, DVD `3865D0` (40 × `0x48`); storico ADXF `3789E0` (è la
+  contabilità che cambia già col modo nativo delle letture).
+
+**Decisione.** Aperture e chiusure native ora non convengono: per lasciare la partita identica dovrebbero rifare
+quei passaggi del server (1 all'apertura, 4 alla chiusura) e i cambi di thread che ci sono dentro, chiamando codice
+della CRI da codice nativo con interruzioni a metà. Il rischio è alto e il guadagno piccolo finché la CRI serve agli
+stream audio. Si riprendono insieme agli stream, quando il server file stesso diventa nativo.
+
+**Per la versione web** non serve: tutte le letture del disco, stream compresi, arrivano già al `sceCdRead` dell'host
+(`readCdSectors`, `Support.h`), che legge settori dall'immagine. Per partire senza copiare tutta l'ISO basta che quel
+backend legga i settori a richiesta (OPFS o rete); il servizio file non cambia il quadro.
+
 ---
 
 
