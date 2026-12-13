@@ -288,3 +288,28 @@ completes. Slot reservation and completion use the same lock, so the latest slot
 - [measured] Three unpaced replays per mode, 488 GPU snapshot publications per pass. Publication and buffer
   preservation took 406 µs per snapshot with eager copying and 138 µs with lazy copying, down 66%. The lazy
   path preserved 413 of 1,464 views at slot reuse. These timings cover the publication and preservation calls.
+
+## 12. `PES6_TEX_DEDUP`: the last difference explained (13/12) [F]
+
+Six deterministic runs of the goal region (`cpu_vs_cpu.txt`, `FAST`, our target dumped every 25 vblanks from vb20700
+to vb23200 with `PES6_OT_DUMP_VB`, 102 images each; options as the `gsoff` profile), binary of the night of 13/12:
+
+| runs | images that differ |
+|---|---|
+| ×2, dedup off vs off (`dd_off1`, `dd_off2`) | `ot_21025` |
+| ×2, dedup on vs on (`dd_on`, `dd_on2`) | `ot_21025` |
+| ×2, off vs on (each pair) | `ot_22175`, sometimes `ot_21025` |
+| ×1, off vs on (`dd_s1_off`, `dd_s1_on`) | `ot_22175` |
+
+- `ot_21025` changes between runs of the same configuration: the run-to-run variation already noted in §10.
+- `ot_22175` differs in **one pixel**, (1245, 681) near the bottom-right corner, which takes one of two values:
+  (107, 88, 75) or (102, 85, 73). At ×2 the runs without dedup give the first and those with dedup the second; at ×1
+  it is the other way round. Both values are produced without dedup, so the switch does not make a wrong pixel: it
+  changes which of two legitimate states of an animated element the capture meets (the skipped writes change the
+  GS thread's timing). Not the ×N planes either (same at ×1).
+- In all six runs the guest state (`ee`, `spr`, `iop`) is identical at every hash, and `=verify` (§10) found no upload
+  that would have changed local memory: the emulated VRAM stays exact.
+- Counter at vb23200 (×2): 377.904 uploads not written (8.490,9 MB), 818.808 written (1.924,1 MB).
+
+So nothing open remains against `PES6_TEX_DEDUP`; turning it on by default is a decision for the user (it changes
+`port_check`'s `gsoff` pictures through this timing, so that reference would be re-recorded).

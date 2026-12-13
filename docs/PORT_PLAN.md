@@ -142,6 +142,21 @@ lavoro che il renderer nativo toglie (pista A). Le funzioni pesanti mai citate (
    più lento può spostare quella scelta. Misurato: in una partita intera CPU contro CPU (LOGIC) e in 8.000 vblank col
    VU1 il flag `0x3FAE65` non cambia mai, quindi oggi non succede. Per un orologio nativo il punto stretto è `0x1105C8` (119 chiamate), non
    `0x110578` (va tenuto insieme al comparatore e all'interrupt degli allarmi).
+   **Notte del 13/12** (dettagli nei documenti citati; tutto dietro interruttori, a interruttori spenti la partita
+   intera dà l'hash di riferimento `45f4b3a4a4379e93` con il binario nuovo):
+   - **Stream audio letti dall'host** (`PES6_FILE_SERVICE_STREAMS`, `FILE_SERVICE_PLAN.md`): 499 letture in una
+     partita intera (1.948 con l'audio CRI nativo, 10 contese col disco), scene, scratchpad e IOP identici; nella RAM
+     dell'EE cambia solo la contabilità della catena CVFS/DVD/SRD.
+   - **Audio**: `PES6_AUDIO_CRI=native` + moduli minimi + AOT su una partita intera col muro: stessa sequenza di 35
+     scene, deterministico (due run, 1.239 impronte uguali), quindi nuovo riferimento per l'audio nativo; lo
+     spostamento di un vblank viene dagli indirizzi dell'IOP che l'EE conserva (area moduli +0x37A00, heap +0xCC80).
+     Progetto del driver nativo AUDIO/LIBSD/SDRDRV in 10 tappe: `AUDIO_DRIVER.md`.
+   - **Texture**: `PES6_TEX_DEDUP` non ha più differenze aperte (un solo pixel che cambia per tempi, non per
+     contenuto: `GS_OFF.md` §12); accenderlo di default è una scelta.
+   - **Pista B, animazione**: 18 funzioni riscritte (gruppi `anim`, `anim2`, `REWRITE.md` §37–38), 0 differenze nei
+     confronti, partita intera identica con tutte attive.
+   - **Regole**: falli, cartellini e rigori letti nel codice (`GAME_RULES.md` §10), il blocco del fallo confermato dal
+     vivo; il record della rosa proposto è smentito e va ritrovato.
 3. **Classi d'azione**: verificare dal vivo, con le run veloci, i nomi proposti in `GAME_PLAYERS.md` §11 (un
    campionamento per tick insieme agli eventi della palla); poi riscrivere le classi più frequenti (7, 24, 253, 43).
 4. **Regole**: i falli in area e i cartellini, con una partita che li produca (`GAME_RULES.md` §9).

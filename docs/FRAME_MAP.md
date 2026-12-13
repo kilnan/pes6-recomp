@@ -150,7 +150,7 @@ lavoro che il renderer nativo toglie.
 `0x1316F0` interpola (quaternioni sull'arco corto, traslazioni lineari) → `0x132500` / `0x1326D0` costruiscono le
 matrici gerarchiche. Lo specchiamento passa da `0x131D40 → 0x132280 → 0x1322C0`. Sopra ci sono le rotazioni
 procedurali dello sguardo (`0x278610 → 0x27A2A0 → 0x279920 / 0x278C30`) e i morph ausiliari
-(`0x1B36A0 → 0x1B3820`) [I]. Questo blocco è il candidato naturale per il prossimo gruppo di riscritture.
+(`0x1B36A0 → 0x1B3820`) [I]. Il cuore del blocco (da `0x1314F0` alle matrici e allo specchiamento, nove funzioni) è riscritto ed esatto su una partita intera dal 13/12 (gruppo `anim`, `REWRITE.md` §37); restano `0x130BC0`, il giro degli attori e gli strati sopra.
 
 ## 6b. Il secondo giro: meccanismi trovati (12/12 sera)
 

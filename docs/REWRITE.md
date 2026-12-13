@@ -962,3 +962,183 @@ aibhv 14) over the full CPU-vs-CPU match (`aiclassic_full2`, to vb63.000): **`[s
 41.238 (2.665), `0x916620` 31.999, `0x970590` 27.169, `0x970BE0` 24.906, `0x91A380` 19.214, `0x915EA0` 17.980,
 `0x98D350` 17.051, the role adjusters 6.000-15.000 each, `0x98C460` 12.784, `0x90BD80`/`0x912460`/`0x90CDF0` 12.442,
 `0xC661A0` 8.925, `0x918780`/`0x918D80` 5.154, `0x911160` 2.430, `0x970F70` 2.229.
+
+## 37. The animation pipeline, group `anim` (13/12)
+
+`recomp/game/game_anim.cpp`, nine resident functions (main ELF), all resumable (each has guest calls: the clip-format
+decoders through the table at `0x375C20`, `sceVu0` helpers), `wholeRam`: `0x1314F0` `Pes6Anim_EvaluateClip` (advance,
+clamp or wrap the controller's time, transitions, interval load, interpolation, mirror requests), `0x130370` find the
+key interval, `0x1304E0` load the keys (formats 1–5; formats 0, 6, 7 go to `0x130BC0`, not rewritten), `0x1316F0`
+interpolate (quaternions on the short arc, translations linear), `0x132500` / `0x1326D0` pose snapshot and hierarchical
+matrices, `0x131D40` / `0x132280` / `0x1322C0` mirroring. The data layout (controller, clip, bone) is at the top of the
+file. Drafted by Codex (gpt-6.3-astra) from the generated code and the disassembly, registered and checked here.
+
+**Check** (`LOGIC`, cpu_vs_cpu, `PES6_REWRITE_VERIFY=anim PES6_REWRITE_VERIFY_WINDOW=1`, to vb9.000): the bound of
+400.000 cycles sends every call to the gate without the window (§11); with it, **0 differences** in 25.580 compared
+calls (whole RAM each: `EvaluateClip` 10.429, `PreparePoseMatrices` 10.616, `ApplyMirrorChange` 2.859,
+`InterpolateLocalPose` 1.211, `MirrorBoneTransforms` 311, `LoadBoneKeyframes` 101, `BuildBoneMatrices` 50,
+`FindKeyframeInterval` 3). `MirrorPose` (`0x132280`) is never compared (always at the gate).
+
+**Long match** (`PES6_REWRITE=anim`, the whole CPU-vs-CPU match, 62.000 vblank): **identical to the reference** in all
+1.239 `[statehash]` records and in the scenes, final hash `45f4b3a4a4379e93` (`wz_default3`). Calls rewritten:
+`ApplyMirrorChange` 432.541, `EvaluateClip` / `FindKeyframeInterval` / `LoadBoneKeyframes` / `InterpolateLocalPose`
+~327.400 each, `PreparePoseMatrices` 322.824, `BuildBoneMatrices` 187.405, `MirrorPose` / `MirrorBoneTransforms`
+~156.630 (the rest resumed into the original at a checkpoint). `MirrorPose` is covered by this run only.
+Not covered: `0x130BC0` (the other decoder) and the layers above (`0x27AB50` actor loop, `0x27ADB0`, the gaze rotations
+`0x278610`…, the auxiliary morphs `0x1B36A0`).
+
+## 38. Animation, second batch: group `anim2` (13/12)
+
+`recomp/game/game_anim2.cpp`, nine more resident functions, same style: `0x27AB50` `Pes6Anim_UpdateMatchActors` (the
+23 actors at `0x58E5B0`, stride `0x240`: position, morphs, animation, snapshot of the parameters at info
+`+0x52..+0x5A`), `0x27ADB0` `Pes6Anim_UpdateActor` (current and previous clip, blend weight info `+0x48`, heading node
+`+0x1F0`), the gaze (`0x278610` task, `0x27A2A0` actors with at least 17 bones, `0x279920` target and limits,
+`0x278C30` blend into bones 11 and 16), the auxiliary morphs (`0x1B36A0`, `0x1B3820`, bank `0x3AFC28`), and
+`0x130BC0` the decoder of clip formats 0, 6, 7. Drafted by Codex, checked here.
+
+**One bug found by the check**: in `0x27ADB0` the original still holds in `v0` the table address it used for `s5`
+(`0x27AE08`) when it calls `0x17E140`; the draft loaded `s5` without it. It shows only when the window stops exactly at
+that call (3 of 4.939 compared calls of `0x27AB50`); fixed.
+
+**Check** (`LOGIC`, cpu_vs_cpu, `PES6_REWRITE_VERIFY=anim2 PES6_REWRITE_VERIFY_WINDOW=1`, to vb9.000, after the fix):
+**0 differences** in 62.349 compared calls (`UpdateActorMorph` 24.691, `UpdateActor` 8.088, `UpdateLookTask` 6.939,
+`UpdateMatchActors` 4.939, `ComputeLookRotation` 3.811, `ApplyLookRotation` 3.757, `EvaluateActorMorph` 114,
+`UpdateLookDirections` 10).
+
+**Long match** (`PES6_REWRITE=anim,anim2`, 62.000 vblank): **identical to the reference** (all 1.239 records, scenes,
+final hash `45f4b3a4a4379e93`), before and after the fix. Calls rewritten: `UpdateActorMorph` 1.214.204,
+`UpdateActor` 328.850, `ComputeLookRotation` 243.676, `ApplyLookRotation` 190.898, `UpdateLookTask` 60.218,
+`UpdateMatchActors` 57.030, `UpdateLookDirections` 56.967. **Not covered**: `0x130BC0` (0 calls: no clip of formats
+0, 6, 7 in this match).
+
+With §37, the animation of the match from the actor loop down to the bone matrices is readable C++ (18 functions).
+
+## 39. The referee's foul handling: group `fouls` (13/12)
+
+`recomp/game/game_fouls.cpp`, six functions of the match overlay (`image = "game"`), drafted by Codex (after a usage
+limit, in two runs) and checked here: `0xB985A0` `Pes6Foul_Tick` (the referee's foul step: countdown and age of the
+foul, then the four routines in order), `0xB98470` the advantage window, `0xB97E60` scheduling or cancelling the
+whistle, `0xB98610` `Pes6Foul_Register` (severity adjusted by the referee bias, foul spot, offender and victim, the
+sanction from the referee-profile thresholds), `0xB94C80` counting a card, `0xB94A70` the dismissal check. Data layout:
+`GAME_RULES.md` §10 (the squad record is `0x592980 + team·0x6900 + slot·0x348`, confirmed live).
+
+**Check** (`match_cross_long.txt`, `LOGIC`, `PES6_REWRITE_VERIFY=fouls PES6_REWRITE_VERIFY_WINDOW=1`, to vb13.000,
+five fouls): **0 differences** (`Tick` 5.079 compared calls, `AdvantageWindow` 399, `Register` 10, `CountCard` 3,
+`CheckDismissal` 3, `ScheduleWhistle` 1: almost always at the gate).
+
+**First half with fouls** (`match_cross_long.txt` to vb32.000, `PES6_REWRITE=fouls` against the same binary without):
+**identical** in all 639 `[statehash]` records and in the scenes; every call rewritten (`Tick`, `AdvantageWindow`,
+`ScheduleWhistle` 19.564 each, `Register` 18, `CountCard` and `CheckDismissal` 3). **Not covered**: a yellow or red
+card, a penalty, a dismissal (none in the run: sanction 1 every time).
+
+## 40. CRI ADXSTM, the stream server: group `adxstm` (13/12)
+
+`recomp/game/cri_adxstm.cpp`, three resident CRI functions drafted by Codex (offline it compared them with the
+generated code on 100.000 synthetic cases) and checked here: `0x163890` `adxstm_ExecRead` (poll CVFS, publish the
+finished chunk through the SJ vtable, boundary callback, reserve the next chunk, CVFS seek and read: the algorithm in
+`FILE_SERVICE_PLAN.md`), `0x163CB8` `adxstmf_stat_exec` (open/close/start/stop requests `+0x45..+0x48`), `0x163EC0`
+`adxstm_ExecServer` (guard `0x383D14`, scan of the 40 records). It is the step before a native file server: the
+stream logic in readable C++, exact, ready to have its CVFS calls served by the host.
+
+**Long match** (`PES6_REWRITE=adxstm`, the whole CPU-vs-CPU match): **identical to the reference** (1.239 records,
+scenes, `45f4b3a4a4379e93`); rewritten `adxstm_ExecRead` 140.272 of 140.272 calls, `adxstmf_stat_exec` 520.825 of
+521.436, `adxstm_ExecServer` 128.086 of 128.700.
+
+**Differential check: not usable as is.** `PES6_REWRITE_VERIFY=adxstm` with the window reports 0 differences for
+`adxstmf_stat_exec` (2.347 calls) but 2 for `adxstm_ExecRead` (of 141) and 321 for the scan (of 19.435; the first is
+byte `0x383260`, written by `0x15F250` elsewhere in CRI, 0x12 against 0x01). These functions do disc I/O through CVFS
+(the host `sceCdRead` and its streaming position are not part of the state the check saves and restores), so running
+each call twice cannot give the same result [I]. The fix is the one of §21: stop both legs at the CVFS calls
+(`stopAt` = the device functions reached through `0x16B0B0`, `0x16B118`, `0x16B2A0`), then compare there. Until then
+the guarantee for this group is the long match.
+
+**With the stops** (`stopAt` on `0x16AC80`, `0x16AFD0`, `0x16B0B0`, `0x16B118`, `0x16B180`, `0x16B2A0` in the
+registration, rerun to vb9.000): `adxstm_ExecRead` **0 differences** (102 compared, each up to its first CVFS call),
+`adxstmf_stat_exec` 1 of 12.117, the scan 122 of 19.523. In the scan's differences the two legs stopped at different
+places (`s0`, `s1`, `sp`, `ra`, `pc` differ): in the rewritten leg the nested `0x163CB8` stops at the CVFS calls, in
+the original leg the nested original does not, so the check cannot pair them [I]. The one difference of
+`adxstmf_stat_exec` was not looked at (the 20 diff lines went to the scan). The guarantee stays the long match.
+
+## 41. Action class 24, `recover_to_play`: group `class24` (13/12)
+
+`recomp/game/game_class24.cpp`: the handler `0xACCFD0` (`GAME_PLAYERS.md` §11.2; match overlay), all 19 explicit
+sub-actions of `+0x18` and the default path (braking, realignment of `+0x26/+0x28`, recovery motions, the choice
+between open play and a stoppage; speeds `+0x1C/+0x20`, countdown `+0x62`), 172 call sites, 78 backward branches.
+Drafted by Codex (offline: 600.000 synthetic cases against the generated code), checked here.
+
+**Check** (cpu_vs_cpu, `LOGIC`, window, to vb12.000): **0 differences** in 391 compared calls (347 up to the window's
+end). **Long match** (`PES6_REWRITE=class24`): **identical to the reference** (1.239 records, scenes). Of 3.773 calls,
+443 run whole in the rewrite and 3.330 hand the rest to the original at a checkpoint (`resumed`): the tail of the
+handler is less covered by this run than its head.
+
+## 42. The match frame (`frame`) and action class 7 (`class7`) (13/12)
+
+**`frame`** (`recomp/game/game_frame.cpp`, six resident functions): `0x271E40` `Pes6Match_SceneFrame` (eight
+virtual pads, suspension check, the match update, pad history), `0x271DB0` `Pes6Match_Update` (one or two ticks from
+the speed `0x591BCE` and the veto `0x5922F6`), `0x271080` `Pes6Match_TickRunning` (replay or the eight level-1 states,
+tick phase `0x591DC4 & 3` → `0x591DC8`, effects, statistics, replay recording, countdown `0x5A3034`), and the sound
+callback scheduler `0x255EF0` / `0x305F60` / `0x342570` (callback at context `0x58C6D0 + 0xC`; active and free lists
+`+0x1C/+0x20`, links `+0x10/+0x14`, data `+0x18`; timed tasks through `0x338D00`, 32-entry command queue `0x332E70`).
+The file reads as the map of a match frame: every callee is named in a comment.
+- **Long match** (`PES6_REWRITE=frame`): **identical to the reference** (1.239 records, scenes). These functions
+  call work that spans the frame, so almost every call hands the rest to the original at its first checkpoint
+  (`SceneFrame` / `Update` run whole 6 times in 54.752, `TickRunning` 8.008 in 53.496, the sound callbacks a few
+  hundred): exact, but as running code they cover little; their value is the map.
+- **Differential check: hangs.** With `PES6_REWRITE_VERIFY=frame PES6_REWRITE_VERIFY_WINDOW=1` the run stopped
+  advancing at vb7.408 with the process at 99% CPU and was killed after 35 minutes: the windowed check does not cope
+  with functions whose calls span the frame [I]. Not investigated.
+
+**`class7`** (`recomp/game/game_class7.cpp`, 6.014 lines): the handler `0x97DF20` of action class 7, `free_movement`
+(`GAME_PLAYERS.md` §11.2: movement without the ball toward `+0x6C/+0x70`, turning, accelerating, braking, motion
+changes, intervention checks), all 22 sub-actions of `+0x18` and the default path, 386 call sites, 110 backward
+branches. Drafted by Codex, checked here.
+- **Check** (cpu_vs_cpu, `LOGIC`, window, to vb9.000): **0 differences** in 34.159 compared calls (9.703 up to the
+  window's end).
+- **Long match** (`PES6_REWRITE=class7`): **identical to the reference** (1.239 records, scenes, `45f4b3a4a4379e93`);
+  **712.214 of 712.353 calls run whole in the rewrite** (139 resumed in the original). The most frequent action of
+  the match is readable C++ and exact.
+
+## 43. Action class 253, `position_for_restart`: group `class253` (13/12)
+
+`recomp/game/game_class253.cpp`: the handler `0xBA27F0` (movement and waiting while a restart is prepared: direction,
+target `+0x6C/+0x70`, distance, turning, braking, stopping; gait `+0x201`), 15 sub-actions and the default path,
+126 call sites, 66 backward branches. Drafted by Codex (offline: 600.000 synthetic cases), checked here.
+- **Check** (cpu_vs_cpu, `LOGIC`, window, to vb12.000): **0 differences** in 561 compared calls (559 up to the
+  window's end).
+- **Long match** (`PES6_REWRITE=class253`): **identical to the reference**. Of 5.161 calls, 40 run whole and 5.121
+  hand the rest to the original at a checkpoint: as for class 24, the head is covered better than the tail.
+
+**All of the night together** (`PES6_REWRITE=anim,anim2,fouls,adxstm,class24,class7,frame`, the whole CPU-vs-CPU
+match): **identical to the reference** (1.239 records, scenes, `45f4b3a4a4379e93`).
+
+**Acceptance with the VU1** (`FAST`, cpu_vs_cpu to vb20.000, same binary): all eight groups of the night
+(`anim,anim2,fouls,adxstm,class24,class7,class253,frame`) against no rewrite: `ee`, `spr`, `iop` **identical in all
+399 records**, scenes identical; `more` (VU and GS memories, `FAST` profile) differs in 27 records, and two runs
+without any rewrite already differ in 24: the noise the profile documents, not the rewrites.
+
+## 44. Action class 2, `dribble`: group `class2` (13/12)
+
+`recomp/game/game_class2.cpp` (13.135 lines): the handler `0xABA120`, the largest of the game (43.720 bytes), 35
+sub-actions and the default path (steering, speed, ball attachment, touch motions, kick selection; desired travel
+`+0x2C`), 966 call sites, 220 backward branches. Drafted by Codex, checked here.
+- **Check** (cpu_vs_cpu, `LOGIC`, window, to vb12.000): **0 differences** in 339 compared calls (each up to the
+  window's end).
+- **Long match** (`PES6_REWRITE=class2`): **identical to the reference**, but **none** of the 2.991 calls runs whole:
+  every one hands the rest to the original at its first checkpoint (`resumed` 2.991). The CPU match dribbles little,
+  and this handler always reaches a checkpoint early: its exactness rests on the windowed check, its tail is not
+  covered. A match with a human dribbling (pad script) is the next test.
+
+Codex reached its usage limit at 05:18 (until 08:53) before starting class 43 (`kickoff`, `0x9F1470`).
+- **Match with a human player** (`match_cross_long.txt` to vb32.000, `PES6_REWRITE=class2,class7,class24,class253`
+  against no rewrite): **identical** (639 records, scenes). Whole runs: `class7` 368.087 of 368.165, `class24` 317 of
+  2.542, `class253` 177 of 3.063, `class2` **0 of 1.847** again. The dribble handler always stops at a checkpoint
+  before its end [I: one of its first callees spans the scheduler's fast-path window]; to cover its tail, it would
+  need either a `cyclesFor` bound or the check with stops at that callee.
+
+## 45. Action class 43, `kickoff`: group `class43` (13/12)
+
+`recomp/game/game_class43.cpp` (467 lines): the handler `0x9F1470` (positioning and waiting for the kick-off, the
+taker's first touch, then class 7), five sub-actions, 35 call sites, seven backward branches; countdown `+0x62`,
+commands `+0xB4`, target `+0x6C/+0x70`. Drafted by Codex (after its usage limit reset at 08:53), checked here.
+- **Check** (cpu_vs_cpu, `LOGIC`, window, to vb12.000): **0 differences** in 2.398 compared calls.
+- **Long match** (`PES6_REWRITE=class43`): **identical to the reference**; 63.533 of 63.541 calls run whole.

@@ -720,3 +720,14 @@ address	module	name	confidence	role	evidence
 0x165A58	main	ADXT_GetStat	F	Reads playback state through the internal getter while bracketing the call with ADX critical-section hooks.	Existing symbol, `ADXCRS_Lock → adxt_GetStat → ADXCRS_Unlock`.
 0x163470	main	ADXSTM_GetStat	I	Returns the stream handle's signed state byte through a wrapper with entry and exit hooks.	`0x162D40/48` are empty here, `0x1634A8` loads `+1`, completion/error checks compare 3/4.
 0x162CF8	main	ADXSTM_Lock	I	Acquires the shared SVM lock before stream-controller state and read operations.	Tail jump `SVM_Lock` at `0x1795B0`, paired unlock `0x162D10`, `adxstm_ExecRead`, `adxstmf_stat_exec`.
+0xB9CC30	game	Pes6Foul_ProcessContact	F	Evaluates a contact between two players and registers the foul it produces (13/12, GAME_RULES.md §10).	Calls 0xB9A770, then 0xB98610
+0xB9A770	game	Pes6Foul_EvaluateContact	F	Physical evaluation of a contact: foul kind, severity and advantage flag from classes, headings, speeds and ball distance.	Output +0 kind, +4 severity, +8 advantage
+0xB98610	game	Pes6Foul_Register	F	Registers a foul (spot, offender, victim, kind) and grades the sanction from the referee-profile thresholds; rewritten (group fouls).	Foul block 0xCBCDD0 +0x10..+0x18; squad record +0xE6
+0xB985A0	game	Pes6Foul_Tick	F	The referee's foul step: countdown and age of the foul, then advantage, whistle scheduling, disposition and whistle; rewritten.	Calls 0xB98470, 0xB97E60, 0xB970C0, 0xB966A0
+0xB98470	game	Pes6Foul_AdvantageWindow	F	Advances the advantage timer; the whistle becomes due after 8 - value/10 frames, or advantage ends when the offender's side regains the ball; rewritten.	0xCBCDD0..0xCBCDD8
+0xB97E60	game	Pes6Foul_ScheduleWhistle	F	Schedules or cancels the whistle from possession, ball position, sides and the timing parameter 0x591BE4; rewritten.	Delay at 0xCBCDE8
+0xB970C0	game	Pes6Foul_ResolveDisposition	I	Decides what happens to the pending foul: whistle now, keep advantage, or defer the sanction.	Returns 1..6 to 0xB966A0
+0xB966A0	game	Pes6Foul_ApplyDisposition	F	Whistles the foul (cause 4) or saves the incident for later (0xB94E80).	
+0xB94C80	game	Pes6Foul_CountCard	F	Counts a yellow (+0xD5) or red (+0xD6) card in the squad record; rewritten.	Squad record 0x592980 + team*0x6900 + slot*0x348
+0xB94A70	game	Pes6Foul_CheckDismissal	F	Sends a player off after two yellows or one red (0xB94B20); rewritten.	
+0xB94B20	game	Pes6Foul_DismissSquadPlayer	F	Clears the player's on-pitch flag (+0xD4) and updates the team and formation.	

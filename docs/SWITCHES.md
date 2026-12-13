@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 450: utente 102, prova 92, diagnostica 233, interno 12, da rimuovere 11.
+Totale 451: utente 102, prova 93, diagnostica 233, interno 12, da rimuovere 11.
 
 ## utente (102)
 
@@ -121,7 +121,7 @@ Totale 450: utente 102, prova 92, diagnostica 233, interno 12, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (92)
+## prova (93)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -141,6 +141,7 @@ Totale 450: utente 102, prova 92, diagnostica 233, interno 12, da rimuovere 11.
 | `PES6_CAM_STADIUM` | 1 | Con PES6_CAM: mentre la nostra camera è accesa le parti dello stadio che il gioco nasconde secondo dove guarda la sua camera (0x20E3A0) restano visibili; `=0` come il gioco (docs/GAME_CAMERA.md §7). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_DISPLAY_FILL` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | `=0`: la copia al display torna a essere disegnata dal GS (un frame vuoto) invece di ricevere la nostra immagine; con 0 il fermo immagine dopo l'ingresso è nero (docs/GS_OFF.md §4). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_FILE_SERVICE` | spento | `shadow`: ogni lettura ADXF completata viene riletta dal backend nativo (immagine del disco, tabelle AFS) e confrontata byte per byte con la RAM dell'EE, senza cambiare lo stato del gioco; `native`: le letture ADXF dei file noti le serve l'host, con la stessa coda del disco della CRI (uno slot per passaggio del server, ceduto agli stream audio), senza ADXSTM (docs/FILE_SERVICE_PLAN.md). | `recomp/runtime/pes6_fileservice.cpp` |
+| `PES6_FILE_SERVICE_STREAMS` | spento | Con PES6_FILE_SERVICE=native: anche le letture del disco degli stream ADXT (musica, folla, telecronaca) le fa l'host, allo stesso passaggio del server file (slot del disco virtuale, copia alla fase 8, completamento al passaggio dopo); ADXSTM e l'anello SJ restano quelli del gioco (docs/FILE_SERVICE_PLAN.md). | `recomp/runtime/pes6_fileservice.cpp` |
 | `PES6_GS_NORASTER` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | Fase 2e: mentre l'immagine più recente viene dal nostro target, il GS emulato non rasterizza la copia al display, il secondo disegno dei frame 2D (menu) né i draw a solo alfa; caricamenti, CLUT e trasferimenti restano; una lettura di pagine non disegnate (righe [gs:stale]) fa disegnare al GS le immagini dopo. `=0`: il GS li disegna come prima (docs/GS_OFF.md). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_HARNESS_BUILD` | work/harness-build | play.sh: cartella di build dell'harness da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_HUD_ZALL` | spento | Anche i draw della fase HUD testati contro la Z della scena vanno nell'HUD finale. | `rt/gs/hw/gs_fast_metal.mm` |

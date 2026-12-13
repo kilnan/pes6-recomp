@@ -924,6 +924,16 @@ namespace pes6::rewrite
         addPlayerRewrites();
         addActionRewrites();
         addMotionRewrites();
+        addAnimRewrites();
+        addAnim2Rewrites();
+        addFoulRewrites();
+        addAdxstmRewrites();
+        addClass24Rewrites();
+        addFrameRewrites();
+        addClass7Rewrites();
+        addClass253Rewrites();
+        addClass2Rewrites();
+        addClass43Rewrites();
         addAiRewrites();
         addSwitchRewrites();
         addAiPositioningRewrites();

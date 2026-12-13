@@ -181,3 +181,53 @@ Fischi della partita (`0x591F24` ≠ 0, causa e codice dal record del fischio):
   in area nelle run).
 - [?] La sequenza di ripresa 10 → 12 → 13 → 14 → 1: chi piazza la palla (`0x5A0BA0`) e chi aspetta il battitore.
 - [?] I supplementari e i rigori di fine partita (il secondo tempo è al §8).
+
+## 10. Falli, cartellini e rigori: analisi statica e prima verifica (13/12)
+
+Analisi statica di Codex (sola lettura, `work/dis/game.dis`); la verifica dal vivo è la run `rc_foul`
+(`match_cross_long.txt`, `LOGIC`, fino a vb32.000, `PS2X_WATCH_CHANGES` sul blocco del fallo e sul record del fischio).
+Corregge il §4: `0xB97E60` non valuta il contatto, programma il fischio; il fallo lo registra e lo gradua `0xB98610`.
+
+**Il flusso** [F]:
+```
+0xB9CC30(A, B, ...)            contatto fra A (chi commette) e B (chi subisce)
+    0xB9A770(out, A, B, ...)   valutazione fisica: tipo (+0), gravità (+4), vantaggio (+8)
+    0xB98610(A, B, tipo, gravità, ritardo, vantaggio)   registra il fallo e calcola il provvedimento
+0xB985A0()                     giro dell'arbitro (§4)
+    0xB98470()                 finestra del vantaggio (confronta 0x591E19 con l'ID di chi commette, non la squadra)
+    0xB97E60()                 programma o annulla il fischio (ritardi dal parametro T = 0x591BE4)
+    0xB970C0()                 decide cosa fare del fallo in sospeso (fischio, vantaggio, provvedimento rimandato)
+    0xB966A0(esito, 0xCBCD90)  fischio, oppure salva l'episodio per dopo (0xB94E80 / 0xB94D70)
+```
+
+**Il blocco del fallo `0xCBCDD0`**, campi nuovi: `+0x10` tipo del fallo, `+0x11` provvedimento (1 fallo semplice,
+2 richiamo [I], 3 giallo, 4 rosso diretto), `+0x12` chi commette, `+0x13` chi subisce, `+0x14` pad di chi subisce + 1,
+`+0x18` ritardo del fischio, `+0x20` tick dal fallo. Il punto del fallo è in `0x591E58/5C/60`.
+- **Dal vivo [F]**: alla parola `0xCBCDE0` i byte sono tipo 0, provvedimento 1, chi commette 0x15 o 0x16, chi subisce
+  0x0B (e 0x14/0x04, 0x16/0x06 negli altri falli); il ritardo parte da 25 (0x19) e scende di uno per frame. Dei cinque
+  falli registrati (vb4.781, 6.854, 10.650, 11.366, 11.986) tre sono fischiati (vb6.895, 11.405, 12.036), tutti con
+  causa 4 e indice di ripresa 4 (punizione) in `0x5926FE/FF`; gli altri due si chiudono senza fischio (vantaggio).
+
+**I cartellini** [F statico; record e punti confermati dal vivo, cartellini non visti]: nessuna estrazione a sorte per
+il cartellino. Ogni giocatore ha nel record della rosa (`0x592980 + squadra·0x6900 + posto·0x348`, passi esadecimali:
+letti come decimali davano dati sbagliati; squadra e posto dall'attore `+0x12`, `+0x11`) i punti fallo: `+0xE4` confermati, `+0xE6` proposti; `+0xD5`
+gialli, `+0xD6` rossi, `+0xD4` in campo. `0xB98610` somma la gravità ai punti e guarda quali soglie vengono superate:
+basi {35, 50, 100, 100} (richiamo, primo giallo, giallo successivo, rosso), corrette dal profilo dell'arbitro
+(`0xCBD09C`–`0xCBD09F`, un punto di parametro sposta la soglia di 1/4 · (49,5 − p)/49,5), con un minimo di gravità per
+ognuna ({10, 40, 40, 100}). Il richiamo vale solo nel primo tempo o dopo il 15° minuto del secondo. Il profilo
+dell'arbitro è scelto da `0x591BC6` (36 byte copiati da `0x3AC7F0 + 104·profilo + 62`). Alla ripresa (`0xBF9B10`,
+evento 13) i punti proposti diventano confermati, `0xB94C80` conta il giallo o il rosso e `0xB94A70` espelle
+(`+0xD4` = 0) con due gialli o un rosso.
+
+**I rigori** [F statico, non visti dal vivo]: stessa causa e codice della punizione (4, 9), indice di ripresa 5,
+tipo 4. È rigore un fallo di tipo 0 o 1 il cui punto cade nell'area di chi commette (|z| < 5160 e |x| > 9241, dal
+lato della sua porta); la palla va a x = ±10649, z = 0 (`0xB798F0`), `0xB942B0` piazza i giocatori, il tiratore
+(`0x591E4D`) e il portiere (`0x591E4E`).
+
+**Dal vivo** (`rc_pts`, RAM a vb12.400): tutti i 22 giocatori in campo (`+0xD4` = 1), nomi giusti a `+0x148`, punti
+fallo esattamente dei tre che hanno commesso falli: 0x16 21 (due falli), 0x14 7, 0x15 10 proposti e non ancora
+confermati (l'ultimo fallo). Con le soglie di questo arbitro (30 a `0xCBD09C`–`0xCBD09F`) il giallo arriva verso 54
+punti: nessun cartellino nel primo tempo, come si vede.
+
+**Da verificare dal vivo**: un cartellino (serve una partita con più falli o un arbitro severo), un rigore,
+l'espulsione e quando l'attore esce dal campo.

@@ -141,9 +141,10 @@ namespace pes6
         uint8_t *g_ram = nullptr;
         bool g_verbose = false;
         bool g_native = false; // PES6_FILE_SERVICE=native: owned handles are read by the host, not by ADXSTM
+        bool g_streams = false; // PES6_FILE_SERVICE_STREAMS (with native): the ADXT streams' disc reads are served by the host
         FileBackend g_backend;
 
-        enum Slot { kOpenAfs, kOpen, kRead, kStat, kClose, kServer, kExecOne, kCdRead, kStopSync, kSlots };
+        enum Slot { kOpenAfs, kOpen, kRead, kStat, kClose, kServer, kExecOne, kCdRead, kStopSync, kFsPass, kStmExec, kCvfsRead, kCvfsStat, kSrdServer, kSrdAlloc, kSlots };
         PS2Runtime::RecompiledFunction g_orig[kSlots] = {};
         const char *const k_partNames[] = {"0_SOUND.AFS", "0_TEXT.AFS", "E_SOUND.AFS", "E_TEXT.AFS", "OVER.AFS"};
 
@@ -233,6 +234,7 @@ namespace pes6
         // timing: server passes (adxf_ExecServer 0x15DA18, which runs adxf_ExecOne 0x15D928 on every open handle)
         // from ReadNw to the pass that turns the handle's status terminal, by size of the read
         uint64_t g_passes = 0;
+        uint64_t g_fsPass = 0; // file server passes (0x15E3C8), counted on entry (PES6_FILE_SERVICE_LOG)
         uint64_t g_nativeReads = 0, g_nativeSectors = 0, g_refused = 0;
         std::map<std::pair<uint32_t, uint64_t>, uint64_t> g_timing; // (sectors, passes) -> reads
 
@@ -584,10 +586,172 @@ namespace pes6
                 for (const auto &[h, s] : g_handles)
                     if (s.readVb != 0u && s.range.ok && lsn >= s.range.lsn && lsn < s.range.lsn + s.range.sectors)
                         who = s.what;
-                std::fprintf(stderr, "[filesvc] vb%llu pass %llu phase %u cdread lsn %u, %u sectors: %s\n", (unsigned long long)vb(),
-                             (unsigned long long)g_passes, u32(0x37AC70u), lsn, n, who.c_str());
+                std::fprintf(stderr, "[filesvc] vb%llu pass %llu fspass %llu phase %u cdread lsn %u, %u sectors: %s\n", (unsigned long long)vb(),
+                             (unsigned long long)g_passes, (unsigned long long)g_fsPass, u32(0x37AC70u), lsn, n, who.c_str());
             }
             g_orig[kCdRead](r, c, rt);
+        }
+        // PES6_FILE_SERVICE_LOG, the audio streams (docs/FILE_SERVICE_PLAN.md, stream section): the file server's own
+        // passes (0x15E3C8, counted on entry: g_passes moves only at its phase 5) and every change an ADXSTM stream
+        // execution (0x163890) makes to an ADXT stream record (slots 0-23 of the pool 0x383D20, 0x60 bytes each)
+        void wFsPass(uint8_t *r, R5900Context *c, PS2Runtime *rt)
+        {
+            ++g_fsPass;
+            g_orig[kFsPass](r, c, rt);
+        }
+        struct StmView
+        {
+            int8_t state, busy;
+            uint32_t accepted, ckPtr, ckLen, committed, cursor, boundary;
+            bool operator!=(const StmView &o) const
+            {
+                return state != o.state || busy != o.busy || accepted != o.accepted || ckPtr != o.ckPtr || ckLen != o.ckLen ||
+                       committed != o.committed || cursor != o.cursor || boundary != o.boundary;
+            }
+        };
+        StmView stmView(uint32_t s)
+        {
+            const uint8_t *b = g_ram + (s & 0x1FFFFFFu);
+            return {(int8_t)b[1], (int8_t)b[2], u32(s + 0x20u), u32(s + 0x24u), u32(s + 0x28u), u32(s + 0x34u), u32(s + 0x58u), u32(s + 0x30u)};
+        }
+        void wStmExec(uint8_t *r, R5900Context *c, PS2Runtime *rt)
+        {
+            const uint32_t s = GPR_U32(c, 4), ra = GPR_U32(c, 31), sp = GPR_U32(c, 29);
+            const uint32_t slot = (s - 0x383D20u) / 0x60u;
+            const bool watch = g_verbose && s >= 0x383D20u && slot < 24u && (s - 0x383D20u) % 0x60u == 0u;
+            const StmView before = watch ? stmView(s) : StmView{};
+            g_orig[kStmExec](r, c, rt);
+            if (!watch)
+                return;
+            const StmView a = stmView(s);
+            if (a != before)
+                std::fprintf(stderr, "[filesvc] vb%llu fspass %llu phase %u stm %u%s: state %d->%d busy %d->%d accepted %u ck 0x%x+%u->0x%x+%u cursor %u->%u committed %u boundary %u\n",
+                             (unsigned long long)vb(), (unsigned long long)g_fsPass, u32(0x37AC70u), slot,
+                             returned(c, ra, sp) ? "" : " (preempted)", before.state, a.state, before.busy, a.busy, a.accepted,
+                             before.ckPtr, before.ckLen, a.ckPtr, a.ckLen, before.cursor, a.cursor, a.committed, a.boundary);
+        }
+        // ---- native stream reads (PES6_FILE_SERVICE_STREAMS, docs/FILE_SERVICE_PLAN.md "stream reads") ----
+        // ADXSTM (0x163890) keeps all its logic (SJ ring, boundary callbacks, EOF); only the disc read below it changes.
+        // On the original path a stream's CVFS read (0x16B118) takes the disc's single request record (SRD, 0x385098)
+        // at phase 4 or 6 of file server pass P, the disc is read at P's phase 8 (0x16D138), the DVD server turns it
+        // complete at P+1's phase 3 and ADXSTM publishes it at P+1's phase 4 (measured: 207 of 207 reads). Here the read
+        // takes a virtual slot for pass P instead (refused, as the original is, when the record or the slot is taken),
+        // the host copies the sectors at P's phase 8, the CVFS status says complete from pass P+1 on, and while the
+        // slot is held any guest allocation of the record (0x16C690) is refused as the busy record would refuse it.
+        struct StmRead
+        {
+            uint32_t stm = 0, lsn = 0, n = 0, dst = 0;
+            uint64_t pass = 0;
+            bool copied = false;
+            std::string what;
+        };
+        std::map<uint32_t, StmRead> g_stmReads; // by CVFS handle
+        uint64_t g_tokenPass = ~0ull;           // the file server pass whose disc slot a native stream read holds
+        uint64_t g_stmServed = 0, g_stmSectors = 0, g_stmRefusedBusy = 0, g_stmGuest = 0, g_stmLate = 0, g_srdBlocked = 0;
+        uint32_t streamOf(uint32_t cvfs)
+        {
+            for (uint32_t i = 0; i < 24u; ++i)
+            {
+                const uint32_t stm = 0x383D20u + i * 0x60u;
+                if (g_ram[stm & 0x1FFFFFFu] != 0 && u32(stm + 0x08u) == cvfs)
+                    return stm;
+            }
+            return 0;
+        }
+        void copyStream(StmRead &q)
+        {
+            if (q.copied)
+                return;
+            q.copied = true;
+            g_buf.resize((size_t)q.n * kSector);
+            if (!g_backend.read(q.lsn, q.n, g_buf.data()))
+            {
+                std::fprintf(stderr, "[filesvc] vb%llu stream %s: host read of %u sectors at lsn %u failed\n", (unsigned long long)vb(),
+                             q.what.c_str(), q.n, q.lsn);
+                return;
+            }
+            std::memcpy(g_ram + (q.dst & 0x1FFFFFFu), g_buf.data(), g_buf.size());
+        }
+        void wCvfsRead(uint8_t *r, R5900Context *c, PS2Runtime *rt)
+        {
+            const uint32_t h = GPR_U32(c, 4), n = GPR_U32(c, 5), dst = GPR_U32(c, 6);
+            const uint32_t stm = (g_streams && h != 0u && (int32_t)n > 0) ? streamOf(h) : 0u;
+            if (stm == 0u)
+            {
+                g_orig[kCvfsRead](r, c, rt);
+                return;
+            }
+            const std::string name = str(u32(stm + 0x50u));
+            const FileBackend::Range f = g_backend.file(name);
+            const uint32_t pos = u32(stm + 0x0Cu) + u32(stm + 0x58u);
+            const uint32_t seg = dst & ~0x1FFFFFFu;
+            const bool ramOk = (seg == 0u || seg == 0x20000000u || seg == 0x30000000u || seg == 0x80000000u || seg == 0xA0000000u) &&
+                               (uint64_t)(dst & 0x1FFFFFFu) + (uint64_t)n * kSector <= 0x2000000u;
+            if (!f.ok || (uint64_t)pos + n > f.sectors || !ramOk)
+            {
+                ++g_stmGuest;
+                if (g_verbose)
+                    std::fprintf(stderr, "[filesvc] vb%llu stream \"%s\" read of %u at %u left to the guest (%s)\n", (unsigned long long)vb(),
+                                 name.c_str(), n, pos, !f.ok ? "file unknown" : !ramOk ? "destination" : "past the end");
+                g_orig[kCvfsRead](r, c, rt);
+                return;
+            }
+            if (g_tokenPass == g_fsPass || g_ram[0x385098u] != 0)
+            {
+                ++g_stmRefusedBusy; // the disc's request record is taken in this pass: the original's read returns 0 too
+                ret(c, 0);
+                return;
+            }
+            g_tokenPass = g_fsPass;
+            StmRead &q = g_stmReads[h];
+            q = StmRead{stm, f.lsn + pos, n, dst, g_fsPass, false, name};
+            ++g_stmServed;
+            g_stmSectors += n;
+            if (g_verbose)
+                std::fprintf(stderr, "[filesvc] vb%llu fspass %llu phase %u stream %s: native read of %u sectors at %u -> 0x%x\n",
+                             (unsigned long long)vb(), (unsigned long long)g_fsPass, u32(0x37AC70u), name.c_str(), n, pos, dst);
+            ret(c, (int32_t)n);
+        }
+        void wCvfsStat(uint8_t *r, R5900Context *c, PS2Runtime *rt)
+        {
+            auto it = g_stmReads.find(GPR_U32(c, 4));
+            if (it == g_stmReads.end())
+            {
+                g_orig[kCvfsStat](r, c, rt);
+                return;
+            }
+            StmRead &q = it->second;
+            if (g_fsPass <= q.pass)
+            {
+                ret(c, 2); // still reading (any status but 1 complete and 3 error)
+                return;
+            }
+            if (g_fsPass > q.pass + 1u)
+                ++g_stmLate;
+            copyStream(q); // (normally done at phase 8 already)
+            g_stmReads.erase(it);
+            ret(c, 1);
+        }
+        void wSrdServer(uint8_t *r, R5900Context *c, PS2Runtime *rt)
+        {
+            if (g_streams && u32(0x37AC70u) == 8u)
+                for (auto &[h, q] : g_stmReads)
+                    if (q.pass == g_fsPass && !q.copied)
+                    {
+                        copyStream(q);
+                        g_busySlot = g_passes; // the disc slot of this pass is used, as the guest's sceCdRead would mark it
+                    }
+            g_orig[kSrdServer](r, c, rt);
+        }
+        void wSrdAlloc(uint8_t *r, R5900Context *c, PS2Runtime *rt)
+        {
+            if (g_streams && g_tokenPass == g_fsPass)
+            {
+                ++g_srdBlocked; // a native stream read holds this pass's slot: the record would be busy
+                ret(c, 0);
+                return;
+            }
+            g_orig[kSrdAlloc](r, c, rt);
         }
         void wClose(uint8_t *r, R5900Context *c, PS2Runtime *rt)
         {
@@ -617,6 +781,12 @@ namespace pes6
                              (unsigned long long)g_nativeReads, (unsigned long long)g_nativeSectors,
                              double(g_nativeSectors) * kSector / 1048576.0, (unsigned long long)g_yielded,
                              (unsigned long long)g_refused);
+            if (g_streams)
+                std::fprintf(stderr, "[filesvc] === streams: %llu reads served by the host, %llu sectors (%.1f MiB); %llu refused (disc busy, "
+                             "as the original), %llu guest record allocations refused, %llu left to the guest, %llu completed late ===\n",
+                             (unsigned long long)g_stmServed, (unsigned long long)g_stmSectors, double(g_stmSectors) * kSector / 1048576.0,
+                             (unsigned long long)g_stmRefusedBusy, (unsigned long long)g_srdBlocked, (unsigned long long)g_stmGuest,
+                             (unsigned long long)g_stmLate);
             // per size: how many server passes it took (one line per size, "passes:reads ...")
             uint32_t cur = ~0u;
             std::string line;
@@ -641,6 +811,9 @@ namespace pes6
             {0x0015DE78u, kStat, wStat},       {0x0015D0B8u, kClose, wClose},
             {0x0015DA18u, kServer, wServer},   {0x0015D928u, kExecOne, wExecOne},
             {0x001147B0u, kCdRead, wCdRead},   {0x0015D738u, kStopSync, wStopSync},
+            {0x0015E3C8u, kFsPass, wFsPass},   {0x00163890u, kStmExec, wStmExec},
+            {0x0016B118u, kCvfsRead, wCvfsRead}, {0x0016B2A0u, kCvfsStat, wCvfsStat},
+            {0x0016D138u, kSrdServer, wSrdServer}, {0x0016C690u, kSrdAlloc, wSrdAlloc},
         };
     }
 
@@ -651,6 +824,7 @@ namespace pes6
             return;
         g_verbose = std::getenv("PES6_FILE_SERVICE_LOG") != nullptr;
         g_native = std::strcmp(env, "native") == 0;
+        { const char *st = std::getenv("PES6_FILE_SERVICE_STREAMS"); g_streams = g_native && st && *st && std::strcmp(st, "0") != 0; }
         if (!g_native && std::strcmp(env, "shadow") != 0)
         {
             std::fprintf(stderr, "[filesvc] PES6_FILE_SERVICE=%s unknown (shadow or native), off\n", env);

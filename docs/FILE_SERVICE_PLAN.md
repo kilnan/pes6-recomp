@@ -113,6 +113,62 @@ stream audio. Si riprendono insieme agli stream, quando il server file stesso di
 (`readCdSectors`, `Support.h`), che legge settori dall'immagine. Per partire senza copiare tutta l'ISO basta che quel
 backend legga i settori a richiesta (OPFS o rete); il servizio file non cambia il quadro.
 
+## Letture degli stream audio native (13/12, notte) [F]
+
+**Analisi statica** di Codex (sola lettura), riassunta; le parti usate sono verificate dalla sonda qui sotto:
+- ADXT apre i suoi stream in modo **asincrono** (`165700` → `1631E8`, niente `163340`): i primi 24 posti del pool
+  ADXSTM (`383D20`) sono degli stream ADXT, gli ultimi 16 di ADXF. Il disco ha **un solo record di richiesta** (SRD,
+  `385098`, allocato da `16C690`): chi lo prende per primo nel passaggio legge, gli altri vengono rifiutati e
+  restituiscono il pezzo di anello (spiega la precedenza dell'audio vista nella regola degli slot).
+- `163890` (ADXSTM, una per stream e per passaggio) controlla lo stato CVFS (`16B2A0`), poi, se la lettura
+  precedente è finita, divide il pezzo riservato (Put sulla linea 1, Unget del resto sulla linea 0), avanza il
+  cursore, chiama la callback del confine; poi riserva nell'anello SJ un pezzo nuovo (al più 512 settori, il confine
+  e la fine del file) e lo chiede a CVFS (`16B0B0` seek, `16B118` read → device DVD tramite tabella).
+- Record ADXSTM (`0x60` byte): stato `+01` (1 fermo, 2 legge, 3 finito, 4 errore), lettura in corso `+02`, CVFS `+08`,
+  primo settore `+0C`, settori `+14`, accettati `+20`, pezzo riservato `+24/+28`, massimo per lettura `+2C`, confine
+  `+30`, byte pubblicati `+34`, callback `+38/+3C`, richieste di apertura/chiusura/avvio/stop `+45`–`+48`, aperto `+49`,
+  nome e directory `+50/+54`, cursore `+58`. Anello SJRBF: vtable `391448`, Get `177318`, Unget `1776D8`, Put `177508`.
+
+**Sonda** (`PES6_FILE_SERVICE_LOG`: passaggi del server file `15E3C8` contati all'ingresso, e ogni cambiamento che
+`163890` fa a un record di stream ADXT), partita CPU contro CPU fino a vb8.000, `LOGIC` + `WALL`: **207 letture su
+207** seguono lo stesso calendario: la richiesta parte alla fase 4 del passaggio P, il disco la legge alla fase 8 dello
+stesso passaggio (stesso numero di settori), lo stream la pubblica alla fase 4 di P+1.
+
+**Il taglio** (`PES6_FILE_SERVICE_STREAMS=1`, con `PES6_FILE_SERVICE=native`): ADXSTM, l'anello SJ, le callback e la
+fine del file restano il codice del gioco; cambia solo la lettura sotto. `16B118` su un handle CVFS di uno stream ADXT
+prende uno slot virtuale del disco per il passaggio corrente (rifiutato con 0, come l'originale, se lo slot o il record
+SRD sono occupati), l'host copia i settori alla fase 8 (`16D138`), `16B2A0` dice "finito" dal passaggio dopo; finché lo
+slot è preso, `16C690` rifiuta il record agli altri come farebbe il record occupato. Lo slot preso conta anche per le
+letture in blocco native (la regola degli slot).
+
+**Risultato, partita intera** (`ws_streams` contro `wn_native2`, tutte e due `LOGIC` + `WALL` con le letture in blocco
+native, cpu_vs_cpu, 62.000 vblank): **499 letture degli stream servite dall'host** (11,2 MiB), nessuna lasciata alla CRI,
+nessuna completata in ritardo; **scene identiche (vblank compresi), scratchpad e IOP identici in tutte le 1.239
+impronte**: i dati degli stream arrivano all'IOP byte per byte e nello stesso momento. La RAM dell'EE differisce dal
+primo stream (vb2.150) e "more" in 75 impronte: è la contabilità della catena che non gira più (record SRD e DVD, cursore
+del device, i lock del kernel), della stessa classe delle letture in blocco (28 impronte "more" là). **Confronto della
+RAM parola per parola a vb5.000** (`PES6_REWRITE_EXITDUMP`, letture in blocco native con e senza gli stream): 25 parole
+in 5 zone, tutte contabilità o pila morta: i contatori SRD `0x3850F0`, il record del device DVD `0x38708C` (cursore e
+numero di settori), una zona temporanea `0x37EFF0`–`0x37F060` dove l'originale lascia il nome del file e i puntatori
+della sua lettura, una parola di pila morta `0x1FDBF30` [F].
+
+**Con l'audio nativo** (`PES6_AUDIO_CRI=native PES6_IOP_MODULES=min`, AOT; `wc_strm` contro `wc_bulk`, partita intera,
+`LOGIC` + `WALL`): **1.948 letture degli stream servite dall'host** (32,5 MiB: il renderer CRI nativo tira gli anelli
+più spesso), **10 rifiutate per disco occupato come l'originale**, scene identiche, scratchpad e IOP identici in tutte
+le 1.239 impronte; RAM dell'EE e "more" diverse come sopra. Il ramo della contesa fra stream è quindi esercitato.
+
+**Con il VU1** (`FAST` + `WALL`, fino a vb20.000, letture in blocco native con e senza gli stream): 279 letture degli
+stream servite dall'host, scene identiche, scratchpad e IOP identici in tutte le 399 impronte; RAM dell'EE e "more"
+(50 impronte, di cui circa 24 sono il rumore del profilo `FAST`) come sopra.
+
+**Non coperto**: il rifiuto del record SRD a una lettura del gioco mentre lo slot è di uno stream (0 casi: con le
+letture in blocco native il gioco non chiede quasi più il record). Errori di lettura e tentativi di ripetizione
+non esistono sul percorso nativo (l'host legge sempre).
+
+**Prossimo passo** verso il server file nativo: sostituire `163890` (la logica dello stream, con l'anello SJ fatto
+dall'host e la callback del confine chiamata come oggi), poi `163CB8` (aperture, chiusure, stop), poi il giro del
+server stesso; aperture e chiusure ADXF native vengono con quest'ultimo.
+
 ---
 
 

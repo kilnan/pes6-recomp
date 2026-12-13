@@ -177,6 +177,16 @@ namespace pes6::rewrite
     void addPlayerRewrites(); // game_players.cpp
     void addActionRewrites(); // game_actions.cpp
     void addMotionRewrites(); // game_motion.cpp
+    void addAnimRewrites();   // game_anim.cpp
+    void addAnim2Rewrites();  // game_anim2.cpp
+    void addFoulRewrites();   // game_fouls.cpp
+    void addAdxstmRewrites(); // cri_adxstm.cpp
+    void addClass24Rewrites(); // game_class24.cpp
+    void addFrameRewrites();  // game_frame.cpp
+    void addClass7Rewrites(); // game_class7.cpp
+    void addClass253Rewrites(); // game_class253.cpp
+    void addClass2Rewrites(); // game_class2.cpp
+    void addClass43Rewrites(); // game_class43.cpp
     void addAiRewrites();     // game_ai.cpp
     void addSwitchRewrites(); // game_switch.cpp
     void addAiPositioningRewrites(); // ai_positioning.cpp
