@@ -239,8 +239,58 @@ Steps 1-2 of the Mac's plan (NATIVE_PORT.md 3.1), on top of the native layer on 
   The integrated GPU shares memory bandwidth with the CPU. What is left of the cost is the supersampled wide scene
   (about 4 fps) and the 7.5 MB readback per picture (about 2 fps). Pictures (`runs/hot1/frames/hframe_*.png`,
   headless): 16:9, the HUD in place, sharp players.
+- **Where the time goes (8 December, window, `own:players:msaa:scene` + OWN_TARGET + WIDE at `PES6_SCENE_SCALE=1`).**
+  Measured with `PES6_WIN_PROFILE`, two snapshots (at 200 s and 320 s) subtracted, so only the match counts. The match
+  runs at 35-50 fps, a mean of 37-42 depending on the run.
+  - EE thread: 83% busy. Of its time: game code 40%, EE dispatch/scheduler 9%, native layer CPU prep 8%
+    (`objectPrepare`, `buildSkin`), memcpy etc. 5%, IOP AOT 4%, VU1 AOT under 1%. This is the limit.
+  - Window thread: 77% busy, nearly all in the GS picture's CPU conversion (`PresentFromLocalMemory`, `ReadCT16S`,
+    `CopyFrameToHostRgba`, through the async presentation's `PresentInPlace`). That picture is not drawn while the
+    window shows ours.
+  - GS thread: 50% busy (`WriteRow` 12%, the D3D12 renderer 10%, `ReadTexture` 5%). The GPU is not the limit at 1x.
+  - `PES6_OT_SKIP_GS=1` (opt-in, `gs_fast_d3d12.cpp` `Present`): while our picture is shown, the GS picture is not
+    converted. The displayed pages are still queued and read back, and the last converted picture is returned again.
+    The window thread drops to ~10% busy, **but the game's frame rate falls to a mean of 27-29 fps** (three runs, with
+    two variants of the skip; the control run without it: 37). The cause is not found yet: probably the timing between
+    the window's presentation and the game's own 50/25 fps choice. So it stays off. A first try in
+    `ps2_runtime.cpp`, which skipped the whole latch, did the same and was reverted.
+  - **Follow-up (same evening): an A/B test at `PES6_SCENE_SCALE=2`, two 300 s runs back to back, with and without the
+    skip. Both give ~30 fps in the match.**
+    - The earlier gap does not reproduce. It was run-to-run variance.
+    - The real finding: the PC is on the Windows **"Power saver"** plan. `typeperf` (`% Processor Performance`) puts the
+      CPU at 31-40% of its nominal speed for the whole run, about 1.1-1.4 GHz.
+    - `PS2X_PACING_STATS=1` shows the scheduler sleeping about 0% of the time, so the EE runs flat out. Guest vblanks
+      still arrive at about 50/s, so the game drops rendered frames.
+    - **9 December: at the user's request, the plan was switched to "High performance"
+      (`powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c`).** The CPU now runs at 97-98% performance.
+    - The match runs at a **flat 50 fps** at both `PES6_SCENE_SCALE=2` and `=1`, with 300 s runs.
+    - The scheduler now sleeps 30% of the time at 2x and 43% at 1x, so the EE has headroom.
+    - Earlier profiles and fps numbers in these notes were taken on "Power saver" (CPU at about 1/3 speed). Compare new
+      measurements only with ones on the same plan.
+  - `gs:fps` counts game frames (`gs_stats_backend.cpp`: the display copy's first sprite into FBP 0x80).
+
 - Not done (the user decides): step 4 (HUD/menus in our renderer, NORASTER), FINAL, presentation without the readback
   (D3D12 to OpenGL sharing).
+
+### Recording footage (9 December)
+
+- **`PES6_REC=<file.raw>`** (opt-in): new harness file `win_recorder.cpp`, plus one call in `gs_fast_d3d12.cpp`'s
+  publish callback (`pes6RecFrame`). It records our published picture as raw RGB frames, each with a timestamp.
+  - By default the frames are 2x2 box-averaged: the 1820x1024 picture at 2x is stored at 910x512, about 3.6 GB a
+    minute.
+  - Options: `PES6_REC_FROM` (seconds after start), `PES6_REC_SECS`, `PES6_REC_HALF=0` (full size).
+  - The callback copies the picture only while recording.
+- **`work/win/rec/rawenc.exe <in.raw> <out.mp4> [fps] [kbps]`** encodes the raw file afterwards: constant 50 fps,
+  H.264 through Media Foundation, NV12 converted by the tool. A minute takes a few seconds.
+- What did not work:
+  - Encoding in real time inside the game (MF, RGB32 or our own NV12 at 720p) dropped the game from 50 to 25-28 fps
+    on this 4-core CPU.
+  - Grabbing the screen (`work/win/rec/winrec.exe`, GDI) cost 22 ms a frame. It also captured whatever window was on
+    top.
+  - Raw frames keep the game at 48-50 fps.
+- `work/win/rec/footage_pad.txt` is `mc_to_match.txt` plus kick-off, run, pass and shoot presses from vblank 9000.
+  Without it the match stays at the kick-off.
+- Result: `C:\pes6\partita_1min.mp4`, 60 s of a match at 2x, 910x512, 50 fps, 57 MB, no audio.
 
 ## Toolchain (what worked)
 
@@ -295,7 +345,7 @@ runtime and the harness: `-msse4.1 -mssse3 -include work/win/win_compat.h -isyst
 - `include/dlfcn.h`: `dlopen`/`dlsym`/`dlerror`/`dlclose` on `LoadLibrary`/`GetProcAddress` (VU1 and IOP AOT loaders;
   both tested on 7 December, see "Recompiled VU1 and IOP").
 
-## Source changes (6 files, minimal #ifdef)
+## Source changes (6 files, minimal #ifdef; plus the harness-only win_recorder.cpp)
 
 - `ext/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp` (8 December): with `PES6_OWN_TARGET` the window keeps the hi-res
   picture's own aspect (16:9 with `PES6_WIDE`) instead of the GS frame's. Original in
@@ -320,6 +370,31 @@ runtime and the harness: `-msse4.1 -mssse3 -include work/win/win_compat.h -isyst
          const float dstWidth = shownWidth * scale;
          const float dstHeight = srcHeight * scale;
 ```
+
+- Same file (9 December): **F11 toggles full screen** in the window loop, inside an `#ifdef _WIN32` block just before
+  `BeginDrawing()`.
+  - The monitor is switched to 1920x1080 by default. `PES6_FULLSCREEN_RES=WxH` picks another mode;
+    `PES6_FULLSCREEN_RES=native` keeps the desktop's resolution.
+  - Why: on the 4K desktop, the maximized window made the Vega 11 scale every frame to about 3840x2000, and play was
+    no longer smooth. A small window was smooth. In full screen at 1080p the monitor does the scaling for free.
+  - Alt+Enter is not used, because Enter is START.
+  - F11 again restores the window's size, and maximizes it again if it was maximized.
+  - Tested by sending F11 twice: the desktop went 3840x2160 → 1920x1080 → 3840x2160. The monitor offers 1080p only at
+    60 Hz, so the 50 fps vs 60 Hz judder remains.
+  - 10 December: F11 also asks for **50 Hz**, to match the game's 50 fps. `PES6_FULLSCREEN_HZ=n` picks the rate; `=0`
+    keeps the driver's default (60 Hz). EnumDisplaySettings lists 1920x1080 at 50, 59 and 60 Hz.
+    - The rate is set with `glfwSetWindowMonitor(glfwGetCurrentContext(), glfwGetWindowMonitor(...), 0, 0, w, h, hz)`
+      right after `ToggleFullscreen()`. The GLFW functions are declared `extern "C"` at the top of the file, under
+      `#ifdef _WIN32`.
+    - The first version passed raylib's `GetWindowHandle()` to GLFW and crashed. On Windows that call returns the
+      HWND, not the `GLFWwindow*`. Fixed with `glfwGetCurrentContext()`, which works because the window thread owns
+      the context.
+    - The log prints `[window] full screen 1920x1080 at 50 Hz`. A WMI query still read 59 Hz, so the 50 Hz switch
+      is not confirmed.
+  - 10 December: **V-Sync** on Windows. `PES6_VSYNC` is on by default (`=0` turns it off). With it on, the window uses
+    `FLAG_VSYNC_HINT` and `SetTargetFPS(0)`; with it off, `SetTargetFPS(60)` as before. A/B: 49.9-50.4 fps with
+    V-Sync, against about 49.5.
+  - 10 December: `PES6_WIN_PACE=1` prints `[win:pace]` window frame-time statistics every 5 s, after `EndDrawing()`.
 
 - `ext/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp` (7 December): on Windows, GS local memory comes from
   `VirtualAlloc`/`VirtualFree` instead of `_aligned_malloc`, so the D3D12 device can wrap it without a copy (still

@@ -34,6 +34,7 @@
 #include "gs_hw_device.h"
 #include "gs_hw_present.h"
 #include "gs_hw_shader_common.h"
+void pes6RecFrame(const uint8_t *rgba, uint32_t w, uint32_t h); // win_recorder.cpp (PES6_REC)
 
 #include <algorithm>
 #include <atomic>
@@ -2103,6 +2104,11 @@ public:
             }
         }
         thread_local std::vector<uint8_t> snapshot;
+        // PES6_OT_SKIP_GS=1 (opt-in): while the window shows our picture, the GS picture is not converted on the CPU (it
+        // is not drawn then); the displayed pages are still written back / read (that is what hands our picture over),
+        // and the last GS picture is returned again
+        static const bool skipGs = [] { const char *e = std::getenv("PES6_OT_SKIP_GS"); return e && e[0] == '1'; }();
+        const bool skip = skipGs && m_otOn && gsHwScale() > 1u && m_lastPresent.width != 0u;
         if (gsHwAsyncPresentationOn() && m_vramPtr)
         {
             // session 46: queue the write-backs of the displayed buffers and a GPU copy of local memory behind the work
@@ -2116,6 +2122,11 @@ public:
             else
                 ++m_statSnapLocked;
             poll();
+            if (skip)
+            {
+                ++m_statPresentSkipped;
+                return m_lastPresent;
+            }
             const int slot = m_snapLatest.load(std::memory_order_acquire);
             if (slot >= 0)
             {
@@ -2134,6 +2145,8 @@ public:
                     std::lock_guard<std::mutex> lock(m_snapMutex);
                     m_snapReading = -1;
                 }
+                if (skipGs && m_otOn)
+                    m_lastPresent = f;
                 return f;
             }
         }
@@ -2142,12 +2155,21 @@ public:
             if (!m_vramPtr)
                 return {};
             cpuReads(presentationPages(request));
-            snapshot.assign(m_vramPtr, m_vramPtr + m_vramSize);
+            if (!skip)
+                snapshot.assign(m_vramPtr, m_vramPtr + m_vramSize);
+        }
+        if (skip)
+        {
+            ++m_statPresentSkipped;
+            return m_lastPresent;
         }
         thread_local GSCpuBackend presenter;
         presenter.SetDebugHooks(false);
         presenter.Initialize(snapshot.data(), static_cast<uint32_t>(snapshot.size()));
-        return presenter.Present(request);
+        PresentationFrame f = presenter.Present(request);
+        if (skipGs && m_otOn)
+            m_lastPresent = f;
+        return f;
     }
 
     bool ClearFramebuffer(const GSContext &ctx, uint32_t rgba) override
@@ -4327,6 +4349,7 @@ private:
                                           if (view || !px.empty())
                                           {
                                               const uint32_t pw = pb.second.first, ph = pb.second.second;
+                                              pes6RecFrame(view ? view : px.data(), pw, ph); // PES6_REC (opt-in)
                                               if (view)
                                               {
                                                   gsHwPublishHiResView(view, pw, ph);
@@ -4426,10 +4449,10 @@ private:
                              (unsigned long long)m_statMips, (unsigned long long)m_statOwnRuns);
             m_statOwn = m_statMips = m_statOwnRuns = 0;
             if (m_sceneOn)
-                std::fprintf(stderr, "[gs:fast] scene: runs=%llu draws=%llu seeds=%llu patches=%llu published=%llu\n", (unsigned long long)m_statSceneRuns,
+                std::fprintf(stderr, "[gs:fast] scene: runs=%llu draws=%llu seeds=%llu patches=%llu published=%llu gs-skipped=%llu\n", (unsigned long long)m_statSceneRuns,
                              (unsigned long long)m_statSceneDraws, (unsigned long long)m_statOtSeed, (unsigned long long)m_statOtPatch,
-                             (unsigned long long)m_statOtPub);
-            m_statSceneRuns = m_statSceneDraws = m_statOtSeed = m_statOtPatch = m_statOtPub = 0;
+                             (unsigned long long)m_statOtPub, (unsigned long long)m_statPresentSkipped);
+            m_statSceneRuns = m_statSceneDraws = m_statOtSeed = m_statOtPatch = m_statOtPub = m_statPresentSkipped = 0;
             std::fprintf(stderr, "[gs:fast] lean fallback: prim=%llu fst=%llu date=%llu fbpsm=%llu clamp=%llu nativetex=%llu\n",
                          (unsigned long long)m_statFbWhy[0], (unsigned long long)m_statFbWhy[1], (unsigned long long)m_statFbWhy[2],
                          (unsigned long long)m_statFbWhy[3], (unsigned long long)m_statFbWhy[4], (unsigned long long)m_statNativeTex);
@@ -4615,6 +4638,8 @@ private:
     double m_otAspect = 16.0 / 9.0;
     ID3D12PipelineState *m_kOtRgba = nullptr;
     ID3D12Resource *m_otOut = nullptr;
+    PresentationFrame m_lastPresent{}; // (PES6_OT_SKIP_GS: the last GS picture converted)
+    uint64_t m_statPresentSkipped = 0;
     int m_otShown = -1; // (the readback slot the window shows, PS2X_GS_HI_LAZY)
     size_t m_otOutSize = 0;
     struct OtRb

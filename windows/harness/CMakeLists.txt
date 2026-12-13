@@ -27,7 +27,7 @@ list(FILTER HARNESS_RT EXCLUDE REGEX "pes6_stereoview\\.cpp$")
 file(GLOB GAME_SRC CONFIGURE_DEPENDS "${PES6_RECOMP}/game/*.cpp")
 add_executable(pes6_headless "${PES6_RECOMP}/harness/main.cpp" ${HARNESS_RT} ${GAME_SRC} ${GEN_SOURCES}
     "${CMAKE_CURRENT_SOURCE_DIR}/pes6_stereoview_stub.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/apple_stubs.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/win_diag.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/win_math.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/gs_d3d12_device.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/gs_fast_d3d12.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/gs_d3d12_device.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/gs_fast_d3d12.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/win_recorder.cpp")
 # Direct3D 12 GS device (PS2X_GS_BACKEND=hw): needs the private GS hardware headers of the runtime
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/gs_d3d12_device.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/gs_fast_d3d12.cpp" PROPERTIES
     INCLUDE_DIRECTORIES "${PS2RECOMP}/ps2xRuntime/src/lib/gs/hw" COMPILE_OPTIONS "-O2")

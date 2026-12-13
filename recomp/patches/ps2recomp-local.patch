@@ -28208,11 +28208,22 @@ index 0000000..830ece8
 +}
 +} // namespace present_post
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..136b21b 100644
+index 45cb9d2..02b3bea 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -1,3 +1,9 @@
+@@ -1,3 +1,20 @@
 +#include "ps2_deterministic.h" // pes6-recomp
++#ifdef _WIN32
++// pes6-recomp (Windows, F11 full screen): GLFW, inside raylib, to pick the full screen refresh rate
++extern "C"
++{
++    struct GLFWwindow;
++    struct GLFWmonitor;
++    GLFWwindow *glfwGetCurrentContext(void);
++    GLFWmonitor *glfwGetWindowMonitor(GLFWwindow *window);
++    void glfwSetWindowMonitor(GLFWwindow *window, GLFWmonitor *monitor, int xpos, int ypos, int width, int height, int refreshRate);
++}
++#endif
 +#include "runtime/ps2_native_hooks.h"
 +#include <chrono>
 +#include "ps2_vif1_async.h"
@@ -28221,7 +28232,7 @@ index 45cb9d2..136b21b 100644
  #include "ps2_runtime.h"
  #include "ps2_log.h"
  #include "ps2_stubs.h"
-@@ -10,11 +16,13 @@
+@@ -10,11 +27,13 @@
  #include "Kernel/Stubs/Audio.h"
  #include "Kernel/Stubs/GS.h"
  #include "Kernel/Stubs/MPEG.h"
@@ -28235,7 +28246,7 @@ index 45cb9d2..136b21b 100644
  #include <stdexcept>
  #include <fstream>
  #include <algorithm>
-@@ -27,6 +35,9 @@
+@@ -27,6 +46,9 @@
  #include <unordered_map>
  #include <sstream>
  
@@ -28245,7 +28256,7 @@ index 45cb9d2..136b21b 100644
  namespace ps2_stubs
  {
      void resetSifState();
-@@ -85,6 +96,8 @@ struct ProgramHeader
+@@ -85,6 +107,8 @@ struct ProgramHeader
      uint32_t align;
  };
  
@@ -28254,7 +28265,7 @@ index 45cb9d2..136b21b 100644
  namespace
  {
      constexpr uint32_t kGuestHeapDefaultBase = 0x00100000u;
-@@ -100,14 +113,6 @@ namespace
+@@ -100,14 +124,6 @@ namespace
      constexpr uint32_t EXCEPTION_VECTOR_TLB_REFILL = 0x80000000u;
      constexpr uint32_t EXCEPTION_VECTOR_BOOT = 0xBFC00200u;
  
@@ -28269,7 +28280,7 @@ index 45cb9d2..136b21b 100644
  
      bool computeFileCrc32(const std::string &path, uint32_t &crcOut)
      {
-@@ -151,21 +156,11 @@ namespace
+@@ -151,21 +167,11 @@ namespace
          return true;
      }
  
@@ -28294,7 +28305,7 @@ index 45cb9d2..136b21b 100644
          if (count == 0u)
          {
              return "(empty)";
-@@ -175,7 +170,7 @@ namespace
+@@ -175,7 +181,7 @@ namespace
          bool first = true;
          for (uint32_t i = 0u; i < count; ++i)
          {
@@ -28303,7 +28314,7 @@ index 45cb9d2..136b21b 100644
              if (!first)
              {
                  oss << " -> ";
-@@ -373,6 +368,106 @@ namespace
+@@ -373,6 +379,106 @@ namespace
      }
  }
  
@@ -28410,7 +28421,7 @@ index 45cb9d2..136b21b 100644
  static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-@@ -390,7 +485,13 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -390,7 +496,13 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      const bool needsLatch = !s_hasLatchedInitialFrame || currentTick != s_lastPresentationTick;
      if (needsLatch)
      {
@@ -28424,7 +28435,7 @@ index 45cb9d2..136b21b 100644
          s_lastPresentationTick = currentTick;
          s_hasLatchedInitialFrame = true;
      }
-@@ -471,12 +572,18 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -471,12 +583,18 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          }
      }
  
@@ -28443,7 +28454,7 @@ index 45cb9d2..136b21b 100644
  PS2Runtime::PS2Runtime()
  {
      m_iopHost = std::make_unique<PS2IopHostAdapter>(*this);
-@@ -612,6 +719,7 @@ void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
+@@ -612,6 +730,7 @@ void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
  
  void PS2Runtime::resetIop()
  {
@@ -28451,7 +28462,7 @@ index 45cb9d2..136b21b 100644
      m_iopSubsystem->reset();
  }
  
-@@ -668,42 +776,99 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -668,42 +787,99 @@ bool PS2Runtime::syncCoreSubsystems()
      m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
                                      { m_gs.processGIFPacket(data, size); });
      m_memory.setGifArbiter(&m_gifArbiter);
@@ -28567,7 +28578,7 @@ index 45cb9d2..136b21b 100644
      resetIop();
      m_vu0.reset();
      m_vu1.reset();
-@@ -728,6 +893,12 @@ bool PS2Runtime::initialize(const char *title)
+@@ -728,15 +904,32 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to bind runtime core subsystems" << std::endl;
              return false;
          }
@@ -28579,8 +28590,28 @@ index 45cb9d2..136b21b 100644
 +        }
  #if defined(PLATFORM_VITA)
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
++#else
++#ifdef _WIN32
++        // pes6-recomp (Windows): the window swaps in step with the monitor (V-Sync) instead of a 60 Hz timer that drifts
++        // against it (uneven frame times, tearing). PES6_VSYNC=0: the timer as before
++        static const bool vsyncOn = [] { const char *v = std::getenv("PES6_VSYNC"); return !(v && v[0] == '0'); }();
++        SetConfigFlags(FLAG_WINDOW_RESIZABLE | (vsyncOn ? FLAG_VSYNC_HINT : 0u));
  #else
-@@ -1002,6 +1173,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+         SetConfigFlags(FLAG_WINDOW_RESIZABLE);
++#endif
+         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
+         InitAudioDevice();
+         m_audioBackend.setAudioReady(IsAudioDeviceReady());
+ #endif
++#ifdef _WIN32
++        SetTargetFPS(vsyncOn ? 0 : 60);
++#else
+         SetTargetFPS(60);
++#endif
+         if (m_debugUiInitCallback)
+         {
+             m_debugUiInitCallback(*this, m_debugUiUserData);
+@@ -1002,6 +1195,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
      }
  
      m_iopSubsystem->reset();
@@ -28588,7 +28619,7 @@ index 45cb9d2..136b21b 100644
  
      ps2_game_overrides::applyMatching(*this,
                                        elfPath,
-@@ -1134,19 +1306,10 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1134,19 +1328,10 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
      }
  }
  
@@ -28611,7 +28642,7 @@ index 45cb9d2..136b21b 100644
  
      std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
                << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
-@@ -1342,7 +1505,7 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+@@ -1342,7 +1527,7 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
      }
  }
  
@@ -28620,7 +28651,7 @@ index 45cb9d2..136b21b 100644
                                       R5900Context *ctx,
                                       uint32_t targetPc,
                                       uint32_t sourcePc,
-@@ -1411,6 +1574,37 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1411,6 +1596,37 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      return ctx->pc == fallthroughPc;
  }
  
@@ -28658,7 +28689,7 @@ index 45cb9d2..136b21b 100644
  void PS2Runtime::SignalException(R5900Context *ctx, PS2Exception exception)
  {
      if (exception == EXCEPTION_INTEGER_OVERFLOW)
-@@ -1975,6 +2169,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
+@@ -1975,6 +2191,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
      return m_guestHeapConfigured ? m_guestHeapLimit : m_guestHeapSuggestedBase;
  }
  
@@ -28683,7 +28714,7 @@ index 45cb9d2..136b21b 100644
  uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
  {
      if (size == 0u)
-@@ -2209,7 +2421,7 @@ void PS2Runtime::postEeEvent(EeEvent event)
+@@ -2209,7 +2443,7 @@ void PS2Runtime::postEeEvent(EeEvent event)
      m_eeScheduler->postEvent(event);
  }
  
@@ -28692,7 +28723,7 @@ index 45cb9d2..136b21b 100644
  {
      return m_eeScheduler->checkpointDue(cycles);
  }
-@@ -2339,6 +2551,193 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
+@@ -2339,6 +2573,193 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
      raiseCop0Exception(ctx, EXCEPTION_INTEGER_OVERFLOW);
  }
  
@@ -28886,7 +28917,7 @@ index 45cb9d2..136b21b 100644
  void PS2Runtime::run()
  {
      m_stopRequested.store(false, std::memory_order_relaxed);
-@@ -2357,6 +2756,331 @@ void PS2Runtime::run()
+@@ -2357,6 +2778,331 @@ void PS2Runtime::run()
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
@@ -29218,7 +29249,7 @@ index 45cb9d2..136b21b 100644
      // A blank image to use as a framebuffer
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
-@@ -2386,6 +3110,25 @@ void PS2Runtime::run()
+@@ -2386,6 +3132,25 @@ void PS2Runtime::run()
          gameThreadFinished.store(true, std::memory_order_release); });
  
      uint64_t tick = 0;
@@ -29244,7 +29275,7 @@ index 45cb9d2..136b21b 100644
      while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
      {
          PS2_IF_AGRESSIVE_LOGS({
-@@ -2422,16 +3165,51 @@ void PS2Runtime::run()
+@@ -2422,16 +3187,100 @@ void PS2Runtime::run()
          });
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
@@ -29276,6 +29307,55 @@ index 45cb9d2..136b21b 100644
 +        }
 +        else
 +        {
++#ifdef _WIN32
++        // pes6-recomp (Windows): F11 toggles full screen (not Alt+Enter: Enter is START). By default the monitor is switched to 1920x1080
++        // (PES6_FULLSCREEN_RES=WxH another mode, =native the desktop's): at 4K the integrated GPU drawing every
++        // frame was too slow, the monitor's own scaling is free
++        if (IsKeyPressed(KEY_F11))
++        {
++            static int savedW = 0, savedH = 0;
++            static bool savedMax = false;
++            if (!IsWindowFullscreen())
++            {
++                int fw = 1920, fh = 1080;
++                const char *res = std::getenv("PES6_FULLSCREEN_RES");
++                const bool native = res && std::strcmp(res, "native") == 0;
++                if (res && !native)
++                    std::sscanf(res, "%dx%d", &fw, &fh);
++                savedMax = IsWindowMaximized();
++                if (savedMax)
++                    RestoreWindow();
++                savedW = GetScreenWidth();
++                savedH = GetScreenHeight();
++                if (native)
++                {
++                    const int m = GetCurrentMonitor();
++                    fw = GetMonitorWidth(m);
++                    fh = GetMonitorHeight(m);
++                }
++                SetWindowSize(fw, fh);
++                ToggleFullscreen();
++                // the refresh rate: 50 Hz by default, one PAL game frame per monitor refresh (no 50-on-60 judder; GLFW
++                // takes the closest mode it has). PES6_FULLSCREEN_HZ=<n> another rate, =0 the highest
++                const char *hzEnv = std::getenv("PES6_FULLSCREEN_HZ");
++                const int hz = hzEnv ? std::atoi(hzEnv) : 50;
++                if (hz > 0)
++                    if (GLFWwindow *gw = glfwGetCurrentContext()) /* (raylib's GetWindowHandle is the HWND here) */
++                        if (GLFWmonitor *mon = glfwGetWindowMonitor(gw))
++                            glfwSetWindowMonitor(gw, mon, 0, 0, fw, fh, hz);
++                std::fprintf(stderr, "[window] full screen %dx%d at %d Hz\n", fw, fh, hz);
++            }
++            else
++            {
++                ToggleFullscreen();
++                if (savedW > 0 && savedH > 0)
++                    SetWindowSize(savedW, savedH);
++                if (savedMax)
++                    MaximizeWindow();
++                std::fprintf(stderr, "[window] back to a window\n");
++            }
++        }
++#endif
          BeginDrawing();
          ClearBackground(BLACK);
          const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
@@ -29299,7 +29379,7 @@ index 45cb9d2..136b21b 100644
          const float dstHeight = srcHeight * scale;
          const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
          const Rectangle dstRect{
-@@ -2439,12 +3217,42 @@ void PS2Runtime::run()
+@@ -2439,12 +3288,71 @@ void PS2Runtime::run()
              (screenHeight - dstHeight) * 0.5f,
              dstWidth,
              dstHeight};
@@ -29318,6 +29398,35 @@ index 45cb9d2..136b21b 100644
 +            g_presentStats.add(PresentStats::Draw, msSince(tDraw));
 +        tSwap = std::chrono::steady_clock::now();
          EndDrawing();
++#ifdef _WIN32
++        // pes6-recomp (Windows): PES6_WIN_PACE=1 prints the window's frame times every 5 s (mean, spread, how many
++        // took over 20 ms), to judge how evenly the picture reaches the screen
++        {
++            static const bool pace = std::getenv("PES6_WIN_PACE") != nullptr;
++            if (pace)
++            {
++                static auto last = std::chrono::steady_clock::now(), from = last;
++                static double sum = 0.0, sum2 = 0.0;
++                static int n = 0, over = 0;
++                const auto now = std::chrono::steady_clock::now();
++                const double ms = std::chrono::duration<double, std::milli>(now - last).count();
++                last = now;
++                sum += ms;
++                sum2 += ms * ms;
++                ++n;
++                over += ms > 20.0;
++                if (now - from >= std::chrono::seconds(5))
++                {
++                    const double mean = sum / n;
++                    std::fprintf(stderr, "[win:pace] %d frames, mean %.2f ms, sd %.2f ms, over 20 ms %d\n", n, mean,
++                                 std::sqrt(std::max(0.0, sum2 / n - mean * mean)), over);
++                    from = now;
++                    sum = sum2 = 0.0;
++                    n = over = 0;
++                }
++            }
++        }
++#endif
 +        }
 +        ps2PadHostSample(); // pes6-recomp patch: input read here, right after raylib polled the events
 +        if (!windowPadScript.empty())

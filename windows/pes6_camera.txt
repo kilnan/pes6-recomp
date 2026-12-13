@@ -1,0 +1,2 @@
+superwide=1
+mode=superwide

@@ -12,9 +12,9 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 446: utente 99, prova 92, diagnostica 232, interno 12, da rimuovere 11.
+Totale 450: utente 102, prova 92, diagnostica 233, interno 12, da rimuovere 11.
 
-## utente (99)
+## utente (102)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -54,6 +54,8 @@ Totale 446: utente 99, prova 92, diagnostica 232, interno 12, da rimuovere 11.
 | `PES6_FINAL` | spento | HUD della partita disegnato da noi alla risoluzione della finestra, immagine ingrandita con bicubico. | `rt/gs/hw/gs_fast_interp.inl` (+1) |
 | `PES6_FLIGHTREC` | spento | Registratore dei difetti: tiene le ultime ~3 s di immagini, F9 le salva come PNG con un estratto del log. | `rt/ps2_pad.cpp` (+2) |
 | `PES6_FRAME_INTERVAL_MAX` | spento | `=1`: partita disegnata a ogni vblank (50/60 immagini/s, stessa velocità); solo se il Mac regge. | `recomp/runtime/pes6_pacing.cpp` (+2) |
+| `PES6_FULLSCREEN_HZ` | 50 | Windows: frequenza del monitor in schermo intero con F11 (0 = quella predefinita del driver) | `rt/ps2_runtime.cpp` |
+| `PES6_FULLSCREEN_RES` | 1920x1080 | Windows: risoluzione dello schermo intero con F11 (WxH, native = quella del desktop) | `rt/ps2_runtime.cpp` |
 | `PES6_GS_RENDERER` | exact (app: fast) | Renderer GS: `fast` (stile PCSX2, buffer in texture GPU) o `exact` (riferimento, più lento). | `rt/gs/hw/gs_fast_metal.mm` (+3) |
 | `PES6_HEADLOOK` | comfort | Con PES6_STEREOVIEW in prima persona, quanto la testa gira lo sguardo: `=comfort` lo sguardo segue il corpo e la testa aggiunge uno scostamento ridotto (PES6_HEADLOOK_GAIN, _DEADZONE, _MAX, _PITCH, _RECENTER); `=free` la testa gira lo sguardo 1:1 rispetto al corpo (com'era); `=off` la testa è ignorata (docs/GAME_CAMERA.md §11.2). | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_HEADLOOK_DEADZONE` | 5 | Con PES6_HEADLOOK=comfort: gradi di imbardata della testa che non girano lo sguardo. | `recomp/runtime/pes6_camera.cpp` |
@@ -91,6 +93,7 @@ Totale 446: utente 99, prova 92, diagnostica 232, interno 12, da rimuovere 11.
 | `PES6_STEREO_CONV` | 4,5 m / 4 m (camere vicine), il bersaglio (altre) | Con PES6_STEREO: distanza della parallasse zero (il piano dello schermo), metri: più vicino esce dallo schermo, più lontano sta dietro. | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_STEREO_DEPTH` | 2 | Con PES6_STEREO: distanza fra le due viste all'infinito, in % della larghezza dell'immagine (la profondità percepita, uguale con ogni camera). | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_TEX_REPLACE` | spento | `=<dir>`: texture pack, <hash>.png in quella cartella sostituisce la texture del gioco. | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
+| `PES6_VSYNC` | 1 | Windows: la finestra si sincronizza col monitor (V-Sync); 0 = timer a 60 Hz come prima | `rt/ps2_runtime.cpp` |
 | `PES6_WIDE` | spento | Partita larga (16:9 o PES6_WIDE_ASPECT; richiede PES6_OWN_TARGET): dal 30/11 la vista larga la fa la proiezione del gioco (PES6_WIDE_SOURCE). | `rt/gs/hw/gs_fast_own_class.inl` (+2) |
 | `PES6_WIDE_ASPECT` | 16:9 | Formato della partita larga: `16:9` (default), `16:10`, `auto`, `<w>:<h>` o un rapporto. | `rt/gs/hw/gs_fast_metal.mm` (+2) |
 | `PS2X_AA` | off | Antialiasing della presentazione: `off` o `fxaa` (F2 in gioco). | `rt/ps2_present_post.inl` (+1) |
@@ -215,7 +218,7 @@ Totale 446: utente 99, prova 92, diagnostica 232, interno 12, da rimuovere 11.
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 
-## diagnostica (232)
+## diagnostica (233)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -344,6 +347,7 @@ Totale 446: utente 99, prova 92, diagnostica 232, interno 12, da rimuovere 11.
 | `PES6_WIDE_NOCULL` | spento | Test di modello e parte dicono sempre "visibile": mostra se altro nasconde oggetti ai lati. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_PLAYERS_AB` | spento | `=<vblank>`: misura A/B, pre-test giocatori allargato e 4:3 a turno (solo con PES6_WIDE_SOURCE=0). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_SOURCE_AB` | spento | `=<vblank>`: misura A/B nella stessa run, partita larga dalla proiezione del gioco e via vecchia a turno. | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_WIN_PACE` | (spento) | Windows: ogni 5 s stampa [win:pace] con i tempi dei frame della finestra | `rt/ps2_runtime.cpp` |
 | `PS2X_BENCH` | spento | `=<da>:<a>`: lavoro del processo (cicli, istruzioni, energia) per vblank in quella finestra, poi esce. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_DETERMINISTIC` | spento | Modalità deterministica per run ripetibili (test A/B, hash di stato). | `rt/Kernel/ps2_deterministic.h` |
 | `PS2X_EE_FAST_CHECK` | spento | Verifica: confronta a ogni chiamata il percorso veloce dei checkpoint EE con un modello del vecchio. | `rt/Kernel/EeScheduler.cpp` |
