@@ -197,6 +197,13 @@ namespace pes6::rewrite
     void addLogic4Rewrites(); // game_logic4.cpp
     void addClass12Rewrites(); // game_class12.cpp
     void addM1Rewrites(); // game_m1.cpp
+    void addC07Rewrites(); // game_c07.cpp
+    void addC06Rewrites(); // game_c06.cpp
+    void addC05Rewrites(); // game_c05.cpp
+    void addC04Rewrites(); // game_c04.cpp
+    void addC03Rewrites(); // game_c03.cpp
+    void addC02Rewrites(); // game_c02.cpp
+    void addC01Rewrites(); // game_c01.cpp
     void addW29Rewrites(); // game_w29.cpp
     void addW28Rewrites(); // game_w28.cpp
     void addW27Rewrites(); // game_w27.cpp

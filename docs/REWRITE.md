@@ -1354,3 +1354,8 @@ is now 1024.
 CPU-vs-CPU match and the human-player half are identical to their references in every column, switches off identical
 too. Of the 1054 overlay functions the two samples execute, about 425 are rewritten and active (was 203 before the sweep).
 
+
+**Pitfall (14/12): a group name made only of hex digits is read as an address.** `PES6_REWRITE=c01` selects the
+address 0xC01, not the group `c01`, so the run installs nothing and "identical" means nothing. The carrier lots are
+named `cr01`..`cr07` for this reason. Always check that a run's log has `[rewrite] end` lines for what it was meant
+to test.

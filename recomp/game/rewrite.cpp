@@ -955,6 +955,13 @@ namespace pes6::rewrite
         addLogic4Rewrites();
         addClass12Rewrites();
         addM1Rewrites();
+        addC07Rewrites();
+        addC06Rewrites();
+        addC05Rewrites();
+        addC04Rewrites();
+        addC03Rewrites();
+        addC02Rewrites();
+        addC01Rewrites();
         addW29Rewrites();
         addW28Rewrites();
         addW27Rewrites();

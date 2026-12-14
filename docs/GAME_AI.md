@@ -679,7 +679,40 @@ lob, 0x1000 through ball; +0x48 the receiver, AI_API.md §6.1): `0x94CD70` (3256
 `0x957D00` (320) picks a team-mate with `0xBBB8C0` (random(n)) and keeps its choice and a cooldown in +0x21B..+0x21E;
 `0x950B20` (428) is not read yet.
 
-Next: read `0x957D00` / `0x950B20` (what sets the plan and the chosen mate), then the plan handlers from the smallest
-(`0x954910`) to `0x94CD70`, naming their callees first (the harvested names in `docs/rewrite_catalog.tsv` cover part of
-them).
+### 16.1 From the choice to the buttons: the request queue [R]
+
+The plan handlers do not always press the buttons themselves: many choices are **posted as a request** into the ten
+64-byte slots at `0xCB56DC` (`0xCB52A0 + 0x43C`) by `0xC04E00` (kind 3: target point, player, subject, a countdown of
+5 s), `0xC04990`, `0xC04830` (find-or-add, kind 2) and `0xC04AD0`; `0xC050E0` / `0xC05130` only ask whether a request
+for this player (and kind) is already queued (so `0xC050E0` is a queue lookup, not a pressure test). The next ticks the
+carrier's tick calls `0xC05170`, which runs the handler `0xC9F0F0[kind]` for each request of his: kinds 2, 3 and 5
+(`0xC08A80`, `0xC07A70`, `0xC05470`) do run in the sample matches. The buttons themselves are staged: the AI puts the
+button word in +0x1EC and `0x965E60` copies it into +0xB0 when the tick timer +0x1F0 expires (a reaction delay), while
+`0x961AB0` writes +0x48 (the receiver) and +0xB4 (the one-tick press) directly.
+
+### 16.2 What the carrier looks at [R: read from the code by Haiku agents on 14/12, not verified; `docs/function_names.tsv`]
+
+- **Pressure.** `0x964B40` says 1 (free) or 2 (pressed: an opponent moving toward him within 90 deg);
+  `0x952420` is the cone test used by most choices (an opponent in a cone from his position plus 2 x velocity);
+  `0x990590` counts players in a cone. **Escape pass**: `0x95FA40` only with at least 3 opponents in a 45 deg cone
+  ahead, to the best-placed mate.
+- **Pass.** Candidates are the team-mates whose position 2..6 ticks ahead is inside the angle limit (`0x9498C0`); the
+  lane test `0x95DF80` turns the aim by up to 22.5 deg (then 11.25) and tests cones of 8, 12 and 16 m; `0x959320` widens
+  the cone step by step and returns a mate or 255; `0x95B900` is the forward pass to the first mate up the pitch within
+  16 m with a free lane; `0x958200` the far-side runner for a cross or a switch (opposite side, at least 8 m further up).
+  The player record keeps, per other player, the squared distance (+0x158 + 4 id) and the bearing (+0x128 + 2 id).
+- **Shot.** `0x941FE0` presses the shot only in a band 20+ m off the centre line and 36 to 48.6 m from the centre, with
+  space ahead and rolls on attributes; `0x95A220` aims at two points of the goal and tests a 24 m cone; `0x95E130` is the
+  wing cut-in shot (wider than 17 m, facing the centre, a free 16 m lane); `0x966280` the duel with the keeper (keeper
+  within 4 m moving, 14 m still).
+- **The action list** `0x95BCD0`: a shot lane first, then in the attacking third (beyond 36 m) a draw `random(18)`
+  against a per-role table, then a pass in a 112 deg cone with a 45 deg facing check.
+- **Dribble / carry** is a percentage from the role table and the team phase (`0x950560`, only with |x| < 36 m);
+  `0x951980` steers through free 45 deg sectors; `0x9511D0` pulls a wide carrier's aim toward goal by up to 45 deg.
+- **Abilities** come from the squad table (`0x592980 + 26880 team + 840 slot`, attributes +0x72/+0x73/+0x81, rescaled
+  above 40 by `0x288670`); the rolls use `0xBBB8C0` random(n) and `0xBBB7F0` (a signed random offset).
+
+Open: who fills the per-player caches +0x128/+0x158; `0x957D00` / `0x950B20` (the mate chosen with `random` and the
+plan); the big plan handlers `0x94CD70` (3256), `0x942A90` (2032), `0x9552B0` (1132), `0x9699C0`, `0x94A8C0`,
+`0x954910`, and the request handlers `0xC07A70` / `0xC08A80` / `0xC05470`.
 
