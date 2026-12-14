@@ -197,6 +197,35 @@ namespace pes6::rewrite
     void addLogic4Rewrites(); // game_logic4.cpp
     void addClass12Rewrites(); // game_class12.cpp
     void addM1Rewrites(); // game_m1.cpp
+    void addW29Rewrites(); // game_w29.cpp
+    void addW28Rewrites(); // game_w28.cpp
+    void addW27Rewrites(); // game_w27.cpp
+    void addW26Rewrites(); // game_w26.cpp
+    void addW25Rewrites(); // game_w25.cpp
+    void addW24Rewrites(); // game_w24.cpp
+    void addW23Rewrites(); // game_w23.cpp
+    void addW22Rewrites(); // game_w22.cpp
+    void addW21Rewrites(); // game_w21.cpp
+    void addW20Rewrites(); // game_w20.cpp
+    void addW19Rewrites(); // game_w19.cpp
+    void addW18Rewrites(); // game_w18.cpp
+    void addW17Rewrites(); // game_w17.cpp
+    void addW16Rewrites(); // game_w16.cpp
+    void addW15Rewrites(); // game_w15.cpp
+    void addW14Rewrites(); // game_w14.cpp
+    void addW13Rewrites(); // game_w13.cpp
+    void addW12Rewrites(); // game_w12.cpp
+    void addW11Rewrites(); // game_w11.cpp
+    void addW10Rewrites(); // game_w10.cpp
+    void addW09Rewrites(); // game_w09.cpp
+    void addW08Rewrites(); // game_w08.cpp
+    void addW07Rewrites(); // game_w07.cpp
+    void addW06Rewrites(); // game_w06.cpp
+    void addW05Rewrites(); // game_w05.cpp
+    void addW04Rewrites(); // game_w04.cpp
+    void addW03Rewrites(); // game_w03.cpp
+    void addW02Rewrites(); // game_w02.cpp
+    void addW01Rewrites(); // game_w01.cpp
     void addM13Rewrites(); // game_m13.cpp
     void addM12Rewrites(); // game_m12.cpp
     void addS13Rewrites(); // game_s13.cpp

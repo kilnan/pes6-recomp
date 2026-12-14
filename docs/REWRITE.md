@@ -1319,3 +1319,38 @@ human-player sample executes, 203 are rewritten (about 20%). The share by time s
 the functions added after wave 6 each weigh under 0.05% in the sample, so the tail is too flat for the time measure to
 move. From here the useful measure is functions and code covered, not time.
 
+## 48. Haiku sweep of the small functions (14/12, afternoon)
+
+The 377 overlay functions under 100 instructions that the two reference matches execute, not yet rewritten, were given
+to Haiku agents in 29 lots (`game_w01.cpp` .. `game_w29.cpp`, brief `agent_sweep`: name by observed role when the role
+is unclear, skip only what cannot be made exact).
+
+| Round | Size | Lots | Written | Outcome |
+|---|---|---|---|---|
+| 1 | < 20 instructions | w01-w07 | 138 | 137 kept, 1 excluded (`0xC8B2C0`, indirect call) |
+| 2 | 20-60 | w08-w17 | 114 | w10, w11, w13-w16 kept after excluding the culprits; w08, w09, w12, w17 parked |
+| 3 | 60-100 | w18-w29 | 59 | w19, w20, w22, w23, w25-w29 kept after excluding the culprits; w18, w21, w24 parked |
+
+**Parked lots** (`// addWxxRewrites(); // parked` in `rewrite.cpp`): the files compile but are not installed; the full
+match with a human player diverges with each of them further into the match (vb5400-6400), and finding the single
+functions needs more bisection. w21 also stops the game (an `ra` overwritten, probably in `0xBA26B0`).
+
+**Excluded single functions** (commented registrations, reason beside each): `0xC8B2C0`, `0x98F4A0`, `0x98F6C0`,
+`0x98F750` (shared helper with a fixed call site), `0x9F42B0`, `0x9F4DC0`, `0xC8C0A0`, `0x997D60`, `0x9B21E0`, `0xC76890`,
+`0xC76C10`, `0xA0DD50`, `0xA07A50`, `0xA250A0`, `0x962BC0` (inlines its callee), `0xBC2A30` and `0xBFE750` (stop the game),
+`0xC0FB30`, `0xA0B8A0`, `0xC32710` (substitution list; the CPU match diverges only at vb42750), `0xB04290` (one RAM hash
+different at vb45150 of the CPU match, found by halving groups).
+
+**What Haiku gets wrong**: indirect calls, helpers shared between functions with a fixed call site, writes the original
+does not make, inlined callees. Under 20 instructions it is as exact as Sonnet; between 60 and 100 instructions it skips
+most functions with many calls.
+
+**Method notes**: the windowed check (`PES6_REWRITE_VERIFY_WINDOW=1`) names culprits directly but stops making progress
+around vb4900 of the human match: run it with `EXIT_VB=4800`. After that, lot runs and then function runs over a window
+that covers the divergence; a divergence that appears only late (vb42750) is found faster by halving groups. `kSlots`
+is now 1024.
+
+**Result** (binary n61): `PES6_REWRITE=all` installs **523 rewrites**, none left out (`kSlots` 1024); the whole
+CPU-vs-CPU match and the human-player half are identical to their references in every column, switches off identical
+too. Of the 1054 overlay functions the two samples execute, about 425 are rewritten and active (was 203 before the sweep).
+

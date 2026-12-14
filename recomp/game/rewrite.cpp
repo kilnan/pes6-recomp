@@ -110,7 +110,7 @@ namespace pes6::rewrite
             static std::vector<Rewrite> v;
             return v;
         }
-        constexpr int kSlots = 512; // (64 until 14/12: PES6_REWRITE=all needs more)
+        constexpr int kSlots = 1024; // (64 until 14/12: PES6_REWRITE=all needs more)
         std::array<Entry, kSlots> g_entries;
         int g_count = 0;
 
@@ -955,6 +955,35 @@ namespace pes6::rewrite
         addLogic4Rewrites();
         addClass12Rewrites();
         addM1Rewrites();
+        addW29Rewrites();
+        addW28Rewrites();
+        addW27Rewrites();
+        addW26Rewrites();
+        addW25Rewrites();
+        // addW24Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
+        addW23Rewrites();
+        addW22Rewrites();
+        // addW21Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
+        addW20Rewrites();
+        addW19Rewrites();
+        // addW18Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
+        // addW17Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
+        addW16Rewrites();
+        addW15Rewrites();
+        addW14Rewrites();
+        addW13Rewrites();
+        // addW12Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
+        addW11Rewrites();
+        addW10Rewrites();
+        // addW09Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
+        // addW08Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
+        addW07Rewrites();
+        addW06Rewrites();
+        addW05Rewrites();
+        addW04Rewrites();
+        addW03Rewrites();
+        addW02Rewrites();
+        addW01Rewrites();
         addM13Rewrites();
         addM12Rewrites();
         addS13Rewrites();
