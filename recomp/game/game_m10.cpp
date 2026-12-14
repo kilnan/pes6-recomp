@@ -545,7 +545,7 @@ namespace pes6::rewrite
             auto &f = c->f;
             Frame frame{g, 64, 48, 2, 1};
             if (!frame.enter()) return Result::Declined;
-            constexpr uint32_t angleDifference = 0x9B30B0, bearingTo = 0x9B3480, randomBelow = 0x2AE670;
+            constexpr uint32_t angleDifference = 0x9B30B0, bearingTo = 0x9B3480, framesToTicks = 0x2AE670; // frames -> ticks, not a random number (GAME_AI.md, correction 6/12)
             const auto fail = [&] {
                 r.u64(v0, 0);
                 return frame.restoreAndReturn(0xB0B4C4);
@@ -584,7 +584,7 @@ namespace pes6::rewrite
             r.s32(v1, 10);
             r.u64(v0, g.read<uint8_t>(0x5926E0));
             r.s32(a0, r.u32(v1) - r.u32(v0));
-            PES6_CALL(randomBelow, 0xB0B330);
+            PES6_CALL(framesToTicks, 0xB0B330);
             r.s32(v1, r.u32(v0) << 2);
             r.s32(v0, ball());
             r.s32(v0, r.u32(v1) + r.u32(v0));
@@ -645,7 +645,7 @@ namespace pes6::rewrite
 
             r.s32(v0, 0x590000);
             r.u64(a0, g.read<uint8_t>(r.u32(v0) + 0x26E4));
-            PES6_CALL(randomBelow, 0xB0B434);
+            PES6_CALL(framesToTicks, 0xB0B434);
             r.s32(v1, r.u32(v0) << 2);
             r.s32(v0, ball());
             r.s32(v0, r.u32(v1) + r.u32(v0));

@@ -93,7 +93,7 @@ namespace pes6::rewrite
         constexpr uint32_t AngleDifference = 0x9B30B0;   // (a0, a1) -> 16-bit absolute difference of two angles
         constexpr uint32_t DistanceSquared = 0x9B33A0;   // (player, x, z) -> squared distance
         constexpr uint32_t AngleToPoint = 0x9B3480;      // (player, f12 = x, f13 = z) -> angle
-        constexpr uint32_t Random = 0x2AE670;            // (limit) -> 0..limit
+        constexpr uint32_t FramesToTicks = 0x2AE670;     // frames -> ticks, not a random number (GAME_AI.md, correction 6/12)
         constexpr uint32_t SquareRoot = 0x1CD9E0;        // f12 -> f0
         constexpr uint32_t ClampLookahead = 0xA1FE80;    // (a0, a1)
 
@@ -569,7 +569,7 @@ namespace pes6::rewrite
             if (r(v1))
                 return frame.restoreAndReturn(jr);
 
-            // Random range: 8 plus how far the ball's speed exceeds 6400 - 12 * level (in 1/512 steps)
+            // FramesToTicks range: 8 plus how far the ball's speed exceeds 6400 - 12 * level (in 1/512 steps)
             r.ze(a2, g.read<uint8_t>(player + 0x5C));
             r.s32(a1, 12 * r.u32(a2));
             r.s32(v1, 6400);
@@ -596,7 +596,7 @@ namespace pes6::rewrite
                         return frame.restoreAndReturn(jr);
                 }
             }
-            PES6_CALL(Random, 0xA80D80);
+            PES6_CALL(FramesToTicks, 0xA80D80);
             r.u64(s3, r(v0));                                    // the roll
 
             // Not while an action state 2 is running; the player's speed must exceed 4352 - 12 * level
@@ -791,7 +791,7 @@ namespace pes6::rewrite
                 }
             }
 
-            // The ball-control state (0xA194A0) and the squad rating decide whether to fall to the dice
+            // The ball-control state (0xA194A0) and the squad rating decide whether to fall to the tick-count test
             r.u64(a0, r(s3));
             PES6_CALL(0xA194A0, 0xA468DC);
             bool checkDeadlock = r(v0) != 0;           // 0xA46948: only the stuck test remains
@@ -853,7 +853,7 @@ namespace pes6::rewrite
 
             // First roll (48): a bad roll while the player's lead is still large gives the chase up
             r.s32(a0, 48);
-            PES6_CALL(Random, 0xA4696C);
+            PES6_CALL(FramesToTicks, 0xA4696C);
             c->f[1] = convertedInt(int32_t(r.u32(v0)));
             c->f[0] = g.read<float>(0x5926D8);
             if (r.compare(c->f[0] < c->f[1]))
@@ -881,7 +881,7 @@ namespace pes6::rewrite
 
             // Second roll: commits unless the lead rating and the distance say otherwise
             r.s32(a0, 48);
-            PES6_CALL(Random, 0xA469D8);
+            PES6_CALL(FramesToTicks, 0xA469D8);
             c->f[1] = convertedInt(int32_t(r.u32(v0)));
             c->f[0] = g.read<float>(0x5926D8);
             if (r.compare(c->f[0] < c->f[1]))
@@ -897,13 +897,13 @@ namespace pes6::rewrite
             r.u64(v0, r.s(s0) < r.s(v0));
             if (!r(v0))
             {
-                // a far player (distance 0x10000 or more) needs the angle, the dice and a fast ball
+                // a far player (distance 0x10000 or more) needs the angle, the tick-count test and a fast ball
                 r.u64(v0, r.s(v1) < 64);
                 if (r(v0))
                     return yes();
                 r.ze(s0, g.read<uint8_t>(player + 0x4E));
                 r.s32(a0, 40);
-                PES6_CALL(Random, 0xA46A3C);
+                PES6_CALL(FramesToTicks, 0xA46A3C);
                 r.u64(at, r.s(v0) < r.s(s0));
                 if (r(at))
                     return yes();

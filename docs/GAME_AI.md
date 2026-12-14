@@ -512,7 +512,7 @@ game's. Verification: REWRITE.md §29 (250/250 sampled calls and 11 edge cases i
 | behaviours | table `0xCA9DF0` (§2) | one per decision; 37, 36, 39, 4, 8, 12 most frequent (§9) | 8, 36, 4, 37 (wrapper, core, ground chase), 39, 41, 12, 7 [V] `aibhv`; 2, the header machine `0x970F70` [R]; see §13 |
 | transitions | `0x96B070` DecisionDispatch | who changes decision and why (§13.1) | [V] `aidec` |
 | transitions | `0x915EA0`, `0x916620` | the team-task bytes -> decisions (attacking / defending side, §13.1) | [V] `aidec` (`ai_tasks.cpp`, `setTaskDecisionHook`) |
-| on the ball | `0xC23AA0` | the carrier's choice (pass/shot/dribble) | [?] (AI_API.md: catalogue of its outputs) |
+| on the ball | `0x957640` carrier tick, plan handlers `0x94CD70` / `0x942A90` / ... | the carrier's choice (pass/shot/dribble); `0xC23AA0` is only a request dispatcher (§16) | [R] map (§16) |
 | keeper | `0x9E02F0` + choosers | keeper state machine (AI_API.md §9) | [R] |
 
 ## 13. The behaviours and how a player changes decision (6/12)
@@ -649,3 +649,37 @@ central); "arrow" = the formation arrow +0x1DC (0 none, 1, 2 = values 3/4/5); "l
 | `0x9842D0` RunToPoint | CPU players, class 7 | aim = point + the player's own jitter (±512, re-rolled near the aim), clamped; sprint bit 0x800 by `0x908560`/`0x907D30`; the move `0x914A70` | `RunToTuning` |
 
 Correction: the overlap of the full-backs is `0x975DE0` (roles 8-9), not `0x978910` as guessed in §7.4/§10.
+
+## 16. The ball carrier's tick: where pass / shot / dribble is decided (14/12) [R: static reading of the code]
+
+Correction to §12: `0xC23AA0` is **not** the carrier's choice. It walks the 22 request slots of 64 bytes at
+`0xCB595C` (`0xCB52A0 + 0x6BC`), two passes (slots with byte +0x11 = 0 first, then the others), and for each slot whose
+byte +0x10 is this player calls the handler `0xC9F360[kind]` (kinds 1..15: `0xC26E30` .. `0xC23CC0`; +0 = kind, 0 = empty).
+A handler answer 4 clears the slot and ends (1), 3 ends (1), 1 clears the slot and goes on, 2 remembers a 1. In the two
+sample matches the handlers almost never run: these are rare scripted requests, not the decision. Its twin for the
+carrier is `0xC05170` (`Pes6Ai_DispatchCarrierRequests`, ten slots at `0xCB56DC`, table `0xC9F0F0`).
+
+The decision is in the subtree of behaviour 12 (`0xC661A0`, "on the ball"), which calls **`0x957640`, the carrier's
+tick** (384 instructions). It switches on the player's action class (+0x16):
+
+| Class (+0x16) | What runs |
+|---|---|
+| 0, 1, 19, 64 (on the ball, normal) | `0xC05170` (scripted requests first; one answered = done), then `0x950B20` and `0x957D00`, then **the plan +0x1E0**: 0 -> `0x9699C0`, 1 -> `0x94CD70`, 2 -> `0x954910`, 3 -> `0x942A90`, 12 -> `0x94A8C0`, 14 -> `0x9552B0`, other -> `0x961710` |
+| 5, 6 (pass / through ball in progress) | `0x956470` |
+| 27, 11 (first-time / volley) | `0x956610` |
+| 25, 3 | a check of the receiver (`0x591E4F`-style table, +0x62) then end |
+| 9 (lob / cross in progress) | +0x1EC set -> its own path |
+| 65, 10 | a heading check (`0x9B3070` < 8192) |
+| 14, 2 | pressure (`0xC050E0`), `0x9634B0` speed window, `0x965E50` |
+| 4 (shot in progress) | nothing (ends) |
+
+The plan handlers are the big functions that press the virtual buttons (+0xB4: 0x4000 pass, 0x8000 shot, 0x2000
+lob, 0x1000 through ball; +0x48 the receiver, AI_API.md §6.1): `0x94CD70` (3256 instructions, 69 calls), `0x942A90`
+(2032, 41 calls; the most pass/shot constants), `0x9552B0` (1132), `0x9699C0` (932), `0x94A8C0` (724), `0x954910` (492).
+`0x957D00` (320) picks a team-mate with `0xBBB8C0` (random(n)) and keeps its choice and a cooldown in +0x21B..+0x21E;
+`0x950B20` (428) is not read yet.
+
+Next: read `0x957D00` / `0x950B20` (what sets the plan and the chosen mate), then the plan handlers from the smallest
+(`0x954910`) to `0x94CD70`, naming their callees first (the harvested names in `docs/rewrite_catalog.tsv` cover part of
+them).
+

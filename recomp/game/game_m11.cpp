@@ -819,7 +819,7 @@ namespace pes6::rewrite
         // Returns 0 in v0 when he refuses; otherwise whatever the started action returns. A random horizon slot
         // (0xAE670(10)) picks the predicted ball position the headings are measured against.
         constexpr uint32_t kHeadingDelta = 0x9B3070; // (a, b) -> a - b on the 16-bit circle
-        constexpr uint32_t kRandomBelow = 0x2AE670;  // random number below the argument
+        constexpr uint32_t kFramesToTicks = 0x2AE670;  // frames -> ticks, not a random number (GAME_AI.md, correction 6/12)
         Result tryStartChaseAction(Guest &g)
         {
             auto *c = g.ctx();
@@ -891,7 +891,7 @@ namespace pes6::rewrite
 
             // A random predicted-ball slot, and the headings against it.
             r.put(a0, 10);
-            M11_CALL(kRandomBelow, 0xAED900);
+            M11_CALL(kFramesToTicks, 0xAED900);
             r.put64(s2, r.u64(v0));
             r.put(v0, ballPointer());
             r.putZ(a1, lhu(r.u32(v0) + 0x58));
@@ -1015,7 +1015,7 @@ namespace pes6::rewrite
                 r.put(v0, uint32_t(int32_t(r.u32(v0)) >> 4));
                 r.put(v0, r.u32(v0) + r.u32(a1));
                 r.put(a0, r.u32(v1) - r.u32(v0));
-                M11_CALL(kRandomBelow, 0xAEDB38);
+                M11_CALL(kFramesToTicks, 0xAEDB38);
                 r.setBits(1, r.u32(v0));
                 r.put(v0, 0x590000);
                 c->f[0] = g.read<float>(0x5926D8);
