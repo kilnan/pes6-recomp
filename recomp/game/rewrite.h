@@ -195,6 +195,40 @@ namespace pes6::rewrite
     void addLogic3Rewrites(); // game_logic3.cpp
     void addClass0Rewrites(); // game_class0.cpp
     void addLogic4Rewrites(); // game_logic4.cpp
+    void addClass12Rewrites(); // game_class12.cpp
+    void addM1Rewrites(); // game_m1.cpp
+    void addM13Rewrites(); // game_m13.cpp
+    void addM12Rewrites(); // game_m12.cpp
+    void addS13Rewrites(); // game_s13.cpp
+    void addM11Rewrites(); // game_m11.cpp
+    void addM10Rewrites(); // game_m10.cpp
+    void addS12Rewrites(); // game_s12.cpp
+    void addS11Rewrites(); // game_s11.cpp
+    void addM9Rewrites(); // game_m9.cpp
+    void addM8Rewrites(); // game_m8.cpp
+    void addS10Rewrites(); // game_s10.cpp
+    void addM7Rewrites(); // game_m7.cpp
+    void addM6Rewrites(); // game_m6.cpp
+    void addS9Rewrites(); // game_s9.cpp
+    void addS8Rewrites(); // game_s8.cpp
+    void addM5Rewrites(); // game_m5.cpp
+    void addM4Rewrites(); // game_m4.cpp
+    void addS7Rewrites(); // game_s7.cpp
+    void addS6Rewrites(); // game_s6.cpp
+    void addM3Rewrites(); // game_m3.cpp
+    void addS5Rewrites(); // game_s5.cpp
+    void addS4Rewrites(); // game_s4.cpp
+    void addM2Rewrites(); // game_m2.cpp
+    void addS3Rewrites(); // game_s3.cpp
+    void addS2Rewrites(); // game_s2.cpp
+    void addS1Rewrites(); // game_s1.cpp
+    void addH7Rewrites(); // game_h7.cpp
+    void addH6Rewrites(); // game_h6.cpp
+    void addH5Rewrites(); // game_h5.cpp
+    void addH1Rewrites(); // game_h1.cpp
+    void addH2Rewrites(); // game_h2.cpp
+    void addH3Rewrites(); // game_h3.cpp
+    void addH4Rewrites(); // game_h4.cpp
     void addAiRewrites();     // game_ai.cpp
     void addSwitchRewrites(); // game_switch.cpp
     void addAiPositioningRewrites(); // ai_positioning.cpp

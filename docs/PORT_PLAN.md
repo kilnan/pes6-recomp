@@ -99,6 +99,8 @@ indirizzi; stima grezza):
 | grafica PS2 (pacchetti VIF/GS, texture: `0x13D000`–`0x14C000` e simili) | ~33% | ~1% |
 | SDK, CRI, librerie | ~9% | 0% |
 
+**Aggiornamento 14/12 mattina** (stessi campioni, solo le riscritture esatte e registrate, 251 con `PES6_REWRITE=all`): logica riscritta per tempo **~92%** nella partita CPU contro CPU e **~60%** in una partita con un giocatore umano (`match_cross_long.txt`, campione di 60 s del 14/12): la coda della partita giocata è lunga e piatta (le funzioni che restano valgono ciascuna meno dello 0,1%).
+
 La grafica e le librerie non si riscrivono: spariscono con la pista A. L'obiettivo della pista B è la riga della
 logica. In istruzioni statiche le riscritture sono l'1,6% di tutto il codice (3,9% dell'overlay della partita), perché
 il totale comprende menu, modalità, rete e librerie che in partita non girano.

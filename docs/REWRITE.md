@@ -1223,3 +1223,99 @@ football controls), `0x12BFE0` `Pes6Math_ComposeRotation` (quaternion compositio
 - Long match: **identical**; whole runs `ComposeRotation` 14.202.904, `RemapButtons` 1.742.321 of 1.752.064,
   `Pad_Read` 490.800, `UsesImmediateMotionSpeed` 486.733, free run 164.494, free jog 132.356, formation change 69.972,
   keeper threat 68.148, ranking 52.322.
+
+**`class12`** (`recomp/game/game_class12.cpp`, written by Codex until its weekly usage limit, the file complete when
+it stopped; wired and checked here): four handlers in one group: `0xAF3230` class 12 `standing_tackle`, `0xAE6F90`
+class 13 `slide_tackle`, `0xA2E740` class 22 `chase_ball`, `0xA2A4C0` class 23 `support_chase`.
+- Check (cpu_vs_cpu, window, to vb15.000): **0 differences** (`ChaseBall` 2.748 compared, `SupportChase` 956,
+  `StandingTackle` 351; `SlideTackle` not called before vb15.000). `SlideTackle` on `match_cross_long.txt` (window, to
+  vb32.000): **0 differences** in 130 compared calls.
+- Long match: **identical**; whole runs `SupportChase` 5.044 of 5.044, `StandingTackle` 1.384 of 1.426,
+  `ChaseBall` 105 of 17.596, `SlideTackle` 3 of 309 (the rest resumed in the original at a checkpoint).
+
+## 47. Night of 14/12: rewrites by subagents (Haiku, Sonnet), checked here
+
+Codex reached its weekly usage limit (until 19/12), so the rewrites of the night were drafted by Claude subagents
+(Haiku 4.5 on small functions, Sonnet on medium ones), one file each, with the same brief as Codex plus a compile
+check of the single file (`compile_check.sh`, the project's flags with `-fsyntax-only`); integration and every check
+were done here. Functions chosen from a 60 s `sample` of a match with a human player (`match_cross_long.txt`), where
+the time-weighted share of rewritten game logic was ~50% (`PORT_PLAN.md` §4.1).
+
+**What the models did.** Haiku wrote 1 to 6 functions of the 6–10 it was given and declined the larger ones (it said
+so). Sonnet, on the first round, wrote 3–4 by hand and *transcribed* the rest mechanically from the generated code
+(same statements, kept gotos); those were cut before integration (they are exact but teach nothing, and would
+inflate the measure); with the brief forbidding transcriptions it wrote 3–6 by hand. **Seven of the functions
+delivered were not exact** and were found by the checks, not by the agents: a missing 32-cycle backward branch in
+`0x98EAD0` (fixed here, see below), and six functions that make the whole match diverge (excluded from the
+registration, kept in the files with a comment): `0x936BC0` SampleMotionMovement (h1), `0x987210`
+FindNearestPairToPoint (h7), `0x9BF770` CanKeeperHandleBall and `0xA11DD0` UpdateTurnToHeading (m2), `0x983660`
+UpdateNearestChasers (s2), `0x9D8D90` SelectEarlierKeeperOpponent (s5), `0x187800` IntersectCollisionQuad (h6); and
+three with differences in the windowed check (s5: `0xC76CF0` pad cursor record 6.805 of 7.965, `0xC13CB0` ball
+possession sampling 315 of 315, `0x97CD90` 1). How they were found: one long match per lot, then a short match to
+just past the divergence for each function of a diverging lot (`PES6_REWRITE=<addr>`, 2–3 minutes each).
+
+**The fix in `0x98EAD0`** (`Pes6Ai_GetPlayReferencePoint`, h2): the two exits at `0x98EC18` and `0x98EBE0` are
+`b 0x98EBC4`, backward branches to the shared exit trampoline: 32 cycles and a checkpoint each; the draft treated
+them as forward exits (the check: original 40 cycles, rewrite 8). After the fix the h2–h4 lots are identical.
+
+**Kept, exact** (each lot's long match identical, or the lot's functions each identical to vb7.000–9.500; the
+windowed check where it ran: 0 differences):
+- `m1` (Haiku): `0x12BE80` QuaternionToMatrix, `0x12BF70` RotateVectorByQuaternion, `0x130A50` ReadQuaternionPair,
+  `0x152DB0` Sin. Window: 0 differences in ~264.000 calls; long match identical; 5,6–6,4 million calls each.
+- `h1`: `0xA1B4A0` IsActionRestricted, `0xC23970` CountSquadSlotMatches. `h2`: `0x9B33A0` PlanarDistanceSqToPoint,
+  `0x98EAD0` GetPlayReferencePoint (fixed), `0xBBB4F0` UpdateCursorHoldCounters. `h3`: `0xC16E80`
+  ComputeFormationCenter, `0xBBB9C0` ScaledSine, `0xC26720` IsTypeListed, `0xBBB260` ResolveSlotTiers. `h4`:
+  `0x9E1C90` MatchFlow_GetState, `0xAFB7C0` AdjustRunSpeed, `0x99EDE0` QuantizeStickEntries. `h5`: `0x9835C0`
+  LerpPercent, `0x9B37F0` StepAlongHeading. `h7`: `0x27A600` SetAttentionMode, `0x133C00` SetMorphTrack, `0x207390`
+  CommitMotion, `0x131DB0` ResolveWorldPose.
+- `s1`: `0x9A8670` ApplyGoalNetSpring, `0x98ED30` GetTeamPhase, `0xC77020` SelectRadarPlayer, `0xA07B40`
+  IsBallInPlay. `s2`: `0xA15540` ResetPlayerIntercept, `0x9A84B0` DampGoalNetNodes, `0xC565C0`
+  ComputeKeeperAdvanceDistance, `0x98FFA0` FindNearestOutfieldPlayer, `0x9A3210` AdvancePadPlayback. `s3`:
+  `0xC17220` PollFormationChanges, `0x9B34C0` PointBearing, `0xBBB8C0` Pes6Random_Below, `0xA09950`
+  LastTouchIsOpponent. `s4`: `0xC18430` SamplePlayerPosition, `0x98F7E0` IsPlayInOwnHalf. `m2`: `0xA9B270`
+  AdjustSpeedForOpponent, `0xBC03A0` MapBankMotion, `0xC17EB0` UpdateSquadEventTracker, `0x9ACFE0`
+  UpdateGoalNetBallState. `m3`: `0xC2FE10` UpdateSubstitutionTracker, `0xC10E10` SplatPositionOnZoneGrid, `0x9513C0`
+  PickFreeHeading.
+- Together: the s-lots with `m3` and `class12` in one long match: **identical**.
+
+**All of them at once** (14/12, night): `kSlots` raised from 64 to 256 (with 64, `PES6_REWRITE=all` silently left
+the rest out: "not installed (no slot)"). With `PES6_REWRITE=all`, **214 rewrites installed together, none left
+out: the whole CPU-vs-CPU match is identical to the reference** (1.239 records, scenes, `45f4b3a4a4379e93`); with
+every switch off the binary gives the reference too.
+
+**Waves 5 and 6 of the night** (same method; lots `s6`, `s7`, `m4`, `m5`, `s8`, `s9`, `m6`, `m7`, 43 functions written,
+35 kept). Excluded because a whole match diverges with them: `0x9B6B90` Referee_Arbitrate and `0xC20600`
+DispatchKeeperMovement (s7), `0xB17430` IsBallOutOfReach and `0xBD9830` TestSequenceMode2Flag (s6), `0xC1E6E0`
+UpdateKeeperPositionMode (m5, only at vb24.700 of the match with a human player), `0xC5A000`
+RefreshReplayEventIndex (s8, vb16.050 of the same match). Found by group bisection (one long match per lot, then per
+function, to just past the divergence). The human-player match (`match_cross_long.txt`, reference `c2_crossref`)
+catches what the CPU match does not reach: three of these six only diverge there.
+
+**Final state of the night: `PES6_REWRITE=all` installs 251 rewrites, none left out, and both the whole CPU-vs-CPU
+match and the first half with a human player are identical to their references in every `[statehash]` column
+(`ee`, `spr`, `iop`, `more`) and in the scenes.** With every switch off the binary gives the reference.
+
+**Wave 7** (`s10`, `m8`, `m9`, 20 functions written, 18 kept): excluded `0xB075A0` PickGroundBallTarget (vb4.650) and
+`0xBD9570` IsSequenceMode1 (vb7.000), both on the match with a human player. With them out the three lots are
+identical on the whole CPU match and on the human-player half.
+
+**Final count** (14/12, 04:45): `kSlots` raised again to 512 (with 256 the last 13 were left out). `PES6_REWRITE=all`
+installs **269 rewrites**, none left out: the whole CPU-vs-CPU match and the human-player half are identical to their
+references in every column.
+
+**Wave 8** (`s11`, `s12`, `m10`, `m11`; 21 functions written, 18 kept): excluded `0xC05170` DispatchCarrierRequests
+(vb4.550), `0xA21680` TestAerialBallReach and `0xAED7F0` TryStartChaseAction (both vb4.850), all on the match with a
+human player. Not attempted or skipped by the agents: `0x98F530`, `0xBD1220`, `0xAEFFC0`, `0xC71510`, `0xB84FD0`,
+`0x940600` (animation node chain, too tangled), `0xBB91F0` (jump tables into code not written yet). With the three out,
+the four lots are identical on both matches.
+
+**Wave 9** (`s13`, `m12`, `m13`; 15 functions written, all kept): identical on both matches on the first attempt.
+s13 skipped five functions whose meaning it could not establish (`0xB35AA0`, `0xC68BF0`, `0xC74810`, `0xA17170`,
+`0xBFB590`).
+
+**End of the night** (14/12, 05:20, binary n48): `PES6_REWRITE=all` installs **302 rewrites**; the whole CPU-vs-CPU
+match and the human-player half are identical to their references in every column. Of the 1031 overlay functions the
+human-player sample executes, 203 are rewritten (about 20%). The share by time stays at about 92% (CPU) and 60% (human):
+the functions added after wave 6 each weigh under 0.05% in the sample, so the tail is too flat for the time measure to
+move. From here the useful measure is functions and code covered, not time.
+

@@ -110,7 +110,7 @@ namespace pes6::rewrite
             static std::vector<Rewrite> v;
             return v;
         }
-        constexpr int kSlots = 64;
+        constexpr int kSlots = 512; // (64 until 14/12: PES6_REWRITE=all needs more)
         std::array<Entry, kSlots> g_entries;
         int g_count = 0;
 
@@ -953,6 +953,40 @@ namespace pes6::rewrite
         addLogic3Rewrites();
         addClass0Rewrites();
         addLogic4Rewrites();
+        addClass12Rewrites();
+        addM1Rewrites();
+        addM13Rewrites();
+        addM12Rewrites();
+        addS13Rewrites();
+        addM11Rewrites();
+        addM10Rewrites();
+        addS12Rewrites();
+        addS11Rewrites();
+        addM9Rewrites();
+        addM8Rewrites();
+        addS10Rewrites();
+        addM7Rewrites();
+        addM6Rewrites();
+        addS9Rewrites();
+        addS8Rewrites();
+        addM5Rewrites();
+        addM4Rewrites();
+        addS7Rewrites();
+        addS6Rewrites();
+        addM3Rewrites();
+        addS5Rewrites();
+        addS4Rewrites();
+        addM2Rewrites();
+        addS3Rewrites();
+        addS2Rewrites();
+        addS1Rewrites();
+        addH7Rewrites();
+        addH6Rewrites();
+        addH5Rewrites();
+        addH1Rewrites();
+        addH2Rewrites();
+        addH3Rewrites();
+        addH4Rewrites();
         addAiRewrites();
         addSwitchRewrites();
         addAiPositioningRewrites();
