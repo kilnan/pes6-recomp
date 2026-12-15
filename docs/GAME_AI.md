@@ -693,7 +693,7 @@ button word in +0x1EC and `0x965E60` copies it into +0xB0 when the tick timer +0
 ### 16.2 What the carrier looks at [R: read from the code by Haiku agents on 14/12, not verified; `docs/function_names.tsv`]
 
 - **Pressure.** `0x964B40` says 1 (free) or 2 (pressed: an opponent moving toward him within 90 deg);
-  `0x952420` is the cone test used by most choices (an opponent in a cone from his position plus 2 x velocity);
+  `0x952420` is the cone test used by most choices: **1 = the cone is clear**, 0 = an opponent inside (cone from his position plus 2 x velocity);
   `0x990590` counts players in a cone. **Escape pass**: `0x95FA40` only with at least 3 opponents in a 45 deg cone
   ahead, to the best-placed mate.
 - **Pass.** Candidates are the team-mates whose position 2..6 ticks ahead is inside the angle limit (`0x9498C0`); the
@@ -711,6 +711,254 @@ button word in +0x1EC and `0x965E60` copies it into +0xB0 when the tick timer +0
   `0x951980` steers through free 45 deg sectors; `0x9511D0` pulls a wide carrier's aim toward goal by up to 45 deg.
 - **Abilities** come from the squad table (`0x592980 + 26880 team + 840 slot`, attributes +0x72/+0x73/+0x81, rescaled
   above 40 by `0x288670`); the rolls use `0xBBB8C0` random(n) and `0xBBB7F0` (a signed random offset).
+
+### 16.3 The whole picture: how a CPU player with the ball decides (14/12, night) [R: 42 large functions read by Sonnet agents, merged into `docs/function_names.tsv`; not verified]
+
+In plain words, every tick of the player on the ball:
+1. **The team picks an attacking plan, not the player.** `0x960450` `ChooseCarrierPlanCode` rolls `random(100)` against
+   a percentage for each candidate plan (13, 12, 11, 15, 10 in that order), built from the team's **tactic entry**
+   (`0x5A2020 + 360 * team`, bytes +324..+331), the squad attributes (+0x72 / +0x74 / +0x81) and the per-slot tactic
+   weights `0x962900`; +30 late in the game; a per-side hold timer (`0xCB5380`) stops it re-rolling every tick. The plan
+   is kept per side in `0xCB537E` and in the player's +0x1E0. So the *style* of an attack comes from the tactics.
+2. **The flank.** `0x950B20` picks one of two flank carry-direction tables, re-deciding every 180 + 2 x (99 - skill)
+   frames from the team's left / right percentages.
+3. **The receiver he has in mind.** Every team-mate has a "wants the ball" level 0..3 (+0x218); `0x957D00` takes the
+   highest (random among equals) and keeps it with a cooldown and a 3-tick hysteresis.
+4. **The plan runs** (§16): plan 0 `0x9699C0` keeps the ball by pressure level (opponent under 3 m / 9 m / free); plan 2
+   `0x954910` is the cautious build-up (try the action chooser, then a clearance, then passes in a fan of headings, and
+   only then carry); plan 12 `0x94A8C0` a small state machine that hands over to the shot / pass / cross helper; plan 1
+   `0x94CD70` and plan 3 `0x942A90` the long attacking plans.
+5. **The gates are dice against abilities, behind a clear cone.** Almost every "go" passes through `0x952420`
+   (1 = cone clear) and a roll against an attribute:
+   - **pass**: a per-tick chance of about 1 in ((99 - passing +0x74) / 5 + 2) (`0x95C5E0`), or 1 in N with N from 20
+     down to 4 for a good mate (`0x9458A0`); range 16 m growing to about 24-26 m with the passing attribute
+     (`0x947760`, `0x9470E0`); the through ball wants a mate 7 m+ ahead near the offside line, and a roll on the
+     attributes decides whether the carrier checks offside at all (`0x9462B0`);
+   - **shot**: a 0..100 score (`0x940D30`: +10 for an ability roll against the tactic slot, +10 facing the goal side,
+     +10 keeper in the band) and shrinking cones toward the penalty spot;
+   - **dribble / carry**: scores from +0x81 / +0x79 and the role table (`0x95A660`), carry headings from 45 deg sector
+     preferences (`0x954460`, `0x94C850`, `0x952AD0`, stored in `0xCB5386[side]`);
+   - **hold or sprint**: leading and running straight -> he lets go of the stick; the presser within 6 m and the way
+     ahead free -> he taps R1 (`0x967AC0`);
+   - **kick it away**: `0x949D10` (keeper with an opponent ahead, held too long, pressed deep in his own half).
+6. **The choice becomes a request** (§16.1: `0xC04830` pass types 0..3, `0xC04F80` kick ahead / cross-field, `0xC04990`
+   runs, `0xC04E00` kind 3) and the buttons are pressed a few ticks later.
+
+What makes it feel human: the long-lived choices (plan, flank, favourite receiver) are held with timers instead of being
+re-decided every tick, and every action is a roll against the player's own attributes, so a good passer looks for the
+pass far more often and a poor one hesitates.
+
+### 16.4 The plan chooser `0x960450` `Pes6Ai_PickCarrierPlan` (rewrite `game_planpick.cpp`, group `pcx`) [V: windowed check 176/176 identical; both full matches identical, 6488 and 9194 calls]
+
+Called once per tick for the carrier; returns the plan code (1..15), kept per side (`0xCB537E`).
+- A per-side **hold timer** (`0xCB537C`): while it runs, the plan stays; it counts down once per game tick (every call
+  when the carrier has space, in a breakaway or under a scripted request). Out of time: re-armed to 128 frames, re-roll.
+- **Urgent flag** (`0xCB5390`): plans 3 and 13 raise it with a chance that grows with the nearest opponent's rating and
+  falls with the carrier's attack and dribble ratings; a team trailing in the second half, deep in the opposing half,
+  with dribble 50+, can raise it too.
+- **The basic roll**: a chance from the tactic bytes, +10 outside his own half, +30 late, +30 for the team's tactic flag
+  (cap 100), plus up to 32 near the goal line; one `random(100)` splits the plans into **{2, 1, 3} or {5, 4, 6}**; the
+  main tactic byte picks 2 / 5, half the long tactic byte 1 / 4, else 3 / 6.
+- **Long possession** (60+ frames): the play must be in the attacking half, else plan 2; past 192 frames plan 2; else
+  plan **7 (long ball)** first when random(150) beats the long-ball tactic byte (not past the mid-attack line, no breakaway).
+- **The special plans**, a chain of dice in this order: 13; 8 (wider than 20.2 m, by the wing tactic byte); 9 or 14
+  (second half on, minute 31+, level or ahead); 12, 11, 15, 10; none -> plan 2.
+
+### 16.5 Plan 2, the cautious build-up `0x954910` `Pes6Ai_CarrierPlan2Tick` (rewrite `game_plan2.cpp`, group `p2x`) [V: both full matches identical; runs rarely, 26 and 30 calls]
+
+Each tick: aim snapped to a free 45 deg sector (`0x967760`); the action chooser `0x95BCD0` may shoot or pass (done);
+team phase 4 (all-out attack) -> plan 3; else the per-tick pass dice (`0x95C5E0`). With fewer than 3 opponents in the
+45 deg cone ahead he may take the man on (a roll against his +0x81, within 20.1 m of the centre line, an opponent inside
+5 m / 33.75 deg along his aim -> request kind 3). With the side's push-forward flag and within 36 m of the centre: a kick
+request along his aim. In the settled stage: shot / lob / pass (`0x965B10`) when facing the sector, in zone B and after
+3/4 of 20 frames on the ball; then the pressed-pass options (`0x954460`); when the side's timer runs out he turns the
+ball back and goes to plan 1; in his own half the build-up ladder (`0x95EBD0`); then up to three pass tries along the
+sector and his aim, **power -3 and the cone +11.25 deg per opponent on him**; too many opponents or no heading -> plan 1;
+`0x964E20` "release now" or deep in his own half -> request kind 6 (get rid of it). Every path ends with "kick ahead"
+toward the cheapest sector (octant byte < 31), or nothing.
+
+### 16.6 Plan 0, the transition plan `0x9699C0` `Pes6Ai_CarrierPlan0Tick` (`game_plan0.cpp`, group `p0x`) [V: windowed check and both full matches identical, 143 / 98 calls]
+
+The default plan (+0x1E0 = 0): it measures the pressure, may act, then hands the carrier to plan 1 or 2 and picks a
+flank table. Pressure = the squared distance to where the nearest opposing outfielder will be in 3 ticks. A "mode":
+0 deep in his own half or with a clear 32 m cone along his aim; 2 with the pass-lane flag or a lane receiver
+(`0x9550C0`, by the tactic dice); else 1 (the distance ladder). Mode 2 is a lane-pass chance of about 1 in (4 + main
+tactic byte / 10), halved by the long-ball dice (opponent 8 m+ away -> plan 14). Mode 1: opponent under 3 m and a
+blocked cone -> a safe pass (`0x95E510`). Then requests (kind 7 forward gate, kind 12 a skill roll on a slow ball) and
+events, and **the carry chance**: half the rescaled squad attribute +0x72, +20 / +10 by role flags, halved for plans
+1-3, +20 for 4, 5, 6, 12, halved under pressure or in a break -> plan 2 with that chance, else plan 1. The flank table:
+by a clear cone toward either touchline, else the less crowded flank (counting the ten opponents), else by his side.
+The tick ends with the shoot-or-kick decision `0x96A850`.
+
+### 16.7 Plan 12 `0x94A8C0` `Pes6Ai_CarrierPlan12Tick` (`game_plan12.cpp`, group `p12x`) [parked: never runs in the two reference matches nor in the nine other pad recordings up to vb40000]
+
+A five-stage machine on +0x1E4: an opening run with passes along his body (power 80, cones 45 then 90 deg), a held
+advance (stage 4) with free-cone tests on his stored free heading and a pass at 128 / 256 frames of the side's timer,
+a stage that turns him toward a heading (stage 2) and a stage that hands everything to the shot / pass / cross helper
+`0x965B10` (stage 3). Not installed until a match reaches it (the plan chooser picks 12 only on its chance percent).
+
+### 16.8 Plan 14, holding the ball in the second half `0x9552B0` `Pes6Ai_CarrierPlan14Tick` (`game_plan14.cpp`, group `p14x`) [V: both full matches identical; thin coverage: 4 calls in the human match, none in the CPU match]
+
+Chosen from minute 31 with the team level or ahead. Stage 0: a man out wide (22.7 m+) may switch play to the far-side
+runner (`random(10 + (99 - wing rating) / 5)` = 0, halved by the wing tactic, +100 before the play is live); the lead a
+receiver needs comes from the team phase (8 m in phases 0-1, 6 m, 4 m, then 0); a tolerance of 56 / 67.5 / 90 deg from
+four cone tests; the search over the ten mates prefers the first within 33.75 deg, replaces it one time in three up to
+56 deg and one in five up to 79 deg, never takes a mate with an opponent within 7 m. Stage 3 plays it to that mate when
+he is within 45 deg, the cone is clear for 14 m and nobody is within 8 m. Stages 16-17 are the switch of play.
+
+### 16.9 Plan 3, the all-out attack `0x942A90` `Pes6Ai_CarrierPlan3Tick` (`game_plan3.cpp`, group `p3x`) [V: both full matches identical, 58 / 61 calls; plus the rewriting agent's own instruction-level test, 920,000 random cases]
+
+A state machine on +0x1E4 with a 17-entry jump table (`0xCA9800`). A fresh plan opens with the break-out (stage 3) when
+the shoot decision says a shot is on, with the run to the corner flag (stage 16) when his side leads by exactly one goal
+late in the match, else with the look-around (stage 1). The look-around tries, in order, the action chooser, the pass
+dice, the build-up ladder (middle of the pitch only), a shot attempt, a cross from the flank, pass option 3 and the
+keeper duel; the first that acts ends the tick. Stages 2 / 5 re-assess from team phase 3 up (dice on squad ratings move
+him to 9 or 11, or to the turn-back 12 / 13); stage 9 reacts to the opposing first man being close (break out, release,
+walk round him, sidestep); stage 11 passes back to a mate behind him; the carry step picks the run heading (`0x942340`)
+and ends with an event record, a kick request or the steer. Limits used: 30.1 m across, 36.1 m and 48.6 m along.
+
+### 16.10 Plan 1, the main attacking plan `0x94CD70` `Pes6Ai_CarrierPlan1Tick` (`game_plan1.cpp`, group `p1x`) [V: both full matches identical, 412 / 898 calls; plus the rewriting agent's own instruction-level test, about 1.4 million random cases]
+
+The plan most carriers get from plan 0 (3256 instructions, a 12-entry stage table at `0xCA9920`). Each tick: if the ball
+is flying fast and a button press is staged, `0x9630D0` may release it and end the tick; the aim is snapped to a free
+45 deg sector; a fresh plan asks the run chance `0x950560` (yes -> carry along the aim, stage 3, 64-frame timer, plus a
+kick request when wide; no -> the look-around, stage 1); a per-tick pass dice (`0x963340` against random(100)) may post
+an event. The look-around tries pass options 0, 1 and 3, the action chooser and two dice on his passing rating, then
+in a fixed order the wing cut-in shot, a safe pass request, timed action 10, build-up passes, the forward pass to a lane
+mate, a move request and the aimed kick; it can switch to hold-or-sprint, the keeper duel, a run (3), a flank run (2) or,
+in team phases 4-5, plan 3. Every stage ends in a common step that picks a heading (the carry helper `0x94C850` and the
+side's direction lists, checked against the octant cost bytes), hands it to the forward / cross request picker
+`0x94B410`, then the shot / cross check `0x95BB00`, the release tests, a take-on kick request on a die against his
++0x81, and finally the steer, so **he always ends a tick with a move**.
+
+### 16.11 The carrier's plans: status (15/12)
+
+| Plan | Function | Size | Status |
+|---|---|---|---|
+| chooser | `0x960450` | 704 | [V] |
+| 0 | `0x9699C0` | 932 | [V] |
+| 1 | `0x94CD70` | 3256 | [V] |
+| 2 | `0x954910` | 492 | [V] |
+| 3 | `0x942A90` | 2032 | [V] |
+| 12 | `0x94A8C0` | 724 | written, parked (never runs in eleven recorded matches) |
+| 14 | `0x9552B0` | 1132 | [V], thin coverage |
+| other +0x1E0 values | `0x961710` | 40 | sets +0x1E0 (no handler of their own; note: the chooser's team plan code 1..15 in `0xCB537E` and the player's +0x1E0 are not the same number space, to be mapped) |
+
+### 16.12 The decision atoms and the request dispatcher (rewrites `game_atoms1..4.cpp`, `game_requests.cpp`) [V: windowed check and both full matches identical (e.g. the dispatcher 4307 / 6120 calls, the pass dice 277 / 426, the shot score 29 / 40); `0x965B10` never runs in the two matches and is not installed; the kind-3 handler `0xC07A70` always continues in the original]
+
+- **The action chooser** `0x95BCD0`: dribble (request kind 3), shot lane (0), attacking gate (4); in phase 5 within 17 m
+  of the centre line and 36 m+ up the pitch a `random(18)` under a quarter of his dribble rating shoots; the shot from
+  the centre; a pass to a mate in a 112 deg cone (squared distance under 0x2710000, body within 45 deg of the aim) -> 2;
+  last the shot at the keeper (1).
+- **Shot / lob / pass** `0x965B10`: nothing when the opponents' first man is ahead in time within 90 deg; outside the
+  zone with the aim near the body -> lob / cross with no target; else the nearest eligible mate, and the space test plus
+  the 4096-wide lane decide shot or lob; under pressure 3+ a `random(6 - level)` picks; it always resets the plan to 0.
+- **The shot score** `0x940D30` (0..100): the tactic byte / 10 and a skill term, +10 / +20 for blocked cones and his
+  position 32 ticks ahead, two dice on the tactic row (+10 each), +10 with the side's heading, a bonus in the box, +100
+  with the first-man flag and a long possession; then a heading limit (90 / 98.4 / 123.75 deg, the widest on a roll of
+  score / 2 percent) and four cones toward the penalty spot that **get stricter as the score rises**.
+- **Shoot or kick** `0x96A850`: under little pressure the man without a cursor kicks ahead; else a roll against +0x72;
+  a **trailing team shoots even through a blocked cone**.
+- **The pass, 1 in N** `0x9458A0`: N starts at 20 and is halved by three tactic rolls, tuned by the team phase (phase 5
+  doubles it far up the pitch); a hit with the mate 3 to 14 m away posts a kind-9 request.
+- **The pass dice** `0x95C5E0`: N from the passing rating and a phase table; up to three rolls, each scanning the ten
+  mates with a different lane tester (`0x9484D0`, `0x947F60`, `0x9470E0`, `0x947760`, the forward target `0x946810`),
+  and last the through-ball rating loop (`0x9462B0`: 2 = pass now, 1 = request kind 3).
+- **The receiver in mind** `0x957D00`, **the flank table** `0x950B20`, **kick it away** `0x949D10`: as in §16.3, now in
+  code with every gate and constant.
+- **The dispatcher** `0xC05170`: two passes over the ten slots (counter byte set first), expired slots cleared, the
+  owner's handler `0xC9F0F0[kind]` run (4 = clear and stop, 3 = stop, 2 = busy, 1 = clear and go on); kind 5 ends a "go"
+  request when he has run 8 m + 0.25 m per ability point or reached the keeper's area; kind 2 drops a pass request when
+  the other side wins the ball; kind 3 forwards to one of five variants (that last jump still runs in the original).
+
+### 16.13 The carrier's tick, the end of a decision, the keeper step, the forward runner (15/12) [V: windowed check and both full matches identical; calls human / CPU: carrier tick 6488 / 9194, keeper step 53176 / 104582, forward runner 3326 / 6537; `0xC6A440` 4189 / 7629 calls but every one continues in the original at a stop point, so only its first part runs rewritten]
+
+- **The carrier's tick** `0x957640` `Pes6Ai_CarrierTick` (`game_carriertick.cpp`, group `ctx`): the plan chooser, the
+  dribble level byte `0xCB5382` (3 fixed in mode 2, else from his dribbling attribute), the pending action, the switch on
+  the action class (§16), then in normal possession the request queue `0xC05170`, the button timer `0x965E60`, the flank
+  and receiver picks and the plan handler by +0x1E0; staged buttons are flushed when no button is set.
+- **The end of a decision** `0xC6A440` `Pes6Ai_EndDecisionChooseNext`: frees the team-task byte the ended decision held
+  in `0xCB52A4..0xCB5309` (20 decisions), clears the decision memory, and picks the next one: from the restart kind
+  (`0x591F24`: 2 -> 3, 3 -> 1, 1 -> 2) or, in open play, **8 for the team with the ball and 36 for the team without**;
+  the cover job `0xC230D0` runs after decisions 13, 33, 23, 22, 18.
+- **The keeper step** `0x9E02F0` `Pes6Ai_KeeperTick` (`game_keeper.cpp`, group `kpx`; the rewriting agent's own test,
+  about 1.5 million states, found and fixed one wrong address before delivery): the per-tick class step of the keeper
+  (classes 128..173) and of receivers and carriers. It decides little itself: it asks the choosers (`0xC567F0`,
+  `0x9BFEB0`, `0x9DDCF0` / `0x9DF1F0` / `0x9DFC70`, the action chooser `0x9DFF20`) and executes their answers. A reaction
+  counter (+0xAC) reloaded from the ticks table; the threat of the opposing first man, "may handle" and "the ball heads
+  into the goal" stored each tick; the keeper's point kept within ±52.1 m along and ±2.67 m across when he is behind his
+  line; a CPU keeper with the ball 25 m+ away and no shot may come off his line (class 24, 128 frames).
+- **The forward runner** `0x91C9C0` `Pes6AiJob_ForwardRunner` (`game_forward.cpp`, group `frx`, training_free overlay;
+  the agent's test: 600,000 states): picks who of the team with the ball makes the forward run (decision 15) and writes
+  his id in `0xCB5309 + side`. The carrier himself may go (roles 1..7, 10..14, team level 2+, dice on his attack and
+  his +0x6A ability); otherwise the job walks the eleven men of the side in order with one gate per **role group**
+  (forwards often, on their +0x82 ability; defenders only at level 4; midfielders by level with a 1-in-5 roll; the
+  sweeper 1 in 5; full-backs 1 in 10 with a partner veto; the stopper 1 in 20), an **urgency** bonus for a team behind or
+  2+ goals ahead in the second half, and a final dice from ability, attack and urgency (score 8+ always goes).
+
+### 16.14 How the goalkeeper decides: the choosers (`game_keeper2..4.cpp`) and two more team jobs (`game_jobs2.cpp`) (15/12) [V: both full matches identical, every function called in both (e.g. hands/dive/claim/save 35564 / 59795, may-he-handle 39540 / 71255, where-he-stands 35923 / 60852); plus the rewriting agents' own instruction-level tests]
+
+The keeper step (§16.13) only executes; these choose:
+- **Hands, dive, claim, save** `0x9DFF20` `Pes6Keeper_ActionChooser`: a positioned keeper with the ball in play and no pad
+  on him becomes "ready" (class 157); a ball 12 m+ away does nothing; with nobody or the keeper on the ball the chain is
+  hands -> dive -> claim -> save; with an opponent on it, the dive only when the heading is 104+ off, and the save gated
+  by the predicted x when `0xA09950` says it is a shot.
+- **May he use his hands** `0x9BF770` `Pes6Player_CanKeeperHandleBall`: the restart and match-flow states, the ball in
+  his own area (x at most -36 m by goal direction, |z| at most 20 m), then the touch history of the ball kind by kind
+  (a back-pass rule).
+- **The reaction** `0x9DFC70`: a shot coming (ball 3 to 16 m away, its predicted x after 28 frames inside the goal
+  line) -> react A (`0x9DDCF0`) if he may handle it, else B; a close keeper who may not handle it asks for a clearance.
+- **Nobody on the ball** `0x9DDCF0` `Pes6Ai_KeeperReactBallFree`: three candidate points (target, current, alternative)
+  with costs; a "threat" flag from the forecast ball x; **his rating biases the costs** (8 x (rating - 50)^2 on one side
+  or the other: a good keeper stays, a poor one goes); a four-bit mask (may handle, target in his half, inside the box
+  width, reaction counter out) decides between going for the ball, waiting, acting on the target or releasing it to a
+  team-mate.
+- **The opponent touched it last** `0x9DF1F0` `Pes6Keeper_ReactOpponentTouched`: three meeting points (opponent,
+  team-mate, keeper; his reach height grows with +0x8C); he races the opponent to the ball and **comes out only when
+  his meeting point is in his box**, whose size grows with his skill (x below -9753 + 20 x skill, |z| below 2344 - 2 x
+  skill).
+- **Where he stands** `0xC567F0` `Pes6Keeper_ChoosePoint` (26-case table): a step of at most 1.5 m toward his target;
+  the line point (z shaded by the sine of the bearing to the ball, amplitude 8 m); closing down the opposing first man,
+  capped at 3/4 of his distance to the goal line; the human pad.
+- **Caught it?** `0x9D8C10`; **the cover job** `0xC230D0` (a kind-12 order in the 22 slots at `0xCB595C`).
+- **Team jobs** `0x91F2D0` (the gate), `0x91F370` `LateBoxRunner` (the midfielder who makes the late run into the box,
+  decision 20, the one nearest the offside line), `0x91F8D0` `WidePresser` (who presses the build-up, decision 53, the
+  lowest cost of |z| + |x - offside line| + |z - ball z|).
+
+### 16.15 The keeper subtree: planning, timing, covering (`game_keeper5..9.cpp`, 15/12) [V: both full matches identical, e.g. the reaction gate 7883 / 9703 calls, the cover approach 3575 / 4480; `0xC549E0` never runs in the two matches and is not installed; agents' own instruction-level tests caught two real bugs before delivery]
+
+- **The meeting point** `0x9DCC40` (threatened) / `0x9DB730` (calm): his **reach height** = -(factor x (148 + reach byte
+  +0x8C / 4)) / 183, factor 584 against a slow ball, 544 against a fast one, 358 close-range; then the ball intercept
+  search, the step budget cut by a ticks-table byte, and the wanted speed = distance / remaining steps.
+- **Go or wait**: `0x9DD310` the reaction gate (react at once on a free kick to him, a ball close and fast along his
+  heading, or by the ball's last action: a time = ball speed / 8192 + 18..40 frames + his reaction delay, against a
+  limit); `0x9DB360` commit (the alternative point must be cheaper than the target with a 262144 bias against a keeper
+  not set); `0x9D9800` go on (his ticks to the current point + rating / 5 against the target's); `0x9DABB0` "may he go
+  for the ball now" (his time to the point = sqrt(cost) / 6656 against its ticks, with a tolerance byte);
+  `0x9DBDA0` commit to a planned move (deep / very deep target, 0.9 x his speed, biases for being set).
+- **Covering** `0x9D9C50`: a spot from the ball forecast led by the opposing man's velocity, the bearing to his goal
+  line, cases 5 / 2 / 0; `0xC55C50` **the cover point against the marked man: pushed out 9 x rating + 12 m-units (3072),
+  scaled by the heading gap and the depth of the ball, x1.5 deep near the posts, capped at 15 m** (a better keeper comes
+  further out); `0xC549E0` the point from the ball plan.
+- **Releasing** `0x9D8F10`: the ball to a team-mate, who is ordered into class 24 "receive the keeper's ball".
+
+### 16.16 Two more keeper helpers, and the ball intervention read (15/12)
+
+- `0x9D8100` `Pes6Keeper_CheckPointAgainstFirstMan` and `0xA2A010` `Pes6Ai_EstimateApproachOffset` (`game_keeper10.cpp`,
+  group `k10x`) [V: both full matches identical, 981 / 1388 and 6122 / 13361 calls; `PES6_REWRITE=all` (612 rewrites) identical]: the check of the refreshed
+  keeper point against the opposing first man (hold, tackle class 13, or the loose-ball control) and **how far the
+  keeper may come out toward the first man: a probe walked out along the aim from 0.25 m until he could no longer get
+  there in time, at most 16 m**.
+- **The ball intervention** `0xA26180` `Pes6Player_TryBallIntervention` (2169 instructions; `game_intervene.cpp`, group `ivx`)
+  [V: windowed check 362 / 362 identical, both full matches identical, 22863 / 39115 calls; a first attempt was an
+  instruction-by-instruction transcription and was discarded; this one is structured in named steps but its bodies stay
+  close to the registers, the least readable of the AI rewrites]: the
+  ball must be in play or last touched by an opponent; nothing if the opposing selected man is already in line with the
+  ball; a reach gate (out of reach, too high at y -624); with nobody on the ball a slide tackle first, a header / volley
+  within about 2 m; a squad attribute against the ball height and the own-goal distance may start the sliding
+  intervention (class 68); otherwise the partner and the opposing man are compared by their distances to the ball, the
+  opponent's action class and his predicted kick heading; the ball projected 5 / 8 / 10 / 17 ticks ahead, a speed band
+  and random dice choose; the tackle is built with motion 727 / 729 / 733 and class 13.
 
 Open: who fills the per-player caches +0x128/+0x158; `0x957D00` / `0x950B20` (the mate chosen with `random` and the
 plan); the big plan handlers `0x94CD70` (3256), `0x942A90` (2032), `0x9552B0` (1132), `0x9699C0`, `0x94A8C0`,

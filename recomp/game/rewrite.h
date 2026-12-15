@@ -197,6 +197,34 @@ namespace pes6::rewrite
     void addLogic4Rewrites(); // game_logic4.cpp
     void addClass12Rewrites(); // game_class12.cpp
     void addM1Rewrites(); // game_m1.cpp
+    void addRunMotionRewrites(); // game_runmotion.cpp
+    void addMotionStartRewrites(); // game_motionstart.cpp
+    void addInterveneRewrites(); // game_intervene.cpp
+    void addKeeper10Rewrites(); // game_keeper10.cpp
+    void addKeeper9Rewrites(); // game_keeper9.cpp
+    void addKeeper8Rewrites(); // game_keeper8.cpp
+    void addKeeper7Rewrites(); // game_keeper7.cpp
+    void addKeeper6Rewrites(); // game_keeper6.cpp
+    void addKeeper5Rewrites(); // game_keeper5.cpp
+    void addKeeper4Rewrites(); // game_keeper4.cpp
+    void addKeeper3Rewrites(); // game_keeper3.cpp
+    void addKeeper2Rewrites(); // game_keeper2.cpp
+    void addJobs2Rewrites(); // game_jobs2.cpp
+    void addForwardRunnerRewrites(); // game_forward.cpp
+    void addKeeperRewrites(); // game_keeper.cpp
+    void addCarrierTickRewrites(); // game_carriertick.cpp
+    void addAtoms4Rewrites(); // game_atoms4.cpp
+    void addAtoms3Rewrites(); // game_atoms3.cpp
+    void addAtoms2Rewrites(); // game_atoms2.cpp
+    void addAtoms1Rewrites(); // game_atoms1.cpp
+    void addRequestRewrites(); // game_requests.cpp
+    void addPlan1Rewrites(); // game_plan1.cpp
+    void addPlan3Rewrites(); // game_plan3.cpp
+    void addPlan14Rewrites(); // game_plan14.cpp
+    void addPlan0Rewrites(); // game_plan0.cpp
+    void addPlan12Rewrites(); // game_plan12.cpp
+    void addPlanPickRewrites(); // game_planpick.cpp
+    void addPlan2Rewrites(); // game_plan2.cpp
     void addC07Rewrites(); // game_c07.cpp
     void addC06Rewrites(); // game_c06.cpp
     void addC05Rewrites(); // game_c05.cpp
