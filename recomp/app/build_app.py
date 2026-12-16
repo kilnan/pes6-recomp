@@ -510,6 +510,8 @@ def step_app(iso, output, iso_link, has_aot):
         d.mkdir(parents=True)
     shutil.copy2(REPO / 'recomp/app/launcher.sh', macos / 'PES6')
     os.chmod(macos / 'PES6', 0o755)
+    if BUNDLE_ID.endswith('.turbo'):
+        shutil.copy2(REPO / 'recomp/app/turbo.txt', res / 'profile.txt')
     clone_copy(WORK / 'harness-build/pes6_headless', macos / 'pes6-game')
     # the settings panel shown before the game (launcher.sh); optional: without it the app starts the game directly
     r = subprocess.run(['xcrun', 'swiftc', '-O', '-parse-as-library', str(REPO / 'recomp/app/config_panel.swift'),

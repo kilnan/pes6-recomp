@@ -158,7 +158,7 @@ namespace pes6
         constexpr uint32_t kSquadStride = 0x348u;
         constexpr uint32_t kBallPtr = 0x003E7574u;        // Pes6Ball_Current
         constexpr uint32_t kPadCursor = 0x00592800u;      // 8 x 0x28, +0x10 = controlled player id
-        constexpr float kStep = 1.2f;                     // PAL step factor (50 Hz ticks scaled to 60 Hz speed)
+        constexpr uint32_t kMatchHz = 0x00591BE4u;
 
         inline uint8_t rd8(const uint8_t *ram, uint32_t a) { return ram[a & 0x01FFFFFFu]; }
         inline uint16_t rd16(const uint8_t *ram, uint32_t a) { uint16_t v; std::memcpy(&v, ram + (a & 0x01FFFFFEu), 2); return v; }
@@ -170,10 +170,10 @@ namespace pes6
                     m[r][c] = rdf(ram, a + (r * 4 + c) * 4);
         }
         // planar velocity from a 1/256-unit speed and a 16-bit angle (z axis points the other way: angle = atan2(-dz, dx))
-        inline void planar(int32_t speed, uint16_t dir, float &vx, float &vz)
+        inline void planar(int32_t speed, uint16_t dir, float step, float &vx, float &vz)
         {
             const float a = (float)dir * (6.28318530718f / 65536.0f);
-            const float v = (float)speed / 256.0f * kStep;
+            const float v = (float)speed / 256.0f * step;
             vx = v * std::cos(a);
             vz = -v * std::sin(a);
         }
@@ -181,6 +181,8 @@ namespace pes6
 
     void readState(const uint8_t *ram, MatchState &s)
     {
+        // Read the game's rate so offline RAM dumps work without a scheduler.
+        const float step = rd8(ram, kMatchHz) == 60u ? 1.0f : 1.2f;
         s.scene = rd32(ram, kSceneStack);
         s.live = s.scene == 8u;
         s.matchFrame = rd32(ram, 0x00591DC4u);
@@ -209,7 +211,7 @@ namespace pes6
             pl.speed = (int32_t)rd32(ram, a + 0x1Cu);
             pl.heading = rd16(ram, a + 0x26u);
             pl.moveDir = rd16(ram, a + 0x28u);
-            planar(pl.speed, pl.moveDir, pl.vel.x, pl.vel.z);
+            planar(pl.speed, pl.moveDir, step, pl.vel.x, pl.vel.z);
             pl.vel.y = 0.0f;
             pl.controller = rd8(ram, a + 0x47u);
             const uint32_t info = rd32(ram, a + 0x04u);
@@ -228,8 +230,8 @@ namespace pes6
             bl.spin = (int32_t)rd32(ram, b + 0x74u);
             bl.state = rd8(ram, b + 0x62u);
             bl.lastTouch = rd8(ram, b + 0x96u);
-            planar(bl.speed, bl.dir, bl.vel.x, bl.vel.z);
-            bl.vel.y = bl.vy / 256.0f * kStep;
+            planar(bl.speed, bl.dir, step, bl.vel.x, bl.vel.z);
+            bl.vel.y = bl.vy / 256.0f * step;
         }
 
         rdm(ram, 0x003FB230u, s.camera.worldToView);

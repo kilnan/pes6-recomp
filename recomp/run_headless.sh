@@ -4,7 +4,8 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOG="$1"; SECS="${2:-20}"
 ISO="$(ls "$ROOT"/disc/*.iso | head -1)"
-export PS2X_VBLANK_HZ="${PS2X_VBLANK_HZ:-50}"     # PAL game: 50 vblanks per second
+export PES6_HZ="${PES6_HZ:-50}"
+export PS2X_VBLANK_HZ="${PS2X_VBLANK_HZ:-auto}"
 export PS2X_REALTIME="${PS2X_REALTIME-1}"        # guest time follows the host clock when the guest is slower (set empty to disable)
 export PS2X_MC_ROOT="${PS2X_MC_ROOT:-$ROOT/mc0}"   # memory card 1 = mc0/, card 2 = mc1/ (host folders)   # any name; the first image in disc/
 (nice -n 10 ninja -C "$ROOT/work/ps2runtime-build" -j3 ps2_runtime > "$ROOT/work/ps2runtime-build/build-inc.log" 2>&1) || { tail -30 "$ROOT/work/ps2runtime-build/build-inc.log"; exit 1; }

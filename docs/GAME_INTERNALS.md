@@ -94,7 +94,7 @@ cleanup 0x120240
 | Passo di movimento | `speed/256 * 1.2` per vblank (dt = 1,2: PAL scalato su velocità NTSC) | [D]; [F] su 191 campioni |
 | `PES6_FRAME_INTERVAL_MAX=1` | disegna la partita a 50 img/s, stessa velocità di gioco | [F] Session 39 |
 | `PES6_SKIP_ENTRANCE=1` | aggira il raddoppio: l'intervallo resta 1 (bug noto) | [F] `PHASE2_STATUS.md` ~l.2660, `NATIVE_ROADMAP.md` l.295 |
-| NTSC 60 Hz | il dialogo PAL offre 60 Hz (`E_TEXT.AFS` entry 1); il runtime segue `SetGsCrt` con `PS2X_VBLANK_HZ=auto` | [F] `runs/n60` |
+| NTSC 60 Hz | The PAL dialog sets `0x529AA8` to 0 for NTSC or 1 for PAL. Start writes ticks/s at `0x591BE4`. Movement uses dt = 60 / Hz. The launcher follows `SetGsCrt` with `PS2X_VBLANK_HZ=auto`. | [F] `runs/n60`, `PORT_STATUS.md` §7.38 |
 | Pipeline: la lista del frame n va al GS durante il frame n+1 | 20,0 ms da inizio frame a fine disegno | [F] `NATIVE_PORT.md` §2.20 |
 
 **Misura del 28/11 (risolve l'incoerenza) [F].**
@@ -116,8 +116,8 @@ cleanup 0x120240
 - Il ritorno a 1 a inizio partita avviene anche con l'ingresso vero, non solo con `PES6_SKIP_ENTRANCE`.
 
 **Per interpolazione e rollback:**
-- **Il tick di logica è il vblank (50 Hz).**
-- In partita da noi immagine = tick (`gsHwFrameEnd` ogni 20 ms, è il "tick" di `PES6_INTERP`).
+- **One logic tick per vblank** at 50 Hz (PAL) or 60 Hz (NTSC).
+- At frame interval 1, `gsHwFrameEnd` supplies an image every 20 ms or 16.67 ms respectively.
 - Se l'intervallo salisse a 2, un'immagine coprirebbe 2 tick di logica. Lo snapshot di rollback va preso per tick
   (vblank), non per immagine; l'interpolazione resta per immagine.
 

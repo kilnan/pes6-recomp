@@ -14,6 +14,7 @@
 //   Without the switch the play loop 0x135840 still returns at once (pes6_hle.cpp): the movie is skipped.
 // The game's own player (setup 0x1354E0, IPU decode thread, cleanup 0x135370) does not run at all with the switch.
 #include "pes6_overrides.h"
+#include "pes6_audio.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
 #include "ps2x/iop/spu2_output.h"
@@ -199,19 +200,21 @@ namespace pes6
             // "cdrom0:\PES6PAL.PSS;1" -> "\PES6PAL.PSS"
             if (const size_t c = name.find(':'); c != std::string::npos)
                 name = name.substr(c + 1);
-            const std::string file = cachedCopy(name);
+            // No SPU2 blocks can be produced during the copy, demux and
+            // decoder warm-up. Start a fresh queue with the first PCM block.
+            pes6::setAudioMuted(true);
             const auto held0 = std::chrono::steady_clock::now();
+            const std::string file = cachedCopy(name);
             // the sound first (demultiplexing reads the whole file: done before the clock starts)
             const bool haveSound = !file.empty() && demuxPcm(file, g_pcm);
             // one clock for pictures and sound: the first picture is due 0.2 s from now (time to decode it); the sound
             // is emitted ahead of that clock by the speakers' queue (pes6_audio.cpp keeps PS2X_AUDIO_LATENCY_MS queued,
-            // default 100 ms; none headless, where it goes to the WAV only)
+            // none in offline runs with WAV output only)
             double lead = 0.0;
-            if (!std::getenv("PS2X_HEADLESS"))
+            const char *silent = std::getenv("PES6_AUDIO_NULL");
+            if (!std::getenv("PS2X_HEADLESS") || (silent && !std::strcmp(silent, "1")))
             {
-                const char *ms = std::getenv("PS2X_AUDIO_LATENCY_MS");
-                const int v = ms ? std::atoi(ms) : 100;
-                lead = (v >= 20 && v <= 1000 ? v : 100) / 1000.0;
+                lead = pes6::audioLatencyMs() / 1000.0;
             }
             const double start = gsHwSteadySeconds() + 0.2;
             // PAL: 640x384 on a 512-line screen = 16:9; NTSC 640x320 on 448 lines = 16:9 too
@@ -239,6 +242,8 @@ namespace pes6
                         const double late = gsHwSteadySeconds() - due;
                         if (late > audioLateMax.load())
                             audioLateMax.store(late);
+                        if (k == 0)
+                            pes6::setAudioMuted(false);
                         ps2x_spu2_emit(&g_pcm.lr[2 * k * chunk], chunk);
                         g_pcm.pos.store((k + 1) * chunk);
                     }
@@ -269,6 +274,7 @@ namespace pes6
             audioStop.store(true);
             if (audioThread.joinable())
                 audioThread.join();
+            pes6::setAudioMuted(false);
             // the guest did not run for this long: the pacer's deadlines move on with it (PS2X_REALTIME)
             const auto held = std::chrono::steady_clock::now() - held0;
             rt->eeScheduler().shiftHostDeadlines(held);

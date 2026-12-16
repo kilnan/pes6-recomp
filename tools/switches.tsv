@@ -25,6 +25,7 @@ PES6_AUDIO_CRI_DUMP	diagnostica	spento	Con PES6_AUDIO_CRI=native: `=<file>` il n
 PES6_AUDIO_CRI_LEAD	prova	512	Con PES6_AUDIO_CRI=native: quanti campioni a 48 kHz mescolare in anticipo sull'uscita (come la coda AutoDMA della SPU2).
 PES6_AUDIO_CRI_SYNC	prova	3:0	Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. `guest` mantiene 3:0, restituisce lo spazio della musica allo scambio successivo e applica scadenze guest allo stato delle letture ADXF.
 PES6_AUDIO_CRI_VOL	prova	0x7fff:0x7ffe	Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata).
+PES6_AUDIO_NULL	diagnostica	spento	`1` in headless mode drains the speaker ring at 48 kHz in 10 ms blocks without opening a device. Use with real-time pacing and SPU2 audio.
 PES6_AUDIO_RPC	prova	spento	`=1` servizio nativo dei comandi AUDIO.IRX (RPC 0x770). Condivide risposta e coda con il worker IOP. Conta i ritorni al modulo.
 PES6_AUDIO_RPC_TRACE	diagnostica	spento	`=1` per ogni RPC 0x770 scrive gli hash di richiesta, risposta e coda, più il numero progressivo.
 PES6_AUDIO_WORKER	prova	spento	`1` usa le fasi native per upload, scelta voci e KDT1. `service` aggiunge le transazioni delle banche, le letture ENVX, la scansione a budget ridotto e gli eventi di nota. Rigenerare PES6_IOP_AUDIO_AOT. Restano gli import, LIBSD e le riprese AOT.
@@ -87,7 +88,7 @@ PES6_FLIGHTREC	utente	spento	Registratore dei difetti: tiene le ultime ~3 s di i
 PES6_FLIGHTREC_AT	diagnostica	spento	`=<vblank>`: con PES6_FLIGHTREC, salva da solo la registrazione a quel vblank.
 PES6_FLIGHTREC_DIR	diagnostica	work/native/flightrec	Cartella dove PES6_FLIGHTREC salva (default: progetto, altrimenti ~/Library/Logs/PES6 Recomp).
 PES6_FRAME_INTERVAL_LOG	diagnostica	spento	Logga soltanto l'intervallo di frame del main loop (vedi PES6_FRAME_INTERVAL_MAX).
-PES6_FRAME_INTERVAL_MAX	utente	spento	`=1`: partita disegnata a ogni vblank (50/60 immagini/s, stessa velocità); solo se il Mac regge.
+PES6_FRAME_INTERVAL_MAX	utente	game (1 at native 60 Hz)	`1` draws every tick. `2` keeps console intervals (25/30 fps). With PES6_HZ the default caps only native NTSC at one vblank per frame.
 PES6_FRAME_WAIT	prova	spento	`=1` raggruppa i giri di attesa del vblank (0x13E608/628/658) fino al prossimo checkpoint lento, anche in tempo reale. Conserva i controlli dell’orologio host. PES6_SPIN_SKIP ha precedenza. Contatori [pes6:wait].
 PES6_FULLSCREEN_HZ	utente	50	Windows: frequenza del monitor in schermo intero con F11 (0 = quella predefinita del driver)
 PES6_FULLSCREEN_RES	utente	1920x1080	Windows: risoluzione dello schermo intero con F11 (WxH, native = quella del desktop)
@@ -112,8 +113,10 @@ PES6_HUD_CHECK	diagnostica	spento	Controllore dell'HUD: quad del gioco contro qu
 PES6_HUD_DUMP	diagnostica	spento	`=<vb>`: scrive nel log il pacchetto delle due liste dell'HUD al primo frame di partita da quel vblank.
 PES6_HUD_LOG	diagnostica	spento	Log dei draw della fase HUD e di quale immagine mostra il presentatore.
 PES6_HUD_ZALL	prova	spento	Anche i draw della fase HUD testati contro la Z della scena vanno nell'HUD finale.
+PES6_HZ	utente	50 (Turbo 60)	Initial game mode. `50` leaves PAL selected, `60` selects NTSC in bootset, `auto` chooses 60 on a 59–61 Hz display and 50 otherwise. The boot dialog can change it. With intro skip the game accepts the selected mode.
+PES6_HZ_DEFAULT	interno	50	Bundle fallback when neither settings nor the environment specifies PES6_HZ. Turbo supplies 60 through its bundled profile.txt.
 PES6_IB_PROF	diagnostica	spento	`=<modo>:<vblank>`: misura nelle immagini intermedie, salta a periodi alterni skin (1), draw (2) o entrambi (3).
-PES6_INTERP	utente	spento	Immagini intermedie alla frequenza dello schermo (es. 144 Hz) interpolando giocatori, palla e camera.
+PES6_INTERP	utente	spento	Interpolate players, ball and camera at display refresh. With PES6_HZ, PAL on 60 Hz uses the callback time. Native 60 on 60 Hz presents the game frames directly.
 PES6_INTERP_DUMP	diagnostica	spento	`=<dir>`: scrive le immagini intermedie e i tick (PPM a mezza misura) per un tratto di partita.
 PES6_INTERP_DUMP_FROM	diagnostica	4500	Con PES6_INTERP_DUMP: vblank da cui iniziare.
 PES6_INTERP_DUMP_N	diagnostica	50	Con PES6_INTERP_DUMP: quanti tick salvare.
@@ -267,7 +270,7 @@ PES6_VSYNC	utente	1	Windows: la finestra si sincronizza col monitor (V-Sync); 0 
 PES6_WATCH_MEM	diagnostica	spento	`=<addr hex>`: riporta tra quali dispatch cambia quella parola (serve PES6_RANGE_TRACE).
 PES6_WEB_AUDIO	interno	spento	Versione web: la pagina chiede l'audio, il gioco apre gli speaker e la pompa audio della pagina li legge (pes6WebAudioPull, docs/WEB_PORT.md).
 PES6_WIDE	utente	spento	Partita larga (16:9 o PES6_WIDE_ASPECT; richiede PES6_OWN_TARGET): dal 30/11 la vista larga la fa la proiezione del gioco (PES6_WIDE_SOURCE).
-PES6_WIDE_ASPECT	utente	16:9	Formato della partita larga: `16:9` (default), `16:10`, `auto`, `<w>:<h>` o un rapporto.
+PES6_WIDE_ASPECT	utente	16:9	Formato della partita larga e della finestra iniziale su Mac. `16:9` (default), `16:10`, `auto` (schermo principale all’avvio), `<w>:<h>` o un rapporto. F11 o ⌘F alternano finestra e schermo intero mantenendo le proporzioni.
 PES6_WIDE_CULL	prova	acceso	`=0`: nessun allargamento del culling oltre l'immagine (via vecchia: culling 4:3; alla fonte: senza margine).
 PES6_WIDE_CULL_LOG	diagnostica	spento	Conta i modelli che il gioco scarta in 4:3 ma che sono nella vista 16:9.
 PES6_WIDE_CULL_MARGIN	prova	0.15	Margine di culling oltre i lati dell'immagine larga (frazione di mezza larghezza).
@@ -285,9 +288,9 @@ PES6_WIDE_XS	prova	dal formato (0.75 a 16:9)	Fattore x di allargamento della vis
 PES6_WINDOWED	interno	spento (app: 1)	Impostato da launcher e play.sh: finestra raylib con pad reali invece del ciclo headless.
 PES6_WIN_PACE	diagnostica	(spento)	Windows: ogni 5 s stampa [win:pace] con i tempi dei frame della finestra
 PS2X_AA	utente	off	Antialiasing della presentazione: `off` o `fxaa` (F2 in gioco).
-PS2X_ASPECT_43	utente	spento (app: 1)	Mostra il frame in 4:3 (aspetto TV della PS2) invece che a pixel quadrati.
+PS2X_ASPECT_43	utente	spento (app: 1)	Mostra le immagini originali in 4:3 (aspetto TV della PS2). Su Mac la partita con proiezione larga conserva il formato scelto anche senza immagini intermedie o bassa latenza.
 PS2X_AUDIO	utente	acceso	`=0` niente emulazione SPU2, nessun suono.
-PS2X_AUDIO_LATENCY_MS	utente	100 ms	Buffer audio in ms (20..1000).
+PS2X_AUDIO_LATENCY_MS	utente	100 ms PAL, 180 ms NTSC	Speaker queue target in ms (20..1000). The movie player uses the same audio lead.
 PS2X_AUDIO_VOLUME	utente	1	Volume del gioco da 0 a 1.
 PS2X_BENCH	diagnostica	spento	`=<da>:<a>`: lavoro del processo (cicli, istruzioni, energia) per vblank in quella finestra, poi esce.
 PS2X_DEINTERLACE	utente	off	`off` (frame progressivo intero), `bob`, `adaptive`, `blend`, `double` (vecchi modi a semiquadri).
@@ -428,7 +431,7 @@ PS2X_STATE_HASH_EVERY	diagnostica	spento	`=<n>`: una riga statehash ogni n vblan
 PS2X_STATE_HASH_SKIP	diagnostica	spento	`=<inizio hex>:<lunghezza hex>[,...]`: l'hash ee di [statehash] vede quelle zone della RAM come zeri; una zona non valida ferma la run (docs/SPEED.md §3).
 PS2X_STATE_HASH_SYNC	diagnostica	spento	Con `PS2X_STATE_HASH_EVERY` e VU1 su thread separato, `1` attende i lavori VIF1 già inviati prima di leggere lo stato e segnala i campioni trovati occupati.
 PS2X_UNPACED	diagnostica	spento	Solo con PS2X_DETERMINISTIC: lo scheduler non aspetta l'orologio dell'host (né gli eventi dovuti né il gioco in attesa), la run headless va veloce quanto l'host; stesso stato del gioco (docs/SPEED.md §2).
-PS2X_VBLANK_HZ	utente	60 (app: 50; play.sh: auto)	Frequenza dei vblank: numero 10..120 o `auto` (segue PAL 50 / NTSC 59,94 del gioco).
+PS2X_VBLANK_HZ	utente	60 (launchers auto)	`auto` follows SetGsCrt. PAL starts at 50 Hz, NTSC runs at 60 Hz with PES6_HZ, 59.94 otherwise. A number from 10 to 120 forces the scheduler only. Leave it on auto for play.
 PS2X_VIF1_DIRECT	prova	spento	Unisce tag e dati contigui nelle catene DMA VIF1. Invia subito i pacchetti PATH2 se l’arbitro GIF è vuoto. Mantiene la copia DMA del worker.
 PS2X_VIF_LOG	diagnostica	spento	`=<da>,<a>`: logga ogni UNPACK VIF1 nella finestra di vblank.
 PS2X_VIF_TRACE_DIRECT	diagnostica	spento	Traccia dei trasferimenti DIRECT del VIF1 (epoca schermo nero).

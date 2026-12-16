@@ -9,6 +9,7 @@
 #include "pes6_game_types.h"
 #include "../game/game_types.h" // MatchPlayer, PadCursor, the ball (read by the close cameras)
 #include "pes6_overrides.h"
+#include "pes6_video.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
 
@@ -18,12 +19,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef __APPLE__
-#include <CoreGraphics/CoreGraphics.h>
-#endif
 #include <iostream>
 #include <string>
 
+#ifdef __APPLE__
+float pes6WideXs(); // same cached aspect as the Mac window and Metal presenter
+#endif
 void gsHwSetWideSource(float k); // gs_fast_metal.mm (runtime, private header gs_hw_present.h)
 int gsHwStereoMode();             // PES6_STEREO (gs_fast_metal.mm): 0 off, 1 side by side, 2 red-cyan
 void gsHwSetStereo(float vs00, float vs22, float vs32, float e, float wc);
@@ -49,6 +50,9 @@ namespace
     // 16:9 default | 16:10 | auto | <w>:<h> | <ratio>; PES6_WIDE_XS overrides it)
     float wideFactor()
     {
+#ifdef __APPLE__
+        return pes6WideXs();
+#else
         static const float f = [] {
             const char *e = std::getenv("PES6_WIDE_XS");
             const float xs = e ? float(std::atof(e)) : 0.0f;
@@ -56,18 +60,9 @@ namespace
                 return xs;
             const char *a = std::getenv("PES6_WIDE_ASPECT");
             double v = 16.0 / 9.0, x = 0.0, y = 0.0;
-            if (a && *a)
+            if (a && *a && std::strcmp(a, "auto") != 0) // auto stays 16:9 outside macOS
             {
-                if (std::strcmp(a, "auto") == 0)
-                {
-#ifdef __APPLE__ // elsewhere "auto" stays 16:9
-                    const CGDirectDisplayID d = CGMainDisplayID();
-                    const size_t w = CGDisplayPixelsWide(d), h = CGDisplayPixelsHigh(d);
-                    if (w && h)
-                        v = double(w) / double(h);
-#endif
-                }
-                else if (std::sscanf(a, "%lf:%lf", &x, &y) == 2 && x > 0.0 && y > 0.0)
+                if (std::sscanf(a, "%lf:%lf", &x, &y) == 2 && x > 0.0 && y > 0.0)
                     v = x / y;
                 else if (std::atof(a) > 0.0)
                     v = std::atof(a);
@@ -76,6 +71,7 @@ namespace
             return float((4.0 / 3.0) / v);
         }();
         return f;
+#endif
     }
     // the culling margin past the picture's sides, a fraction of the half width (0 = exactly the picture)
     float wideMargin()
@@ -1066,7 +1062,8 @@ namespace
     void stickFrame(uint8_t *rdram, uint64_t vb)
     {
         static const int log = std::getenv("PES6_CAM_STICK_LOG") ? std::atoi(std::getenv("PES6_CAM_STICK_LOG")) : 0;
-        const float dt = g_sf.vb && vb > g_sf.vb ? std::min(0.2f, float(vb - g_sf.vb) / 50.0f) : 0.02f;
+        const float hz = float(pes6::videoHz());
+        const float dt = g_sf.vb && vb > g_sf.vb ? std::min(0.2f, float(vb - g_sf.vb) / hz) : 1.0f / hz;
         g_sf.vb = vb;
         int pad = -1;
         const bool orbit3 = g_cs.mode == kModePlayer3rd && g_close.orbit;
@@ -1747,7 +1744,7 @@ namespace pes6
             const uint64_t vb = rt->eeScheduler().currentVSyncTick();
             if (!frozen || !g_cs.valid)
             {
-                const float dt = g_cs.valid ? std::min(0.2f, float(vb - g_cs.vb) / 50.0f) : 0.0f;
+                const float dt = g_cs.valid ? std::min(0.2f, float(vb - g_cs.vb) / float(pes6::videoHz())) : 0.0f;
                 ClosePose pose;
                 if (!closePose(rdram, mode, dt, pose))
                 {

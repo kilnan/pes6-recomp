@@ -1638,7 +1638,8 @@ paths. Only the second bundle enables the Turbo profile.
 For `main` also pass the C2 register list
 `--ee-reg-cache 1493f0,1435b0,144470,143ea0,149530,145d70,1530d0,142090,1d2f90,144200`.
 Leave all other images at stock settings. Give the app a separate
-`.turbo` bundle ID and these `LSEnvironment` entries for Finder launches.
+`.turbo` bundle ID. Giro M used these `LSEnvironment` entries for Finder
+launches. For current packaging use the profile in §7.39.
 
 ```sh
 PES6_REWRITE=all
@@ -1687,6 +1688,151 @@ Both menu runs reached vb12000 with 7/7 clean samples each. Installed
 the byte-identical bundles beside the repository sources and verified
 both signatures with `codesign --verify --deep --strict`. The GUI launch
 and audible output were outside the headless test.
+
+### 7.37 Mac widescreen and full screen (16 Dec, Giro W)
+
+[F] The app logs show a 1280×832 main display, a 640×448 window and
+`k = 0.8667`. The camera correctly used `(4/3)/(1280/832)`. Neither
+`PES6_INTERP` nor `PES6_LOWLAT` was active. Metal rendered the GS frame
+and raylib presented it at the launcher's `PS2X_ASPECT_43=1`, including
+the anamorphic match. Resizing only changed the size of that 4:3 box.
+The Metal display link already fitted a wide target with black bars.
+It also needed to recognize a wide GS frame when the target was unavailable.
+Material selection, texture pages and the Turbo profile do not select
+the presentation rectangle.
+
+[F] The camera, startup window and both presenters now share one cached
+aspect. With `PES6_WIDE=1`, the window starts at 960×540 for 16:9 or
+831×540 for `auto` on this display. Resizing, moving to another display
+and native full screen (⌘F or F11) keep that aspect. The camera signals
+when the GS frame needs expansion. Original menus keep their TV aspect.
+The Metal layer also preserves the last drawable's aspect during resize.
+
+[F] Both builds passed `port_check base wide` against the original
+references. All 412 state records (vb50 through vb5150, including
+those printed after other messages on the same line) matched Giro M.
+This includes the EE hashes omitted by the wide profile. With `auto`
+and both display-link modes off, the previous standard app with
+`PES6_NATIVE_DRAW=0 PES6_TEX_PAGES=0` and the new Turbo with `exact`
+and `all` matched on 103 states, 26 scenes and 21 camera probe reports.
+Standard also passed `user`, `hud`, `menus`, `menushd`, `noraster`
+and `gsoff`. All 10 profile runs were IDENTICO (28 reference files,
+including hashes of 68 pictures).
+
+[F] Offscreen Metal at 1024×768 with `auto` and 1600×720 with 16:9 gave the
+expected black bars in 10/10 interpolated target frames and 10/10
+low-latency GS frames respectively. A headless fixture checked 2,970
+rectangles and the shortcut dispatch with a mock Cocoa receiver.
+Physical keys and the on-screen AppKit transition remain untested.
+
+[F] Rebuilt the runtime and both apps using the two §7.36 sets of
+generated objects and AOT libraries. The signed binaries ran headlessly
+with the saved Giro M launch environment and private test cards.
+Both reached vb14000 in scene 8 (3,922 ticks in play on standard,
+4,152 on Turbo). Each reported 8/8 audio samples at 100%, no underruns
+or dropped frames, speakers disabled. Both exited with the EE joined.
+
+### 7.38 PAL disc at 60 Hz (16 Dec, Giro H)
+
+[F] The old app forced the scheduler to 50 Hz. The user's 60 Hz log names
+`PES6NTSC.PSS` but reports 50 vblanks/s. The PAL control names
+`PES6PAL.PSS`. In a manual boot probe, selecting row 2 at `0x8FAA78`
+advanced `0x8FA9E8` through 2, 8 and 9. The video flag at `0x529AA8`
+changed from 1 to 0. Start committed 60 at `0x591BE4` and `0x591DF0`.
+The tick scale at `*0x3E74CC` was 1.0. The game sets it to 60 / Hz
+(`0x27CE20`). [I] The user's game had switched to NTSC and was running
+at 5/6 speed. Its 18,000 ticks would have taken 360 seconds of play.
+
+[F] **Frequenza del gioco** sets `PES6_HZ`. The standard profile starts
+at 50. With 60, scene 1 at boot stage 4 enters bootset step 9 once,
+before building the dialog. The game's own code at `0x8F85EC` calls
+`0x2DB190` and resets the GS. Start accepts the current choice, including
+with intro skip. The dialog still allows both directions. Auto selects
+60 at 59–61 Hz and falls back to 50. Leave `PS2X_VBLANK_HZ=auto` for play.
+SetGsCrt modes 3 and 2 give 20,000 and 16,667 µs respectively. The
+temporary loading rate does not change the selected mode. NTSC caps the
+frame interval at one by default. `PES6_FRAME_INTERVAL_MAX=2` restores
+console intervals. Camera input and smoothing use the selected frequency.
+The HUD already uses the game's ticks per half. Widescreen fitting is
+unchanged from §7.37.
+
+[F] The first log's zero interpolation was low latency alone. The newer
+PAL log showed 93–97% interpolation with mean alpha 1.00 and the governor
+at 1,000/s in steady play. [I] Sampling at the future presentation time
+often selected the endpoint. PAL on a 60 Hz display now samples at encode
+time. Only the displayed pose changes. The governor still backs off when
+game ticks run late. At native 60 on 60, Metal shows completed images
+directly even when interpolation is selected. On a repeated image it can
+wait for GPU completion within one refresh, reserving 5 ms for the final pass.
+The window and its headless equivalent allow 3 ms for a late vblank.
+
+[F] The mixer still runs at 48 kHz. A native CRI stream without SPU2
+consumes 800 samples per tick at 60 Hz or 960 at 50. The default speaker
+queue targets 180 ms at 60 Hz and 100 ms at 50. Movie lead uses the same
+target. Intentional mute during fast loads and movie preparation ends the
+previous stream and primes the next. `PES6_AUDIO_NULL=1` runs the real
+ring and resampler silently in 10 ms blocks for headless tests.
+
+[F] **Checks.** All 12 isolated `port_check` profiles were IDENTICO
+(30/30 reference files and the patch check). Repeated standard user/base
+and Turbo base/wide at 50 Hz, 10/10 files identical. The panel and mock
+launcher passed 10/10 save, profile and override cases. The signed Turbo
+dialog switched 60 → 50 → 60, with SetGsCrt and the Metal presenter following.
+All runs used private cards. No physical display or audio device was used.
+
+[F] The final single-emulator runs used the signed binaries at normal
+priority, Metal 2×, 2560×1664 offscreen at 60 Hz, wide auto, an own target,
+HUD and menus, title skip, replay skip and the same long Cross input.
+Rates below are means of complete log windows between the first clock
+decrement and zero, including breaks. Different plays produce different
+breaks. The 60 Hz test used the direct low-latency path. All 18,000
+decrements were single steps. The clock reached zero after 318.67 s
+including breaks. The GS averaged 59.97 frames/s, presentation latches
+and vblanks both 60.00/s, Metal 59.95 new images/s. The second half
+started at vb28128. At vb36900 the EE and offscreen presenter joined
+and the process exited normally. Audio was 588.4 s in 588.4 s, zero
+underruns and zero dropped samples.
+
+[F] The 50 Hz control with interpolation counted 15,000 single steps.
+Both clocks therefore consumed **300 s of active play**. The PAL run
+took 350.94 s with breaks to zero, entered period 1 at vb29018 and
+exited cleanly at vb29500. GS averaged 49.94 frames/s. Metal averaged
+57.77 images/s at alpha 0.48. In windows with the clock running ≥95%
+of the time, Metal averaged 58.81 images/s at 50 Hz and 59.99 at 60 Hz.
+Mean content age was 35.1 and 28.0 ms respectively. PAL audio was
+556.7 s in 556.7 s with one underrun and no dropped samples.
+An earlier PAL run hit a destroyed mutex during teardown. Headless
+exit now joins the offscreen presenter and drains its Metal queue before
+static destruction. Both final runs confirmed the join.
+
+[I] **MacBook Air at 60 Hz.** Prefer native 60 Hz and low latency.
+Turbo supplies `PES6_HZ_DEFAULT=60` in the bundle environment. An explicit
+`PES6_HZ` in shared settings takes precedence. Use interpolation as an
+alternative when keeping PAL. A second emulator or a concurrent build
+can stall presentation and exhaust the audio queue. Earlier stress tests
+recorded 9 and 3 underruns respectively at 60 Hz.
+
+### 7.39 Launcher presets (16 Dec, Giro P)
+
+The two apps share `presets/<name>.txt` beside `settings.txt`. A selection
+replaces all active game options, including keys without a control. Play
+stores the selection as a comment in the same write as the edited settings.
+Reload reads the saved preset again. Save as preset writes only game options.
+
+Keep the §7.36 build flags and bundle IDs. With a `.turbo` ID, `step_app`
+copies `recomp/app/turbo.txt` to `Contents/Resources/profile.txt`. Omit
+`LSEnvironment`. The launcher applies terminal overrides first, then
+settings, then profile defaults. An explicit zero disables a Turbo option.
+The frequency control sets `PES6_HZ` ahead of the 50/60 Hz fallback.
+
+[F] Private base checks on the previous standard and both rebuilt binaries
+at 50 Hz were IDENTICO through vb5200 (102 state lines and 26 scene lines
+each). The launcher passed 20/20 tests using the signed panels with private
+settings and a mock game. The supplied preset retained all 40 active keys.
+With that configuration and private cards, the signed games reached scene 8
+at vb4485 (standard) and vb4483 (Turbo). Both stopped at vb5600 with the
+silent audio callback at 100%, zero underruns and zero drops. Both panel
+localizations passed offscreen layout checks. Interactive use remains untested.
 
 ## 8. Partita con pad umano e PES6_REWRITE=all (15/12)
 

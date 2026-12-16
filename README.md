@@ -48,10 +48,16 @@ each: internal resolution (`PS2X_GS_SCALE` 1/2/3; 2 is the most an M3 keeps up w
 (`PS2X_PRESENT_FILTER`: automatic, nearest, sharp, bilinear, bicubic; F1 in game), anti-aliasing (`PS2X_AA` off/fxaa;
 F2 in game), deinterlacing (`PS2X_DEINTERLACE`), match frame rate (`PES6_FRAME_INTERVAL_MAX=1` = 50/60, experimental),
 `PS2X_VU1_THREAD`, sound (`PS2X_AUDIO`, `PS2X_AUDIO_VOLUME`), keyboard (`PS2X_PAD_KEYBOARD`) and `PS2X_MULTITAP`.
-Italian or English, following the system (`PES6_LANG=it|en` fixes it). **Play** writes the choices into
-`settings.txt` (only its own lines, at the end, under `# -- settings panel (pes6-config) --`; other lines are kept) and
-starts the game; **Quit** closes without playing. With **Remember and don't ask again** the game starts directly next
-time; hold **Option** while the app starts, or run `open "PES 6.app" --args --config`, to get the panel back.
+Italian or English, following the system (`PES6_LANG=it|en` fixes it). **Play** writes the choices to
+`settings.txt` and starts the game. **Quit** leaves that file alone. With **Remember and don't ask again** the game
+starts directly next time. Hold **Option** at startup or run `open "PES 6.app" --args --config` to reopen the panel.
+
+Both apps share presets in `~/Library/Application Support/PES6 Recomp/presets/<name>.txt`. **Save as preset…**
+saves the current options. Choosing a preset replaces all `PS2X_*` and `PES6_*` options, including paths and other
+settings without controls. **Play** remembers the preset and any further edits. Use the reload arrow to undo
+those edits or save under the same name to update the preset. **Profile** follows the current app's defaults
+(50 Hz in standard, 60 Hz in Turbo). The **Turbo profile** section lets you override individual optimizations.
+
 From the repository: `recomp/play.sh --config` opens the same panel and saves to `work/settings.txt` (compiled on first
 use into `work/config-panel/`); `recomp/play.sh` applies `work/settings.txt` without asking, `--no-config` ignores it.
 Variables set in the terminal always win over the file. The panel is `recomp/app/config_panel.swift` (SwiftUI, built

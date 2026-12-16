@@ -4978,7 +4978,7 @@ index 67c8184..ee9012c 100644
  };
  
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..68d0064 100644
+index c5e31c4..3dbefa3 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,6 +1,17 @@
@@ -5538,7 +5538,7 @@ index c5e31c4..68d0064 100644
  namespace
  {
      constexpr int KE_OK = 0;
-@@ -31,7 +574,32 @@ namespace
+@@ -31,7 +574,35 @@ namespace
      constexpr uint32_t WEF_OR = 0x01u;
      constexpr uint32_t WEF_CLEAR = 0x10u;
      constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
@@ -5550,7 +5550,10 @@ index c5e31c4..68d0064 100644
 +    std::atomic<uint64_t> g_autoVblankPeriod{20000u};
 +    bool vblankAuto()
 +    {
-+        static const bool a = [] { const char *hz = std::getenv("PS2X_VBLANK_HZ"); return hz && std::strcmp(hz, "auto") == 0; }();
++        static const bool a = [] {
++            const char *hz = std::getenv("PS2X_VBLANK_HZ");
++            return hz && *hz ? std::strcmp(hz, "auto") == 0 : std::getenv("PES6_HZ") != nullptr;
++        }();
 +        return a;
 +    }
 +    // pes6-recomp (docs/LOADING_TIMES.md, PES6_LOAD_TURBO): a period set at run time (0 = none) wins over everything,
@@ -5572,7 +5575,7 @@ index c5e31c4..68d0064 100644
      constexpr auto kVBlankDuration = std::chrono::microseconds(500);
      constexpr uint64_t kAlarmTickMicroseconds = 64u;
      constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
-@@ -50,7 +618,7 @@ namespace
+@@ -50,7 +621,7 @@ namespace
          return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
      }
  
@@ -5581,7 +5584,7 @@ index c5e31c4..68d0064 100644
      constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
      constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
  
-@@ -111,7 +679,25 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+@@ -111,7 +682,25 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      m_timeSliceExpired = false;
      m_insideInterrupt = false;
      m_pendingEeTimerInterrupts = 0u;
@@ -5607,7 +5610,7 @@ index c5e31c4..68d0064 100644
      m_sliceEndCycle = kDefaultTimeSliceCycles;
      m_stopRequested.store(false, std::memory_order_release);
      m_checkpointPending.store(false, std::memory_order_release);
-@@ -146,9 +732,13 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+@@ -146,9 +735,13 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      main.status = EeThreadStatus::Ready;
      m_threads.emplace(main.id, std::move(main));
      m_readyQueues[0].push_back(kMainThreadId);
@@ -5624,7 +5627,7 @@ index c5e31c4..68d0064 100644
      publishSnapshot();
  }
  
-@@ -156,6 +746,10 @@ void EeScheduler::run()
+@@ -156,6 +749,10 @@ void EeScheduler::run()
  {
      assertExecutor();
      m_running.store(true, std::memory_order_release);
@@ -5635,7 +5638,7 @@ index c5e31c4..68d0064 100644
  
      while (!m_stopRequested.load(std::memory_order_acquire))
      {
-@@ -164,6 +758,112 @@ void EeScheduler::run()
+@@ -164,6 +761,112 @@ void EeScheduler::run()
          {
              break;
          }
@@ -5748,7 +5751,7 @@ index c5e31c4..68d0064 100644
  
          if (m_currentThreadId == 0)
          {
-@@ -286,6 +986,34 @@ void EeScheduler::run()
+@@ -286,6 +989,34 @@ void EeScheduler::run()
              continue;
          }
          PS2Runtime::RecompiledFunction function = m_runtime.lookupFunction(context.pc);
@@ -5783,7 +5786,7 @@ index c5e31c4..68d0064 100644
  
          if (checkpointDue(kGuestDispatchCycles))
          {
-@@ -296,7 +1024,22 @@ void EeScheduler::run()
+@@ -296,7 +1027,22 @@ void EeScheduler::run()
          {
              m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
              m_guestExecuting.store(true, std::memory_order_release);
@@ -5807,7 +5810,7 @@ index c5e31c4..68d0064 100644
              m_guestExecuting.store(false, std::memory_order_release);
              m_insideInterrupt = false;
          }
-@@ -314,6 +1057,13 @@ void EeScheduler::run()
+@@ -314,6 +1060,13 @@ void EeScheduler::run()
          }
  
          processPendingEvents();
@@ -5821,7 +5824,7 @@ index c5e31c4..68d0064 100644
          if (m_rescheduleRequested && m_currentThreadId != 0)
          {
              GuestThread *preempted = currentThread();
-@@ -356,35 +1106,209 @@ void EeScheduler::postEvent(EeEvent event)
+@@ -356,35 +1109,209 @@ void EeScheduler::postEvent(EeEvent event)
  
  bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
  {
@@ -6052,7 +6055,7 @@ index c5e31c4..68d0064 100644
      return false;
  }
  
-@@ -392,8 +1316,23 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
+@@ -392,8 +1319,23 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
  {
      const uint64_t elapsed = std::max<uint64_t>(1u, cycles);
      m_eeCycle += elapsed;
@@ -6078,7 +6081,7 @@ index c5e31c4..68d0064 100644
      if (m_pendingEeTimerInterrupts != 0u)
      {
          m_checkpointPending.store(true, std::memory_order_release);
-@@ -508,8 +1447,14 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
+@@ -508,8 +1450,14 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
      return KE_OK;
  }
  
@@ -6094,7 +6097,7 @@ index c5e31c4..68d0064 100644
      assertExecutor();
      GuestThread *exiting = currentThread();
      assert(exiting != nullptr);
-@@ -526,6 +1471,12 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
+@@ -526,6 +1474,12 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
          m_runtime.guestFree(ownedStack);
      }
      publishSnapshot();
@@ -6107,7 +6110,7 @@ index c5e31c4..68d0064 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -648,7 +1599,7 @@ void EeScheduler::sleepCurrent()
+@@ -648,7 +1602,7 @@ void EeScheduler::sleepCurrent()
          setReturnS32(&self->activeContext(), KE_OK);
          return;
      }
@@ -6116,7 +6119,7 @@ index c5e31c4..68d0064 100644
  }
  
  int EeScheduler::wakeupThread(int id, bool interruptSafe)
-@@ -815,6 +1766,13 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
+@@ -815,6 +1769,13 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
      m_rescheduleRequested = false;
      m_timeSliceExpired = false;
      publishSnapshot();
@@ -6130,7 +6133,7 @@ index c5e31c4..68d0064 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -930,7 +1888,7 @@ void EeScheduler::waitSemaphore(int id)
+@@ -930,7 +1891,7 @@ void EeScheduler::waitSemaphore(int id)
      GuestThread *self = currentThread();
      assert(self != nullptr);
      object->waiters.push_back(self->id);
@@ -6139,7 +6142,7 @@ index c5e31c4..68d0064 100644
  }
  
  int EeScheduler::createEventFlag(uint32_t initialBits, uint32_t attr, uint32_t option)
-@@ -1053,7 +2011,7 @@ void EeScheduler::waitEventFlag(int id, uint32_t bits, uint32_t mode, uint32_t r
+@@ -1053,7 +2014,7 @@ void EeScheduler::waitEventFlag(int id, uint32_t bits, uint32_t mode, uint32_t r
          return;
      }
      flag->waiters.push_back(self->id);
@@ -6148,7 +6151,7 @@ index c5e31c4..68d0064 100644
                               EeEventFlagWait{id, bits, mode, resultAddress}});
  }
  
-@@ -1106,7 +2064,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -1106,7 +2067,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
      m_checkpointPending.store(true, std::memory_order_release);
  }
  
@@ -6157,7 +6160,7 @@ index c5e31c4..68d0064 100644
  {
      assertExecutor();
      GuestThread *owner = currentThread();
-@@ -1116,12 +2074,19 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -1116,12 +2077,19 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
          SET_GPR_U32(&invocation.context, 29, invocationStackTop());
      }
      invocation.sequence = ++m_invocationSequence;
@@ -6178,7 +6181,7 @@ index c5e31c4..68d0064 100644
  {
      assertExecutor();
      GuestThread *owner = currentThread();
-@@ -1134,9 +2099,18 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -1134,9 +2102,18 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
              SET_GPR_U32(&it->context, 29, invocationStackTop());
          }
          it->sequence = ++m_invocationSequence;
@@ -6198,7 +6201,7 @@ index c5e31c4..68d0064 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1219,7 +2193,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
+@@ -1219,7 +2196,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
      {
          handlers.erase(it);
      }
@@ -6217,7 +6220,7 @@ index c5e31c4..68d0064 100644
  }
  
  int EeScheduler::setIrqHandlerEnabled(bool dmac, int id, bool enabled)
-@@ -1240,6 +2224,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1240,6 +2227,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
      if (cause < 32u)
      {
          uint32_t &mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
@@ -6236,7 +6239,7 @@ index c5e31c4..68d0064 100644
          if (enabled)
          {
              mask |= 1u << cause;
-@@ -1248,6 +2244,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1248,6 +2247,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
          {
              mask &= ~(1u << cause);
          }
@@ -6244,7 +6247,7 @@ index c5e31c4..68d0064 100644
      }
      return KE_OK;
  }
-@@ -1255,7 +2252,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1255,7 +2255,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
  void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
  {
      assertExecutor();
@@ -6259,7 +6262,7 @@ index c5e31c4..68d0064 100644
      if (cause < 32u && (mask & (1u << cause)) == 0u)
      {
          return;
-@@ -1476,14 +2479,28 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
+@@ -1476,14 +2482,28 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
      }
  }
  
@@ -6288,7 +6291,7 @@ index c5e31c4..68d0064 100644
      EeKernelSnapshot next{};
      next.sequence = ++m_snapshotSequence;
      next.eeCycle = m_eeCycle;
-@@ -1613,6 +2630,25 @@ void EeScheduler::removeReady(GuestThread &item)
+@@ -1613,6 +2633,25 @@ void EeScheduler::removeReady(GuestThread &item)
  
  GuestThread *EeScheduler::selectReady()
  {
@@ -6314,7 +6317,7 @@ index c5e31c4..68d0064 100644
      for (auto &queue : m_readyQueues)
      {
          if (queue.empty())
-@@ -1680,7 +2716,7 @@ void EeScheduler::removeFromWaitObject(GuestThread &item)
+@@ -1680,7 +2719,7 @@ void EeScheduler::removeFromWaitObject(GuestThread &item)
      item.wait = {};
  }
  
@@ -6323,7 +6326,7 @@ index c5e31c4..68d0064 100644
  {
      GuestThread *self = currentThread();
      assert(self != nullptr);
-@@ -1688,6 +2724,23 @@ void EeScheduler::blockCurrent(EeWaitState wait)
+@@ -1688,6 +2727,23 @@ void EeScheduler::blockCurrent(EeWaitState wait)
      self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
      m_currentThreadId = 0;
      publishSnapshot();
@@ -6347,7 +6350,7 @@ index c5e31c4..68d0064 100644
      throw EeDispatcherTransfer{};
  }
  
-@@ -1720,12 +2773,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
+@@ -1720,12 +2776,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
      }
  }
  
@@ -6381,7 +6384,7 @@ index c5e31c4..68d0064 100644
      if (m_currentThreadId == 0)
      {
          m_rescheduleRequested = false;
-@@ -1740,9 +2814,16 @@ void EeScheduler::applyPendingPreemption()
+@@ -1740,9 +2817,16 @@ void EeScheduler::applyPendingPreemption()
      m_timeSliceExpired = false;
  }
  
@@ -6398,7 +6401,7 @@ index c5e31c4..68d0064 100644
      processDueDeadlines();
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
-@@ -1775,15 +2856,46 @@ void EeScheduler::processPendingEvents()
+@@ -1775,15 +2859,46 @@ void EeScheduler::processPendingEvents()
  
  void EeScheduler::processDueDeadlines()
  {
@@ -6447,7 +6450,7 @@ index c5e31c4..68d0064 100644
                  if (item.deadlineCycle <= m_eeCycle &&
                      (pacingDeadline == std::chrono::steady_clock::time_point{} ||
                       item.hostDeadline < pacingDeadline))
-@@ -1798,11 +2910,31 @@ void EeScheduler::processDueDeadlines()
+@@ -1798,11 +2913,31 @@ void EeScheduler::processDueDeadlines()
                  return;
              }
  
@@ -6480,7 +6483,7 @@ index c5e31c4..68d0064 100644
                  if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
                  {
                      updateNextDeadline();
-@@ -1812,9 +2944,11 @@ void EeScheduler::processDueDeadlines()
+@@ -1812,9 +2947,11 @@ void EeScheduler::processDueDeadlines()
  
              const auto pacedNow = std::chrono::steady_clock::now();
              auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
@@ -6495,7 +6498,7 @@ index c5e31c4..68d0064 100644
              due.insert(due.end(),
                         std::make_move_iterator(m_deadlines.begin()),
                         std::make_move_iterator(firstFuture));
-@@ -1822,6 +2956,8 @@ void EeScheduler::processDueDeadlines()
+@@ -1822,6 +2959,8 @@ void EeScheduler::processDueDeadlines()
              updateNextDeadline();
          }
  
@@ -6504,7 +6507,7 @@ index c5e31c4..68d0064 100644
          std::sort(due.begin(), due.end(), [](const ScheduledEvent &left, const ScheduledEvent &right)
                    {
                        if (left.deadlineCycle != right.deadlineCycle)
-@@ -1843,18 +2979,59 @@ void EeScheduler::processDueDeadlines()
+@@ -1843,18 +2982,59 @@ void EeScheduler::processDueDeadlines()
              return;
          }
  
@@ -6570,7 +6573,7 @@ index c5e31c4..68d0064 100644
          }
      }
  }
-@@ -1867,7 +3044,36 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1867,7 +3047,36 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
@@ -6607,7 +6610,7 @@ index c5e31c4..68d0064 100644
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
          {
-@@ -1906,6 +3112,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1906,6 +3115,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          completeExternalWait(event.id, event.value, KE_OK);
          break;
      case EeEventType::VBlankEnd:
@@ -6615,7 +6618,7 @@ index c5e31c4..68d0064 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
-@@ -2029,14 +3236,19 @@ void EeScheduler::waitForEvent()
+@@ -2029,14 +3239,19 @@ void EeScheduler::waitForEvent()
      if (hasTimerDeadline)
      {
          const auto timerHostDeadline = std::chrono::steady_clock::now() + eeCyclesToHostDuration(timerCycles);
@@ -6637,7 +6640,7 @@ index c5e31c4..68d0064 100644
                                                 { return !m_events.empty() ||
                                                          m_stopRequested.load(std::memory_order_acquire); });
      if (!signaled)
-@@ -2054,6 +3266,16 @@ void EeScheduler::waitForEvent()
+@@ -2054,6 +3269,16 @@ void EeScheduler::waitForEvent()
      }
  }
  
@@ -6654,17 +6657,26 @@ index c5e31c4..68d0064 100644
  void EeScheduler::scheduleEvent(uint64_t deadlineCycle,
                                  std::chrono::steady_clock::time_point hostDeadline,
                                  EeEvent event)
-@@ -2144,3 +3366,38 @@ void EeScheduler::publishIdleDebugContext()
+@@ -2144,3 +3369,47 @@ void EeScheduler::publishIdleDebugContext()
          publishDebugContext(selected->activeContext());
      }
  }
 +
-+// Session 39: called by SetGsCrt (videoMode 2 = NTSC, 3 = PAL); only effective with PS2X_VBLANK_HZ=auto.
++// The game mode survives a temporary load turbo. The presenter also reads it.
++bool ps2xVideo60Hz()
++{
++    return g_autoVblankPeriod.load(std::memory_order_relaxed) == 16667u;
++}
++
++// SetGsCrt (videoMode 2 = NTSC, 3 = PAL). PES6 counts exactly 60 steps/s in
++// NTSC. Match a 60 Hz panel without the 59.94/60 beat. Keep standalone auto
++// timing for other games and numeric overrides for timing experiments.
 +void ps2xSetVideoModeVblank(int videoMode)
 +{
 +    if (!vblankAuto())
 +        return;
-+    const uint64_t period = videoMode == 2 ? 16683u : (videoMode == 3 ? 20000u : 0u);
++    const uint64_t ntsc = std::getenv("PES6_HZ") ? 16667u : 16683u;
++    const uint64_t period = videoMode == 2 ? ntsc : (videoMode == 3 ? 20000u : 0u);
 +    if (period != 0u && g_autoVblankPeriod.exchange(period) != period)
 +        std::fprintf(stderr, "[vblank] video mode %s: %.2f Hz\n", videoMode == 2 ? "NTSC" : "PAL", 1e6 / double(period));
 +}
@@ -11975,10 +11987,10 @@ index 0000000..e3249d1
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
 new file mode 100644
-index 0000000..290401d
+index 0000000..d2e206a
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_interp.inl
-@@ -0,0 +1,2291 @@
+@@ -0,0 +1,2368 @@
 +// pes6-recomp (docs/NATIVE_PORT.md 2.19): PES6_INTERP, frames between two game images. Included inside FastRenderer.
 +//
 +// Every presentation closes a "tick": the ops of its submits (with their vertex/state buffers kept alive), a copy of
@@ -12116,9 +12128,23 @@ index 0000000..290401d
 +    std::lock_guard<std::recursive_mutex> lock(m_mutex);
 +    if (m_vram)
 +    {
-+        if (m_interp)
++        // A shared settings file can enable interpolation for PAL. At native
++        // 60 on a 60 Hz panel there is no intermediate pose to reconstruct.
++        // Drop the old pair on a mode change, then resume recording on PAL.
++        const bool direct = m_interp && matched60Hz();
++        if (direct != m_direct60.load())
++        {
++            std::lock_guard<std::mutex> pair(m_iMutex);
++            m_iRec.reset();
++            m_iPrev.reset();
++            m_iLast.reset();
++            m_iSkinN = m_iSkinPrev = m_iSkinJump = 0;
++            m_direct60.store(direct);
++            std::fprintf(stderr, "[interp] %s\n", direct ? "native 60 Hz, direct frames" : "recording ticks again");
++        }
++        if (m_interp && !direct)
 +            interpFinish(req);
-+        else if (m_lowlat)
++        else if (m_lowlat || direct)
 +            lowlatFinish(req);
 +    }
 +}
@@ -12136,6 +12162,7 @@ index 0000000..290401d
 +    uint64_t serial = 0;
 +};
 +std::mutex m_llMutex;
++std::condition_variable m_llReady;
 +LLImage m_llLatest;
 +uint64_t m_llSerial = 0, m_llNoTarget = 0;
 +double m_llLastEnd = 0.0;
@@ -12191,12 +12218,16 @@ index 0000000..290401d
 +            return;
 +        m_llOut[slot] = out;
 +        std::mutex *mx = &m_llMutex;
++        std::condition_variable *ready = &m_llReady;
 +        LLImage *latest = &m_llLatest;
 +        const uint64_t serial = ++m_llSerial;
 +        [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
 +          std::lock_guard<std::mutex> lock(*mx);
 +          if (serial > latest->serial)
++          {
 +              *latest = LLImage{slot, w, h, now, serial};
++              ready->notify_one();
++          }
 +        }];
 +        [cmd commit];
 +    }
@@ -12383,6 +12414,10 @@ index 0000000..290401d
 +    if (m_iPresenting.load())
 +    {
 +        const double now = CACurrentMediaTime();
++        // The snapshot still belongs to this game frame during suspension.
++        // Otherwise no-back and age would use the last recorded tick for seconds.
++        if (!m_iRec)
++            m_iLastDoneMT = now;
 +        if (m_iSuspendLast > 0.0)
 +        {
 +            const double dt = now - m_iSuspendLast;
@@ -12404,9 +12439,10 @@ index 0000000..290401d
 +            std::nth_element(v, v + kRecent / 2, v + kRecent);
 +            med = v[kRecent / 2];
 +        }
-+        m_iLateSince = per > 0.0225 ? (m_iLateSince > 0.0 ? m_iLateSince : now) : 0.0;
-+        m_iOkSince = med < 0.021 ? (m_iOkSince > 0.0 ? m_iOkSince : now) : 0.0;
-+        m_iCleanSince = (med > 0.0197 && med < 0.0203) ? (m_iCleanSince > 0.0 ? m_iCleanSince : now) : 0.0;
++        const double scale = ps2xVideo60Hz() ? 50.0 / 60.0 : 1.0;
++        m_iLateSince = per > 0.0225 * scale ? (m_iLateSince > 0.0 ? m_iLateSince : now) : 0.0;
++        m_iOkSince = med < 0.021 * scale ? (m_iOkSince > 0.0 ? m_iOkSince : now) : 0.0;
++        m_iCleanSince = (med > 0.0197 * scale && med < 0.0203 * scale) ? (m_iCleanSince > 0.0 ? m_iCleanSince : now) : 0.0;
 +        if (!m_iSuspended && m_iLateSince > 0.0 && now - m_iLateSince > 2.0)
 +        {
 +            m_iSuspended = true;
@@ -12824,10 +12860,11 @@ index 0000000..290401d
 +    std::snprintf(nm, sizeof nm, "t_%05llu.ppm", (unsigned long long)i);
 +    render(1.0f, nm);
 +    // display frames k with time in [i, i + 1) ticks: shown = this tick at alpha = time - i (one tick behind)
-+    const uint64_t k0 = uint64_t(std::ceil(double(i) * hz / 50.0)), k1 = uint64_t(std::ceil(double(i + 1) * hz / 50.0));
++    const double sourceHz = ps2xVideo60Hz() ? 60.0 : 50.0;
++    const uint64_t k0 = uint64_t(std::ceil(double(i) * hz / sourceHz)), k1 = uint64_t(std::ceil(double(i + 1) * hz / sourceHz));
 +    for (uint64_t k = k0; k < k1; ++k)
 +    {
-+        const float a = float(double(k) * 50.0 / hz - double(i));
++        const float a = float(double(k) * sourceHz / hz - double(i));
 +        std::snprintf(nm, sizeof nm, "i_%05llu.ppm", (unsigned long long)k);
 +        render(a, nm);
 +    }
@@ -12873,6 +12910,13 @@ index 0000000..290401d
 +// state, reached one period after it ended). Not replayable / cut: the tick as it is (alpha 1); nothing recorded yet:
 +// the newest asynchronous snapshot picture.
 +std::atomic<double> m_iPeriod{0.02};
++std::atomic<double> m_displayHz{0.0}; // window and renderer may start in either order
++std::atomic<bool> m_direct60{false};
++bool matched60Hz() const
++{
++    const double hz = m_displayHz.load();
++    return ps2xVideo60Hz() && hz >= 59.0 && hz <= 61.0;
++}
 +std::atomic<bool> m_iPresenting{false}; // a window or the offscreen pacer shows the frames (live)
 +bool m_iSuspended = false;
 +double m_iSuspendLast = 0.0, m_iLateSince = 0.0, m_iOkSince = 0.0;
@@ -12886,6 +12930,7 @@ index 0000000..290401d
 +id<MTLBuffer> m_iOut[3] = {nil, nil, nil};
 +uint32_t m_iOutNext = 0;
 +std::atomic<bool> m_iStop{false};
++std::thread m_iOffscreen;
 +std::atomic<int> m_finalDumpReq{0};          // PES6_EDGE_WATCH asks finalDumpOutput for the next picture
 +double m_iLastContent = 0.0;                  // game time (tick end, media time) of the last picture shown (no step back)
 +int m_iLastHow = 0;                         // display thread: what the last presented frame was
@@ -12928,6 +12973,7 @@ index 0000000..290401d
 +    if (!m_present || !e || !interpOutKernel())
 +        return;
 +    const double hz = std::max(1.0, std::strtod(e, nullptr));
++    m_displayHz = hz;
 +    // (PES6_INTERP_OFFSCREEN_SIZE=<w>x<h>, tests: another drawable, e.g. 2560x1600 for a 16:10 screen)
 +    unsigned ow = 2560, oh = 1440;
 +    if (const char *sz = std::getenv("PES6_INTERP_OFFSCREEN_SIZE"))
@@ -12939,7 +12985,7 @@ index 0000000..290401d
 +    id<MTLTexture> tex = [m_dev newTextureWithDescriptor:d];
 +    std::fprintf(stderr, "[interp] offscreen frames at %.0f Hz\n", hz);
 +    m_iPresenting.store(true);
-+    std::thread([this, hz, tex] {
++    m_iOffscreen = std::thread([this, hz, tex] {
 +        double next = CACurrentMediaTime() + 1.0 / hz;
 +        while (!m_iStop.load())
 +        {
@@ -12955,13 +13001,33 @@ index 0000000..290401d
 +            if (CACurrentMediaTime() > next + 1.0 / hz)
 +                next = CACurrentMediaTime() + 1.0 / hz; // fell behind: skip
 +        }
-+    }).detach();
++    });
++}
++
++void interpOffscreenStop()
++{
++    if (!m_iOffscreen.joinable())
++        return;
++    m_iStop.store(true);
++    m_iOffscreen.join();
++    @autoreleasepool
++    {
++        id<MTLCommandBuffer> fence = [m_iQueue commandBuffer];
++        [fence commit];
++        [fence waitUntilCompleted];
++    }
++    std::fprintf(stderr, "[interp] offscreen presenter joined\n");
 +}
 +
 +// main thread (window loop): attach the layer over raylib's view once, then keep its drawable size in step
 +bool interpWindow(void *nsWindow)
 +{
-+    if (!m_present || !nsWindow)
++    if (!nsWindow)
++    {
++        interpOffscreenStop();
++        return false;
++    }
++    if (!m_present)
 +        return false;
 +    NSWindow *win = (__bridge NSWindow *)nsWindow;
 +    NSView *content = win.contentView;
@@ -12999,7 +13065,9 @@ index 0000000..290401d
 +        m_iLayer.frame = m_iView.bounds;
 +        m_iView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 +        m_iLayer.opaque = YES;
-+        m_iLayer.contentsGravity = kCAGravityResize; // a capped drawable is scaled by the compositor
++        // A resize or Space transition can outlive the last submitted drawable.
++        m_iLayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
++        m_iLayer.contentsGravity = kCAGravityResizeAspect;
 +        [content addSubview:m_iView positioned:NSWindowAbove relativeTo:nil];
 +        m_iDel = [PES6InterpLink new];
 +        m_iDel.fn = [](void *u, CAMetalDisplayLinkUpdate *up) { static_cast<FastRenderer *>(u)->interpPresent(up); };
@@ -13009,6 +13077,7 @@ index 0000000..290401d
 +        const float maxHz = float(win.screen ? win.screen.maximumFramesPerSecond : 60);
 +        const float hz = std::getenv("PES6_INTERP_HZ") ? std::strtof(std::getenv("PES6_INTERP_HZ"), nullptr) : maxHz;
 +        m_iLink.preferredFrameRateRange = CAFrameRateRangeMake(hz, hz, hz);
++        m_displayHz = hz;
 +        m_iLink.preferredFrameLatency = 1.0f;
 +        CAMetalDisplayLink *link = m_iLink;
 +        std::atomic<bool> *stop = &m_iStop;
@@ -13154,8 +13223,9 @@ index 0000000..290401d
 +            if (m_iGovLast > 0.0)
 +            {
 +                const double dt = std::min(now - m_iGovLast, 0.1);
-+                m_iGovRate = m_iPeriod.load() > 0.0215 ? std::max(m_iGovRate * std::pow(0.9, dt * 50.0), 1.0)
-+                                                       : std::min(m_iGovRate * std::pow(1.03, dt * 50.0), 1000.0);
++                const double rate = ps2xVideo60Hz() ? 60.0 : 50.0;
++                m_iGovRate = m_iPeriod.load() > 1.075 / rate ? std::max(m_iGovRate * std::pow(0.9, dt * rate), 1.0)
++                                                            : std::min(m_iGovRate * std::pow(1.03, dt * rate), 1000.0);
 +                m_iGovTokens = std::min(m_iGovTokens + m_iGovRate * dt, 2.0);
 +            }
 +            m_iGovLast = now;
@@ -13171,7 +13241,7 @@ index 0000000..290401d
 +        }
 +        if (movieDraw(dt, d))
 +            return; // (phase 2d: a movie decoded on the Mac is on screen instead of the game's picture)
-+        const auto c0 = std::chrono::steady_clock::now();
++        auto c0 = std::chrono::steady_clock::now();
 +        std::shared_ptr<ITick> t;
 +        {
 +            std::lock_guard<std::mutex> lock(m_iMutex);
@@ -13182,7 +13252,15 @@ index 0000000..290401d
 +        // PES6_INTERP_LAG=0 (comparison): always the newest tick as it is, no tick of delay
 +        static const bool lag = !(std::getenv("PES6_INTERP_LAG") && std::strcmp(std::getenv("PES6_INTERP_LAG"), "0") == 0);
 +        if (t && lag)
-+            alpha = float(std::min(std::max((P - t->doneMT) / period, 0.0), 1.0));
++        {
++            // On a 60 Hz panel P can be a whole refresh ahead of the callback.
++            // Sampling PAL at that future time clamps nearly every blend to 1.
++            // Sample at encode time, keeping P for presentation and age stats.
++            static const bool gameTiming = std::getenv("PES6_HZ") != nullptr;
++            const bool pal60 = gameTiming && !ps2xVideo60Hz() && m_displayHz >= 59.0 && m_displayHz <= 61.0;
++            const double sample = pal60 ? std::min(P, CACurrentMediaTime()) : P;
++            alpha = float(std::min(std::max((sample - t->doneMT) / period, 0.0), 1.0));
++        }
 +        id<MTLCommandBuffer> cmd = [m_iQueue commandBuffer];
 +        id<MTLBuffer> out = m_iOut[m_iOutNext];
 +        uint32_t w = 0, h = 0, stride = 0;
@@ -13196,11 +13274,24 @@ index 0000000..290401d
 +            ++m_iLive->kept;
 +        };
 +        uint64_t llSerial = 0;
-+        if (m_lowlat)
++        if (m_lowlat || m_direct60.load())
 +        {
 +            LLImage ll;
 +            {
-+                std::lock_guard<std::mutex> lock(m_llMutex);
++                std::unique_lock lock(m_llMutex);
++                // At equal rates the display callback can race the completion
++                // handler by a few ms. Use only the slack before presentation,
++                // leaving time for the final pass. Never block the producer.
++                if (matched60Hz() && m_iLastHow == 4 && m_llLatest.serial == m_iLastSerial)
++                {
++                    const double slack = std::min(1.0 / 60.0, P - CACurrentMediaTime()) - 0.005;
++                    if (slack > 0.0)
++                    {
++                        m_llReady.wait_for(lock, std::chrono::duration<double>(slack),
++                                           [&] { return m_llLatest.serial != m_iLastSerial; });
++                        c0 = std::chrono::steady_clock::now();
++                    }
++                }
 +                ll = m_llLatest;
 +            }
 +            static const bool forceSnap = std::getenv("PES6_PRESENT_FORCE") && std::strcmp(std::getenv("PES6_PRESENT_FORCE"), "snapshot") == 0;
@@ -13298,13 +13389,19 @@ index 0000000..290401d
 +            r[0] = (float(dw) - r[2]) * 0.5f;
 +            r[1] = (float(dh) - r[3]) * 0.5f;
 +        }
-+        float r43[4] = {r[0], r[1], r[2], r[3]}; // (the 4:3 rectangle: a HUD not anchored for the wide picture)
++        // The GS frame itself is anamorphic when the camera says so, even
++        // if a missing pipeline prevents us from drawing our own target.
++        const bool wideSource = pes6WideSource();
++        const bool wideTarget = ownTargetOn() && ownWide();
++        float wide[4]{};
++        if (wideSource || wideTarget)
++            gsHwFitWide(float(dw), float(dh), wide);
 +        // 3.7: our own scene target instead of the GS picture: the interpolation's frame rebuilt in our target
 +        // (step 3), else the newest published game frame
 +        id<MTLTexture> showTex = nil;
 +        if (ownTargetOn())
 +        {
-+            m_otWantH.store(uint32_t(r[3] + 0.5f));
++            m_otWantH.store(uint32_t((wideTarget ? wide[3] : r[3]) + 0.5f));
 +            const int ps = m_otPubLatest.load(std::memory_order_acquire);
 +            if ((how == 1 || how == 2) && t && !t->otBad && m_otRepDrawn && m_otRep.res)
 +                showTex = m_otRep.res;
@@ -13329,16 +13426,16 @@ index 0000000..290401d
 +            else
 +                fadeStart = -1.0;
 +        }
-+        // wide from the game's projection (phase 2a): in the pre-match and the match the GS picture is the squeezed
-+        // wide view too (the first seconds of the intro, a fallback): it is shown in the wide rectangle like our target
-+        if (ownTargetOn() && ownWide() && pes6WideSource())
++        // Keep the unanchored HUD inside the picture even in a tall window.
++        // During a fade the old 4:3 GS picture must stay inside it too.
++        float r43[4]{};
++        if (wideSource || (showTex && wideTarget))
 +        {
-+            const float asp = float(pes6WideAspect());
-+            const float sc = std::min(float(dw) / asp, float(dh));
-+            r[3] = sc;
-+            r[2] = sc * asp;
-+            r[0] = (float(dw) - r[2]) * 0.5f;
-+            r[1] = (float(dh) - r[3]) * 0.5f;
++            r43[2] = wide[3] * (4.0f / 3.0f);
++            r43[0] = (float(dw) - r43[2]) * 0.5f;
++            r43[1] = wide[1];
++            r43[3] = wide[3];
++            std::memcpy(r, wideSource ? wide : r43, sizeof(r));
 +        }
 +        // the GS picture scaled to the drawable (bicubic with PES6_FINAL): only when it is what is shown (our target
 +        // covers the same rectangle, or a wider one; the bars are cleared by its pass), or under the fade
@@ -13383,16 +13480,8 @@ index 0000000..290401d
 +                                     (unsigned long long)nRep, (unsigned long long)nPubInterp, (unsigned long long)nPub, (unsigned long long)nGs);
 +                }
 +            }
-+            if (showTex && ownWide() && !pes6WideSource())
-+            {
-+                // wide: our target at the wide aspect, shown as wide as the drawable allows, centred (a GS picture stays 4:3)
-+                const float asp = float(pes6WideAspect());
-+                const float sc = std::min(float(dw) / asp, float(dh));
-+                r[3] = sc;
-+                r[2] = sc * asp;
-+                r[0] = (float(dw) - r[2]) * 0.5f;
-+                r[1] = (float(dh) - r[3]) * 0.5f;
-+            }
++            if (showTex && wideTarget)
++                std::memcpy(r, wide, sizeof(r));
 +            m_statStereoLast = false;
 +            if (showTex)
 +            {
@@ -13446,14 +13535,14 @@ index 0000000..290401d
 +            // PES6_STEREO=sbs: the HUD in each half, squeezed like the eye views (at screen depth for both eyes)
 +            for (int half = 0; half < 2; ++half)
 +            {
-+                const float *src = pes6WideSource() ? r43 : r;
++                const float *src = wideSource ? r43 : r;
 +                const float rh[4] = {r[0] + (half ? r[2] * 0.5f : 0.0f) + (src[0] - r[0]) * 0.5f, src[1], src[2] * 0.5f, src[3]};
 +                const float rw[4] = {r[0] + (half ? r[2] * 0.5f : 0.0f), r[1], r[2] * 0.5f, r[3]};
 +                finalDrawHud(cmd, dt, rw, rh);
 +            }
 +        }
 +        else
-+            finalDrawHud(cmd, dt, r, pes6WideSource() ? r43 : r);
++            finalDrawHud(cmd, dt, r, wideSource ? r43 : r);
 +        finalDumpOutput(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        flightRecord(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
 +        edgeWatch(cmd, dt, t ? t->req.vsyncTick : m_lastFrameVb.load());
@@ -14381,10 +14470,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..9c8c7bb
+index 0000000..11403b2
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,5790 @@
+@@ -0,0 +1,5831 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -14420,6 +14509,7 @@ index 0000000..9c8c7bb
 +#include <algorithm>
 +#include <atomic>
 +#include <chrono>
++#include <condition_variable>
 +#include <cmath>
 +#include <cstdio>
 +#include <cstdlib>
@@ -14440,10 +14530,32 @@ index 0000000..9c8c7bb
 +
 +using namespace GSHw;
 +
++bool ps2xVideo60Hz(); // EeScheduler.cpp, set by the game's SetGsCrt
++
++// Called on the main thread at startup, before the EE starts. Some built-in
++// displays report zero through CoreGraphics even at a fixed refresh rate.
++double pes6DisplayHz()
++{
++    @autoreleasepool
++    {
++        NSScreen *screen = NSScreen.mainScreen;
++        if (const char *s = std::getenv("PES6_INTERP_SCREEN"); s && std::strcmp(s, "fastest") == 0)
++            for (NSScreen *other in NSScreen.screens)
++                if (other.maximumFramesPerSecond > screen.maximumFramesPerSecond)
++                    screen = other;
++        NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
++        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(number ? number.unsignedIntValue : CGMainDisplayID());
++        double hz = mode ? CGDisplayModeGetRefreshRate(mode) : 0.0;
++        if (mode)
++            CGDisplayModeRelease(mode);
++        return hz > 0.0 ? hz : double(screen.maximumFramesPerSecond);
++    }
++}
++
 +// pes6-recomp (30/11): the wide picture's aspect (PES6_WIDE): PES6_WIDE_ASPECT = 16:9 (default) | 16:10 | auto (the main
 +// display's at start) | <w>:<h> | <ratio>; the scene is drawn with x * (4/3 / aspect) in clip space, unless
 +// PES6_WIDE_XS sets that factor (tests: to look past the sides)
-+static double pes6WideAspect()
++double pes6WideAspect()
 +{
 +    static const double a = [] {
 +        const char *e = std::getenv("PES6_WIDE_ASPECT");
@@ -14469,7 +14581,7 @@ index 0000000..9c8c7bb
 +    }();
 +    return a;
 +}
-+static float pes6WideXs()
++float pes6WideXs()
 +{
 +    static const float xs = [] {
 +        const char *e = std::getenv("PES6_WIDE_XS");
@@ -14477,6 +14589,23 @@ index 0000000..9c8c7bb
 +        return f > 0.0f ? f : float((4.0 / 3.0) / pes6WideAspect());
 +    }();
 +    return xs;
++}
++
++void gsHwFitWide(float width, float height, float (&rect)[4])
++{
++    const float aspect = float(pes6WideAspect());
++    rect[3] = std::min(width / aspect, height);
++    rect[2] = rect[3] * aspect;
++    rect[0] = (width - rect[2]) * 0.5f;
++    rect[1] = (height - rect[3]) * 0.5f;
++}
++
++// GLFW's resizable Cocoa window supports native full screen. AppKit restores
++// its frame on exit and the usual resize callback updates raylib's viewport.
++void gsHwToggleFullscreen(void *nsWindow)
++{
++    NSWindow *win = (__bridge NSWindow *)nsWindow;
++    [win toggleFullScreen:nil];
 +}
 +
 +// pes6-recomp (phase 2a, 30/11): the wide picture made at the source (docs/GAME_CAMERA.md §5). The game side
@@ -14657,7 +14786,7 @@ index 0000000..9c8c7bb
 +    return id && id <= g_menuTexNames.size() ? g_menuTexNames[id - 1u] : std::string();
 +}
 +#include "gs_hw_movie.inl" // phase 2d: movies decoded on the Mac
-+static bool pes6WideSource()
++bool pes6WideSource()
 +{
 +    return g_pes6WideSourceK.load(std::memory_order_relaxed) > 0.0f;
 +}
@@ -15924,6 +16053,7 @@ index 0000000..9c8c7bb
 +
 +    ~FastRenderer() override
 +    {
++        interpOffscreenStop();
 +        std::lock_guard<std::recursive_mutex> lock(m_mutex);
 +        submit(true);
 +        if (m_hiViewSlot >= 0)
@@ -23088,10 +23218,10 @@ index 0000000..5c28cd8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
 new file mode 100644
-index 0000000..1bea966
+index 0000000..09206f1
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_hw_present.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,97 @@
 +// pes6-recomp patch (session 37): presentation that does not wait for the GPU. Private to the runtime (not seen by
 +// the generated code).
 +#pragma once
@@ -23150,6 +23280,15 @@ index 0000000..1bea966
 +// pes6-recomp phase 2a (gs_fast_metal.mm): the game layer says the game's projection is widened at the source by k
 +// (4/3 / aspect; 0 = not now), so our wide target stretches the 3D instead of widening it (docs/GAME_CAMERA.md §5)
 +void gsHwSetWideSource(float k);
++#ifdef __APPLE__
++// Window and Metal presentation share the camera's startup aspect. Only a
++// source-widened GS frame or a wide scene target needs the wide rectangle.
++double pes6WideAspect();
++float pes6WideXs();
++bool pes6WideSource();
++void gsHwFitWide(float width, float height, float (&rect)[4]);
++void gsHwToggleFullscreen(void *nsWindow);
++#endif
 +// pes6-recomp (PES6_STEREO, gs_fast_metal.mm): the stereo mode (0 off, 1 side by side, 2 red-cyan), the game layer's
 +// per-frame constants (projection vs00/vs22/vs32, half eye distance and convergence depth in render units) and the
 +// presenter's shader parameters
@@ -30021,7 +30160,7 @@ index 0000000..830ece8
 +}
 +} // namespace present_post
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..276bbb8 100644
+index 45cb9d2..36301bf 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,20 @@
@@ -30127,10 +30266,32 @@ index 45cb9d2..276bbb8 100644
              if (!first)
              {
                  oss << " -> ";
-@@ -373,6 +379,106 @@ namespace
+@@ -373,6 +379,128 @@ namespace
      }
  }
  
++bool ps2xVideo60Hz(); // EeScheduler.cpp
++
++// The 60 Hz window loop can wake just before the EE publishes its next
++// vblank. Give it a small part of this frame on a tie. Never wait on PAL,
++// where a repeated tick is expected, or block the emulation thread.
++static uint64_t presentationTick(PS2Runtime &runtime, uint64_t previous)
++{
++    const auto &published = runtime.memory().gs().vsyncTick;
++    uint64_t tick = published.load(std::memory_order_acquire);
++    if (tick == previous && ps2xVideo60Hz())
++    {
++        using namespace std::chrono;
++        const auto limit = steady_clock::now() + milliseconds(3);
++        do
++        {
++            std::this_thread::sleep_for(microseconds(200));
++            tick = published.load(std::memory_order_acquire);
++        } while (tick == previous && steady_clock::now() < limit);
++    }
++    return tick;
++}
++
 +// pes6-recomp patch: PS2X_PRESENT_STATS=1 reports every 5 s how long the host presentation takes (latch = the GS
 +// renderer producing the displayed image, copy, upload, draw/swap) and how often it runs.
 +namespace
@@ -30234,7 +30395,13 @@ index 45cb9d2..276bbb8 100644
  static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-@@ -390,7 +496,13 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -385,12 +513,17 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+     static bool s_hasUploadedFrame = false;
+     static std::vector<uint8_t> s_scratch;
+     static std::vector<uint8_t> s_uploadBuffer(DEFAULT_FB_SIZE, 0u);
+-
+-    const uint64_t currentTick = rt->eeScheduler().currentVSyncTick();
++    const uint64_t currentTick = presentationTick(*rt, s_lastPresentationTick);
      const bool needsLatch = !s_hasLatchedInitialFrame || currentTick != s_lastPresentationTick;
      if (needsLatch)
      {
@@ -30248,7 +30415,7 @@ index 45cb9d2..276bbb8 100644
          s_lastPresentationTick = currentTick;
          s_hasLatchedInitialFrame = true;
      }
-@@ -471,12 +583,18 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -471,12 +604,18 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          }
      }
  
@@ -30267,7 +30434,7 @@ index 45cb9d2..276bbb8 100644
  PS2Runtime::PS2Runtime()
  {
      m_iopHost = std::make_unique<PS2IopHostAdapter>(*this);
-@@ -612,6 +730,7 @@ void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
+@@ -612,6 +751,7 @@ void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
  
  void PS2Runtime::resetIop()
  {
@@ -30275,7 +30442,7 @@ index 45cb9d2..276bbb8 100644
      m_iopSubsystem->reset();
  }
  
-@@ -668,42 +787,99 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -668,42 +808,99 @@ bool PS2Runtime::syncCoreSubsystems()
      m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
                                      { m_gs.processGIFPacket(data, size); });
      m_memory.setGifArbiter(&m_gifArbiter);
@@ -30391,7 +30558,7 @@ index 45cb9d2..276bbb8 100644
      resetIop();
      m_vu0.reset();
      m_vu1.reset();
-@@ -728,15 +904,32 @@ bool PS2Runtime::initialize(const char *title)
+@@ -728,15 +925,41 @@ bool PS2Runtime::initialize(const char *title)
              std::cerr << "Failed to bind runtime core subsystems" << std::endl;
              return false;
          }
@@ -30411,8 +30578,18 @@ index 45cb9d2..276bbb8 100644
 +        SetConfigFlags(FLAG_WINDOW_RESIZABLE | (vsyncOn ? FLAG_VSYNC_HINT : 0u));
  #else
          SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+-        InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
 +#endif
-         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
++        int width = HOST_WINDOW_WIDTH, height = HOST_WINDOW_HEIGHT;
++#ifdef __APPLE__
++        if (const char *wide = std::getenv("PES6_WIDE"); wide && *wide && std::strcmp(wide, "0") != 0)
++        {
++            const double aspect = pes6WideAspect();
++            height = std::min(540, int(960.0 / aspect + 0.5));
++            width = int(height * aspect + 0.5);
++        }
++#endif
++        InitWindow(width, height, title);
          InitAudioDevice();
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
@@ -30424,7 +30601,7 @@ index 45cb9d2..276bbb8 100644
          if (m_debugUiInitCallback)
          {
              m_debugUiInitCallback(*this, m_debugUiUserData);
-@@ -1002,6 +1195,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1002,6 +1225,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
      }
  
      m_iopSubsystem->reset();
@@ -30432,7 +30609,7 @@ index 45cb9d2..276bbb8 100644
  
      ps2_game_overrides::applyMatching(*this,
                                        elfPath,
-@@ -1134,19 +1328,10 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1134,19 +1358,10 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
      }
  }
  
@@ -30455,7 +30632,7 @@ index 45cb9d2..276bbb8 100644
  
      std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
                << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
-@@ -1342,7 +1527,7 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+@@ -1342,7 +1557,7 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
      }
  }
  
@@ -30464,7 +30641,7 @@ index 45cb9d2..276bbb8 100644
                                       R5900Context *ctx,
                                       uint32_t targetPc,
                                       uint32_t sourcePc,
-@@ -1411,6 +1596,37 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1411,6 +1626,37 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      return ctx->pc == fallthroughPc;
  }
  
@@ -30502,7 +30679,7 @@ index 45cb9d2..276bbb8 100644
  void PS2Runtime::SignalException(R5900Context *ctx, PS2Exception exception)
  {
      if (exception == EXCEPTION_INTEGER_OVERFLOW)
-@@ -1975,6 +2191,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
+@@ -1975,6 +2221,24 @@ uint32_t PS2Runtime::guestHeapLimit() const
      return m_guestHeapConfigured ? m_guestHeapLimit : m_guestHeapSuggestedBase;
  }
  
@@ -30527,7 +30704,7 @@ index 45cb9d2..276bbb8 100644
  uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment)
  {
      if (size == 0u)
-@@ -2209,7 +2443,7 @@ void PS2Runtime::postEeEvent(EeEvent event)
+@@ -2209,7 +2473,7 @@ void PS2Runtime::postEeEvent(EeEvent event)
      m_eeScheduler->postEvent(event);
  }
  
@@ -30536,7 +30713,7 @@ index 45cb9d2..276bbb8 100644
  {
      return m_eeScheduler->checkpointDue(cycles);
  }
-@@ -2339,6 +2573,193 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
+@@ -2339,6 +2603,193 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
      raiseCop0Exception(ctx, EXCEPTION_INTEGER_OVERFLOW);
  }
  
@@ -30730,7 +30907,7 @@ index 45cb9d2..276bbb8 100644
  void PS2Runtime::run()
  {
      m_stopRequested.store(false, std::memory_order_relaxed);
-@@ -2357,6 +2778,345 @@ void PS2Runtime::run()
+@@ -2357,6 +2808,349 @@ void PS2Runtime::run()
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
@@ -30910,7 +31087,7 @@ index 45cb9d2..276bbb8 100644
 +        {
 +            if (headlessPresent)
 +            {
-+                const uint64_t tick = m_eeScheduler->currentVSyncTick();
++                const uint64_t tick = presentationTick(*this, presentLastTick);
 +                if (tick != presentLastTick)
 +                {
 +                    presentLastTick = tick;
@@ -31009,6 +31186,10 @@ index 45cb9d2..276bbb8 100644
 +            // buffer. Only force a readback once all producers have stopped.
 +            if (const char *mode = std::getenv("PES6_TEX_MIRROR_REUSE"); mode && std::strcmp(mode, "verify") == 0)
 +                gs().refreshDisplaySnapshot();
++            // A null window stops the offscreen Metal pacer. Join it before
++            // exit starts destroying the resources used by the final pass.
++            if (std::getenv("PES6_INTERP_OFFSCREEN") && gsHwInterpWanted())
++                gsHwInterpWindow(nullptr);
 +            std::exit(0);
 +        }
 +        std::cerr << "[headless] leaving run loop: " << reason
@@ -31076,7 +31257,7 @@ index 45cb9d2..276bbb8 100644
      // A blank image to use as a framebuffer
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
-@@ -2386,6 +3146,25 @@ void PS2Runtime::run()
+@@ -2386,6 +3180,25 @@ void PS2Runtime::run()
          gameThreadFinished.store(true, std::memory_order_release); });
  
      uint64_t tick = 0;
@@ -31102,11 +31283,17 @@ index 45cb9d2..276bbb8 100644
      while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
      {
          PS2_IF_AGRESSIVE_LOGS({
-@@ -2422,16 +3201,100 @@ void PS2Runtime::run()
+@@ -2422,29 +3235,188 @@ void PS2Runtime::run()
          });
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
 +        const auto tLoop = std::chrono::steady_clock::now();
++#ifdef __APPLE__
++        // Both presenters poll raylib events. Handle the edge here, before
++        // the Metal display link can bypass the raylib drawing branch.
++        if (IsKeyPressed(KEY_F11) || (IsKeyPressed(KEY_F) && (IsKeyDown(KEY_LEFT_SUPER) || IsKeyDown(KEY_RIGHT_SUPER))))
++            gsHwToggleFullscreen(GetWindowHandle());
++#endif
          UploadFrame(frameTex, this, presentWidth, presentHeight);
 -
 +        // pes6-recomp (PES6_INTERP, NATIVE_PORT.md 2.19): the fast renderer draws the window itself at the display's
@@ -31205,12 +31392,23 @@ index 45cb9d2..276bbb8 100644
 +        const float dstWidth = shownWidth * scale;
          const float dstHeight = srcHeight * scale;
          const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
-         const Rectangle dstRect{
-@@ -2439,12 +3302,71 @@ void PS2Runtime::run()
+-        const Rectangle dstRect{
++        Rectangle dstRect{
+             (screenWidth - dstWidth) * 0.5f,
              (screenHeight - dstHeight) * 0.5f,
              dstWidth,
              dstHeight};
 -        DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++#ifdef __APPLE__
++        // Without INTERP/LOWLAT this is the final presenter, even with Metal
++        // rendering the GS. Only the match projection is anamorphic.
++        if (pes6WideSource())
++        {
++            float r[4];
++            gsHwFitWide(screenWidth, screenHeight, r);
++            dstRect = {r[0], r[1], r[2], r[3]};
++        }
++#endif
 +        present_post::keys();
 +        if (g_hiTexShown)
 +            present_post::draw(g_hiTex, Rectangle{0.0f, 0.0f, float(g_hiTexW), float(g_hiTexH)}, dstRect);
@@ -31273,7 +31471,7 @@ index 45cb9d2..276bbb8 100644
 +            g_presentStats.add(PresentStats::Swap, msSince(tSwap));
 +            (void)tLoop;
 +            ++g_presentStats.loops;
-+            g_presentStats.report(m_eeScheduler->currentVSyncTick());
++            g_presentStats.report(m_memory.gs().vsyncTick.load(std::memory_order_acquire));
 +            present_post::report();
 +        }
  

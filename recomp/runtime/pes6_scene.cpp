@@ -8,7 +8,7 @@
 //     before; NATIVE_PORT.md 2.20)
 //   - PES6_SCENE_LOG=1: every change of the three levels
 //   - PES6_WIDE (pes6_camera.cpp): the projection widened at the source in the pre-match and the match
-//   - PES6_LOAD_TURBO (pes6_pacing.cpp)
+//   - PES6_HZ and PES6_LOAD_TURBO (pes6_pacing.cpp)
 //   - PES6_GS_RECORD_SCENE=<scene>[.<level 1>][+<vblanks>] (with PS2X_GS_RECORD_START=armed): start the GS recording
 //     (docs/GS_RECORD_REPLAY.md) that many vblanks after the scene stack first shows that scene, e.g. 8+300 = 6 s into
 //     the match (level 0 = 8), whatever the boot and the entrance took
@@ -114,6 +114,8 @@ namespace pes6
                 g_subscribers.push_back(benchFrame);
         }
         if (SceneHandler h = wideSourceHandler())
+            g_subscribers.push_back(h);
+        if (SceneHandler h = videoModeHandler())
             g_subscribers.push_back(h);
         if (SceneHandler h = loadTurboHandler())
             g_subscribers.push_back(h);

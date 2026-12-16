@@ -2,6 +2,7 @@
 // scene-event subscriber: faster vblanks while the game loads, docs/LOADING_TIMES.md).
 #include "pes6_overrides.h"
 #include "pes6_audio.h"
+#include "pes6_video.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
 
@@ -15,9 +16,54 @@
 
 extern "C" void ps2xSetVblankTurboPeriod(uint64_t microseconds); // EeScheduler.cpp (pes6-recomp patch)
 extern "C" void ps2xPadHostMute(bool muted); // ps2_pad.cpp (pes6-recomp patch)
+#ifdef __APPLE__
+double pes6DisplayHz(); // gs_fast_metal.mm
+#endif
 
 namespace pes6
 {
+    SceneHandler videoModeHandler()
+    {
+        const char *pref = std::getenv("PES6_HZ");
+        if (!pref || !*pref)
+            return nullptr;
+        bool ntsc = std::strcmp(pref, "60") == 0;
+        if (std::strcmp(pref, "auto") == 0)
+        {
+            double refresh = 0;
+#ifdef __APPLE__
+            refresh = pes6DisplayHz();
+#endif
+            ntsc = refresh >= 59.0 && refresh <= 61.0;
+            std::fprintf(stderr, "[pes6:hz] display %.2f Hz, initial mode %d Hz\n", refresh, ntsc ? 60 : 50);
+        }
+        if (!ntsc)
+            return nullptr;
+        return [](const SceneTick &tick) {
+            // SLES-54203, bootset.ovl: before the first dialog is built,
+            // enter its "Set NTSC" step (0x8F85EC). The game runs 0x2DB190,
+            // including GS reset, then builds the normal dialog on Start.
+            // Do this only once, so a later manual PAL choice always wins.
+            static bool done = false;
+            if (done || tick.st[0] != 1u)
+                return;
+            auto word = [&](uint32_t addr) {
+                uint32_t v;
+                std::memcpy(&v, tick.rdram + addr, sizeof(v));
+                return v;
+            };
+            if (word(0x8FA0A8) != 4u || word(0x8FA9E8) != 0u)
+                return;
+            done = true;
+            if (word(0x529AA8) == 1u)
+            {
+                const uint32_t setNtsc = 9;
+                std::memcpy(tick.rdram + 0x8FA9E8, &setNtsc, sizeof(setNtsc));
+                std::fprintf(stderr, "[pes6:hz] vb%llu bootset: selecting NTSC (60 Hz)\n", (unsigned long long)tick.vb);
+            }
+        };
+    }
+
     void installFrameInterval(PS2Runtime &runtime)
     {
         // Session 39, frame rate. The main loop (0x13E5C8) waits until `interval` vblanks have passed since the last frame
@@ -25,27 +71,31 @@ namespace pes6
         // 0xC3951C), and the logic then advances `interval` steps per drawn frame (e.g. 0x13AE70 loops that many times),
         // so the game speed does not depend on it. PES6_FRAME_INTERVAL_MAX=n caps the byte (1 = the match drawn at every
         // vblank, 50 images/s; right speed only while the host keeps up with it). PES6_FRAME_INTERVAL_LOG=1 only logs it.
-        if (const char *fi = std::getenv("PES6_FRAME_INTERVAL_MAX") ? std::getenv("PES6_FRAME_INTERVAL_MAX") : std::getenv("PES6_FRAME_INTERVAL_LOG"))
+        const char *fi = std::getenv("PES6_FRAME_INTERVAL_MAX");
+        const bool gameTiming = std::getenv("PES6_HZ") != nullptr;
+        if (fi || std::getenv("PES6_FRAME_INTERVAL_LOG") || gameTiming)
         {
-            static unsigned s_max = std::getenv("PES6_FRAME_INTERVAL_MAX") ? static_cast<unsigned>(std::strtoul(fi, nullptr, 10)) : 0u;
+            static const unsigned limit = fi ? static_cast<unsigned>(std::strtoul(fi, nullptr, 10)) : 0u;
+            static const bool follow = gameTiming && !fi;
             // the wait reads the vblank counter through 0x14AAA0 every time round: cap the byte there
             static PS2Runtime::RecompiledFunction s_vbOrig = runtime.lookupFunction(0x0014AAA0u);
             runtime.replaceFunction(0x0014AAA0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
                 uint8_t &iv = rdram[0x004FDC11u];
+                const unsigned cap = follow && ps2xVideo60Hz() ? 1u : limit;
                 static uint8_t lastIv = 0xFF;
                 if (iv != lastIv)
                 {
                     std::fprintf(stderr, "[pes6:fps] vb%llu frame interval %u (mode %u)%s\n",
                                  (unsigned long long)rt->eeScheduler().currentVSyncTick(), iv, rdram[0x004FDC12u],
-                                 (s_max != 0u && iv > s_max) ? " -> capped" : "");
+                                 (cap != 0u && iv > cap) ? " -> capped" : "");
                     lastIv = iv;
                 }
-                if (s_max != 0u && iv > s_max)
-                    iv = static_cast<uint8_t>(s_max);
+                if (cap != 0u && iv > cap)
+                    iv = static_cast<uint8_t>(cap);
                 s_vbOrig(rdram, ctx, rt);
             });
-            std::cerr << "[pes6] override 0x14AAA0: frame interval " << (s_max ? "capped to " + std::to_string(s_max) : std::string("logged"))
-                      << " (PES6_FRAME_INTERVAL_MAX/_LOG)" << std::endl;
+            std::cerr << "[pes6] override 0x14AAA0: frame interval "
+                      << (follow ? "one per vblank in NTSC" : limit ? "capped to " + std::to_string(limit) : "logged") << std::endl;
         }
     }
 

@@ -37,6 +37,7 @@ namespace pes6
     void installFrameInterval(PS2Runtime &runtime); // PES6_FRAME_INTERVAL_MAX / _LOG
     void installSpinSkip(PS2Runtime &runtime);      // PES6_SPIN_SKIP (docs/SPEED.md)
     SceneHandler loadTurboHandler();                 // PES6_LOAD_TURBO (nullptr when off)
+    SceneHandler videoModeHandler();                 // PES6_HZ, initial bootset choice
 
     // pes6_camera.cpp
     void installWideCulling(PS2Runtime &runtime);   // PES6_WIDE with PES6_OWN_TARGET: culling margin (+ the older way's frustums)

@@ -32,6 +32,7 @@
 // of a talk's state (ADX_TALK.stat: 0 stop, 1 decinfo, 2 prep, 3 playing, 4 decend, 5 playend), scanned at each
 // ADXRNA_ExecServer.
 #include "pes6_audio.h"
+#include "pes6_video.h"
 #include "pes6_overrides.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
@@ -564,14 +565,14 @@ namespace pes6
                                 r.refillCredit[ch] = r.consumed[ch];
                     }
             }
-            if (!g_spu2) // no SPU2 output to pace us: consume 960 frames per vblank (50 Hz)
+            if (!g_spu2) // no SPU2 output to pace us: consume 48 kHz at the game's video rate
             {
                 const uint64_t now = vb();
                 if (g_lastVb == 0)
                     g_lastVb = now;
                 if (now > g_lastVb)
                 {
-                    consume(nullptr, (size_t)(now - g_lastVb) * 960u, Out::Drop);
+                    consume(nullptr, (size_t)(now - g_lastVb) * (48000u / videoHz()), Out::Drop);
                     g_lastVb = now;
                 }
             }

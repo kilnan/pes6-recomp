@@ -1,8 +1,8 @@
 // PES 6 settings panel: a small native window shown before the game starts (recomp/app/launcher.sh in PES 6.app,
 // recomp/play.sh --config). It reads and rewrites a settings file of NAME=value lines (the same format the launcher
-// already reads), keeping every line it does not manage; the launcher then exports those lines as the environment.
+// already reads). A preset replaces the game options, including ones without controls in the panel.
 //
-//   pes6-config --settings <file> [--force] [--snapshot <png>] [--save]
+//   pes6-config --settings <file> [--profile <file>] [--force] [--snapshot <png>] [--save]
 //     exit 0 = play, exit 1 = the user closed the panel / chose Quit (do not start the game)
 //     Without --force the panel is skipped (exit 0, no window) when the file says PES6_CONFIG_PANEL=0, unless the
 //     Option key is held. --snapshot writes a PNG of the window and exits 0 (for documentation; needs Screen Recording
@@ -41,6 +41,37 @@ struct Section: Identifiable {
     let settings: [Setting]
     var id: String { title }
 }
+
+// An omitted key follows the bundle. Explicit zero must also work in the Turbo app.
+func turboSetting(_ key: String, _ title: String, _ note: String,
+                  on: String = "1", other: [Choice] = []) -> Setting {
+    Setting(key: key, title: title, note: note, choices: [
+        Choice(value: "", label: L("Profilo", "Profile")),
+        Choice(value: on, label: L("Sì", "On")),
+        Choice(value: "0", label: L("No", "Off"))
+    ] + other, fallback: "")
+}
+
+let turboSettings = [
+    turboSetting("PES6_REWRITE", L("Funzioni native del gioco", "Native game functions"),
+                 L("Usa tutte le funzioni del gioco riscritte in C++.", "Use all game functions rewritten in C++."), on: "all"),
+    turboSetting("PES6_TEX_MIRROR_REUSE", L("Riutilizzo delle texture", "Texture reuse"),
+                 L("Evita di ricopiare le texture già presenti sulla GPU.", "Skip copying textures already on the GPU.")),
+    turboSetting("PES6_TEX_LRU", L("Gestione nativa delle texture", "Native texture cache"),
+                 L("Cerca texture e palette nella cache del gioco in C++.", "Look up textures and palettes in the game cache in C++.")),
+    turboSetting("PES6_FRAME_WAIT", L("Attesa tra fotogrammi", "Frame wait"),
+                 L("Raggruppa i controlli in attesa del prossimo fotogramma.", "Batch checks while waiting for the next frame.")),
+    turboSetting("PS2X_DMA_BUFFER", L("Riutilizzo dei buffer DMA", "DMA buffer reuse"),
+                 L("Riduce le allocazioni durante i trasferimenti grafici.", "Reduce allocations during graphics transfers.")),
+    turboSetting("PS2X_VIF1_DIRECT", L("Trasferimenti VIF1 diretti", "Direct VIF1 transfers"),
+                 L("Invia insieme i dati grafici contigui.", "Send adjacent graphics data together.")),
+    turboSetting("PES6_AUDIO_RPC", L("Comandi audio nativi", "Native audio commands"),
+                 L("Elabora i comandi audio del gioco in C++.", "Process game audio commands in C++.")),
+    turboSetting("PES6_AUDIO_WORKER", L("Elaborazione audio nativa", "Native audio processing"),
+                 L("Sì include la gestione dei banchi sonori. Parziale gestisce solo alcune fasi.",
+                   "On includes sound bank management. Partial handles only some stages."),
+                 on: "service", other: [Choice(value: "1", label: L("Parziale", "Partial"))])
+]
 
 let catalogue: [Section] = [
     Section(title: L("Grafica", "Graphics"), symbol: "sparkles.tv", settings: [
@@ -86,10 +117,17 @@ let catalogue: [Section] = [
                 choices: [Choice(value: "", label: L("No", "Off")), Choice(value: "1", label: L("Al massimo 1 di fila", "At most 1 in a row")),
                           Choice(value: "2", label: L("Al massimo 2 di fila", "At most 2 in a row"))],
                 fallback: ""),
+        Setting(key: "PES6_HZ", title: L("Frequenza del gioco", "Game refresh rate"),
+                note: L("Auto sceglie 60 Hz se lo schermo è a 60 Hz, altrimenti 50 Hz. Puoi cambiare modalità nel menu iniziale del gioco. Se salti l’introduzione, il gioco parte con la frequenza scelta qui.",
+                        "Auto selects 60 Hz on a 60 Hz display and 50 Hz otherwise. You can change modes in the game's startup menu. Skipping the intro accepts this choice."),
+                choices: [Choice(value: "", label: L("Profilo", "Profile")),
+                          Choice(value: "50", label: "50 Hz"), Choice(value: "60", label: "60 Hz"), Choice(value: "auto", label: "Auto")],
+                fallback: ""),
         Setting(key: "PES6_FRAME_INTERVAL_MAX", title: L("Immagini al secondo in partita", "Match frame rate"),
-                note: L("Sperimentale: 50/60 immagini al secondo invece di 25/30, stessa velocità di gioco. Solo se il Mac regge, altrimenti la partita va al rallentatore.",
-                        "Experimental: 50/60 images per second instead of 25/30, same game speed. Only if the Mac keeps up, otherwise the match runs in slow motion."),
-                choices: [Choice(value: "", label: L("25/30 (console)", "25/30 (console)")), Choice(value: "1", label: L("50/60 sperim.", "50/60 exper."))],
+                note: L("Auto mantiene il ritmo originale a 50 Hz e disegna ogni fotogramma a 60 Hz. Scegli «Console» se il Mac fatica a mantenere la velocità.",
+                        "Auto keeps the original interval at 50 Hz and draws every frame at 60 Hz. Choose Console if your Mac struggles to keep up."),
+                choices: [Choice(value: "", label: "Auto"), Choice(value: "2", label: "25/30 (Console)"),
+                          Choice(value: "1", label: "50/60")],
                 fallback: ""),
         Setting(key: "PES6_CAM", title: L("Telecamera della partita", "Match camera"),
                 note: L("«Dal menu del gioco» = la telecamera che scegli in partita (Pausa → Camera Type), dove ci sono anche le nostre «Super wide», «Close behind» e «First person». Le altre voci qui la impongono in ogni partita e il menu non la cambia più. «Super larga» = la telecamera del gioco un po' più alta e lontana, con un campo visivo più ampio: circa il doppio del campo, in stile televisivo. «Dietro il giocatore» = alle spalle del giocatore che controlli, come nei giochi in terza persona: la levetta destra la gira attorno a lui (destra/sinistra) e la avvicina o allontana (su = più vicina e bassa, giù = più lontana e alta, fino a 15 m); lasciata ferma per un secondo e mezzo, la camera torna da sola dietro la tua corsa, verso la palla quando stai fermo, e si gira verso la palla se resta fuori schermo. «Prima persona» = dagli occhi del giocatore che controlli: la vista segue la direzione in cui corre, con calma; la levetta destra guarda attorno. Con tutte e due la levetta sinistra in su = avanti sullo schermo (vedi Controlli). Replay, primi piani e scene restano del gioco. Regolazioni in settings.txt (PES6_CAM_DIST, PES6_CAM_P3_ZOOM_MIN/_MAX, PES6_CAM_P3_FOLLOW_DELAY, PES6_CAM_P3_*, PES6_CAM_P1_*).",
@@ -159,14 +197,14 @@ let catalogue: [Section] = [
                         "In the match the scene is drawn directly at the window's resolution (up to 1440 lines) with anti-aliasing, no longer in the PS2's buffers. Pictures with effects we cannot redo yet (light glares) stay as before. Needs \"Redrawn players: whole scene\", \"HUD at screen resolution\" and \"In-between frames\" or \"Low latency\". Costs a few ms of GPU per picture."),
                 choices: [Choice(value: "", label: L("No", "Off")), Choice(value: "1", label: L("Sì", "On"))],
                 fallback: ""),
-        Setting(key: "PES6_WIDE", title: L("Partita in 16:9 (sperimentale)", "Match in 16:9 (experimental)"),
-                note: L("In partita la visuale si allarga ai lati (campo più largo, non stirato) e l'HUD resta agli angoli. Menu e immagini che usano ancora i buffer della PS2 restano in 4:3. Richiede «Partita alla risoluzione dello schermo».",
-                        "In the match the view widens at the sides (a wider field of view, not stretched) and the HUD stays in the corners. Menus and pictures still using the PS2's buffers stay 4:3. Needs \"Match at screen resolution\"."),
+        Setting(key: "PES6_WIDE", title: L("Partita larga (sperimentale)", "Widescreen match (experimental)"),
+                note: L("Allarga la visuale ai lati del campo. Richiede «Partita alla risoluzione dello schermo». I menu originali restano in 4:3. Premi ⌘F o F11 per entrare e uscire dallo schermo intero.",
+                        "See more of the pitch on both sides. Requires \"Match at screen resolution\". Original menus stay in 4:3. Press ⌘F or F11 to enter or exit full screen."),
                 choices: [Choice(value: "", label: L("No", "Off")), Choice(value: "1", label: L("Sì", "On"))],
                 fallback: ""),
         Setting(key: "PES6_WIDE_ASPECT", title: L("Formato della partita larga", "Wide match format"),
-                note: L("Con «Partita in 16:9»: la forma dell'immagine. «Schermo» prende quella dello schermo principale all'avvio (per esempio 16:10 sul MacBook); 16:9 per un monitor o un televisore 16:9.",
-                        "With \"Match in 16:9\": the picture's shape. \"Screen\" takes the main display's at start (for example 16:10 on a MacBook); 16:9 for a 16:9 monitor or TV."),
+                note: L("La finestra si apre nel formato scelto. «Schermo» usa le proporzioni dello schermo principale all'avvio. Se ridimensioni la finestra, le bande nere mantengono le proporzioni della partita.",
+                        "The window opens in the selected format. \"Screen\" uses the main display’s aspect ratio at startup. Black bars preserve the match proportions when you resize the window."),
                 choices: [Choice(value: "", label: L("16:9", "16:9")), Choice(value: "16:10", label: L("16:10", "16:10")), Choice(value: "auto", label: L("Schermo", "Screen"))],
                 fallback: ""),
         Setting(key: "PES6_OT_MAXH", title: L("Risoluzione della partita", "Match resolution"),
@@ -194,9 +232,9 @@ let catalogue: [Section] = [
                         "Each game picture goes to the screen as soon as it is drawn, at the screen's refresh rate, instead of waiting for the window's 60 Hz loop: about 12 ms from the drawn picture to the screen instead of about 35. With \"In-between frames\" on, that one applies (smoother, about 9 ms more delay)."),
                 choices: [Choice(value: "", label: L("No", "Off")), Choice(value: "1", label: L("Sì", "On"))],
                 fallback: ""),
-        Setting(key: "PES6_INTERP", title: L("Immagini intermedie (144 Hz)", "In-between frames (144 Hz)"),
-                note: L("Sperimentale. Il gioco va a 50 immagini al secondo; questa opzione disegna le immagini in mezzo alla frequenza dello schermo (per esempio 144 Hz) muovendo giocatori, palla e telecamera tra un'immagine e l'altra: movimento molto più fluido, con circa 5 ms di ritardo in più in media. Accende da sola il disegno diretto su GPU. Consigliata a 1× o 2×: a 3× il Mac non ha margine e l'opzione si sospende da sola quando la partita rallenta. Su uno schermo a 60 Hz serve a poco.",
-                        "Experimental. The game runs at 50 pictures per second; this draws the pictures in between at the screen's refresh rate (for example 144 Hz), moving players, ball and camera between one picture and the next: much smoother motion, with about 5 ms more delay on average. Turns direct GPU drawing on by itself. Recommended at 1× or 2×: at 3× the Mac has no headroom and the option suspends itself when the match slows down. On a 60 Hz screen it does little."),
+        Setting(key: "PES6_INTERP", title: L("Immagini intermedie", "In-between frames"),
+                note: L("Interpola giocatori, palla e telecamera alla frequenza dello schermo. Utile per giocare a 50 Hz su uno schermo a 60 Hz. A 60 Hz nativi sullo stesso schermo consigliamo di lasciarla spenta. Ha precedenza su «Bassa latenza» e può sospendersi se la GPU è sovraccarica.",
+                        "Interpolates players, ball and camera at the display refresh rate. Useful for 50 Hz play on a 60 Hz screen. Leave it off for native 60 Hz on that screen. Takes priority over Low latency and can pause under GPU load."),
                 choices: [Choice(value: "", label: L("No", "Off")), Choice(value: "1", label: L("Sì", "On"))],
                 fallback: ""),
         Setting(key: "PS2X_VU1_MODE", title: L("VU1 veloce", "Fast VU1"),
@@ -205,6 +243,7 @@ let catalogue: [Section] = [
                 choices: [Choice(value: "fast", label: L("Veloce", "Fast")), Choice(value: "accurate", label: L("Accurata", "Accurate"))],
                 fallback: "fast"),
     ]),
+    Section(title: L("Profilo Turbo", "Turbo profile"), symbol: "bolt.fill", settings: turboSettings),
     Section(title: "Audio", symbol: "speaker.wave.2", settings: [
         Setting(key: "PS2X_AUDIO", title: L("Suono", "Sound"),
                 note: L("Spento = nessuna emulazione del chip audio (un po' meno lavoro per il Mac).",
@@ -224,8 +263,8 @@ let catalogue: [Section] = [
                 choices: [Choice(value: "", label: L("No", "Off")), Choice(value: "1", label: L("Sì", "On"))],
                 fallback: ""),
         Setting(key: "PES6_SKIP_INTRO", title: L("Salta l'introduzione", "Skip the intro"),
-                note: L("Risponde da solo alla finestra PAL 50/60 Hz con «Start Game» (PAL 50 Hz) e accorcia i loghi KONAMI e JFA. «Fino al menu» preme anche il tasto nella schermata del titolo. Il caricamento della memory card resta.",
-                        "Answers the PAL 50/60 Hz dialog with \"Start Game\" (PAL 50 Hz) by itself and cuts the KONAMI and JFA logos short. \"To the menu\" also presses the button on the title screen. The memory card loading stays."),
+                note: L("Risponde da solo alla finestra PAL 50/60 Hz con «Start Game» alla frequenza selezionata e accorcia i loghi KONAMI e JFA. «Fino al menu» preme anche il tasto nella schermata del titolo. Il caricamento della memory card resta.",
+                        "Answers the PAL 50/60 Hz dialog with \"Start Game\" at the selected rate by itself and cuts the KONAMI and JFA logos short. \"To the menu\" also presses the button on the title screen. The memory card loading stays."),
                 choices: [Choice(value: "", label: L("No", "Off")), Choice(value: "1", label: L("Fino al titolo", "To the title")),
                           Choice(value: "title", label: L("Fino al menu", "To the menu"))],
                 fallback: ""),
@@ -268,45 +307,121 @@ let catalogue: [Section] = [
 
 let askKey = "PES6_CONFIG_PANEL"   // PES6_CONFIG_PANEL=0: do not show the panel (Option at start shows it again)
 let managedMarker = "# -- settings panel (pes6-config) --"
+let presetMarker = "# pes6-config preset = "
+let managedKeys = Set(catalogue.flatMap { $0.settings.map(\.key) } + [askKey])
 
 // MARK: - Settings file
 
 struct SettingsFile {
     let url: URL
-    var lines: [String] = []
+    var lines: [String]
+
+    init(url: URL, text: String) {
+        self.url = url
+        lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        if lines.last == "" { lines.removeLast() }
+    }
 
     init(url: URL) {
-        self.url = url
-        if let text = try? String(contentsOf: url, encoding: .utf8) {
-            lines = text.components(separatedBy: "\n")
-            if lines.last == "" { lines.removeLast() }
-        }
+        self.init(url: url, text: (try? String(contentsOf: url, encoding: .utf8)) ?? "")
+    }
+
+    // Same grammar and first-assignment precedence as launcher.sh. Values may contain '='.
+    static func key(_ line: String) -> String? {
+        guard let eq = line.firstIndex(of: "=") else { return nil }
+        let key = String(line[..<eq])
+        guard key.range(of: #"^(PS2X|PES6)_[A-Z0-9_]+\z"#, options: .regularExpression) != nil,
+              !line.contains("\0") else { return nil }
+        return key
     }
 
     func value(_ key: String) -> String? {
-        var found: String?
-        for line in lines where line.hasPrefix(key + "=") { found = String(line.dropFirst(key.count + 1)) }
-        return found
+        lines.first { $0.hasPrefix(key + "=") }.map { String($0.dropFirst(key.count + 1)) }
     }
 
-    func save(values: [String: String], ask: Bool) throws {
-        let managed = Set(catalogue.flatMap { $0.settings.map(\.key) } + [askKey])
+    // Preserve the user's comments, but replace *all* options, even those without a picker.
+    func applying(_ preset: SettingsFile) -> SettingsFile {
+        var result = self
+        result.lines.removeAll { Self.key($0) != nil }
+        result.lines += preset.lines.filter { Self.key($0) != nil }
+        return result
+    }
+
+    func rendered(values: [String: String], ask: Bool, selected: String, asPreset: Bool) -> String {
         var kept = lines.filter { line in
-            if line == managedMarker { return false }
-            guard let eq = line.firstIndex(of: "=") else { return true }
-            return !managed.contains(String(line[..<eq]))
+            if let key = Self.key(line) { return !managedKeys.contains(key) }
+            return !asPreset && line != managedMarker && !line.hasPrefix(presetMarker)
         }
-        while kept.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { kept.removeLast() }
-        if !kept.isEmpty { kept.append("") }
-        kept.append(managedMarker)
-        for section in catalogue {
-            for s in section.settings {
-                if let v = values[s.key], !v.isEmpty { kept.append("\(s.key)=\(v)") }
-            }
+        if !asPreset {
+            while kept.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { kept.removeLast() }
+            if !kept.isEmpty { kept.append("") }
+            kept.append(managedMarker)
+            if !selected.isEmpty { kept.append(presetMarker + selected) }
+        }
+        for s in catalogue.flatMap(\.settings) {
+            if let v = values[s.key], !v.isEmpty { kept.append("\(s.key)=\(v)") }
         }
         if !ask { kept.append("\(askKey)=0") }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try (kept.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+        return kept.joined(separator: "\n") + "\n"
+    }
+}
+
+// MARK: - Presets next to the active settings file (also works with private test directories)
+
+struct PresetStore {
+    let directory: URL
+    private let fm = FileManager.default
+
+    init(settings: URL) {
+        directory = settings.deletingLastPathComponent().appendingPathComponent("presets", isDirectory: true)
+    }
+
+    static func valid(_ name: String) -> Bool {
+        !name.isEmpty && name == name.trimmingCharacters(in: .whitespacesAndNewlines) &&
+        !name.hasPrefix(".") && !name.contains("/") && name.rangeOfCharacter(from: .controlCharacters) == nil &&
+        name.utf8.count <= 251
+    }
+
+    private func check(_ url: URL, type: FileAttributeType) throws {
+        guard try fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType == type else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
+    }
+
+    private func url(_ name: String) throws -> URL {
+        guard Self.valid(name) else { throw CocoaError(.fileWriteInvalidFileName) }
+        try check(directory, type: .typeDirectory)
+        return directory.appendingPathComponent(name + ".txt")
+    }
+
+    func names() throws -> [String] {
+        if !fm.fileExists(atPath: directory.path) { return [] }
+        try check(directory, type: .typeDirectory)
+        return try fm.contentsOfDirectory(atPath: directory.path).compactMap { file -> String? in
+            guard file.hasSuffix(".txt") else { return nil }
+            let name = String(file.dropLast(4))
+            guard let path = try? url(name), (try? check(path, type: .typeRegular)) != nil else { return nil }
+            return name
+        }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func read(_ name: String) throws -> SettingsFile {
+        let path = try url(name)
+        try check(path, type: .typeRegular)
+        return SettingsFile(url: path, text: try String(contentsOf: path, encoding: .utf8))
+    }
+
+    func write(_ text: String, named name: String, replace: Bool) throws {
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = try url(name)
+        if replace { try check(path, type: .typeRegular) }
+        try Data(text.utf8).write(to: path, options: replace ? .atomic : .withoutOverwriting)
+    }
+
+    func delete(_ name: String) throws {
+        let path = try url(name)
+        try check(path, type: .typeRegular)
+        try fm.removeItem(at: path)
     }
 }
 
@@ -316,35 +431,93 @@ final class Model: ObservableObject {
     @Published var values: [String: String] = [:]
     @Published var dontAsk = false
     @Published var error: String?
-    var extra: [String: Choice] = [:]   // a value the file has that is not in the catalogue: kept and shown as is
-    var file: SettingsFile
+    @Published private(set) var names: [String] = []
+    @Published private(set) var selected = ""
+    var extra: [String: Choice] = [:]   // a value outside the catalogue, shown as is
+    let original: SettingsFile
+    private var file: SettingsFile
+    private let presets: PresetStore
+    let profile: SettingsFile?
     let environment = ProcessInfo.processInfo.environment
 
-    init(file: SettingsFile) {
+    init(file: SettingsFile, profile: SettingsFile? = nil) {
+        original = file
         self.file = file
-        load()
-        dontAsk = file.value(askKey) == "0"
+        self.profile = profile
+        presets = PresetStore(settings: file.url)
+        do { names = try presets.names() } catch { self.error = error.localizedDescription }
+        // Restore the selection, but keep the edits from the last game until an explicit reload.
+        let last = file.lines.first { $0.hasPrefix(presetMarker) }.map { String($0.dropFirst(presetMarker.count)) }
+        load(file, name: last.flatMap { names.contains($0) ? $0 : nil } ?? "")
     }
 
-    func load() {
+    private func load(_ source: SettingsFile, name: String) {
+        file = source
+        selected = name
+        dontAsk = source.value(askKey) == "0"
+        extra.removeAll()
+        var loaded: [String: String] = [:]
         for s in catalogue.flatMap(\.settings) {
-            let v = file.value(s.key) ?? s.fallback
+            let v = source.value(s.key) ?? s.fallback
             if !s.choices.contains(where: { $0.value == v }) { extra[s.key] = Choice(value: v, label: v) }
-            values[s.key] = v
+            loaded[s.key] = v
         }
+        values = loaded
+    }
+
+    func select(_ name: String) throws {
+        let source = name.isEmpty ? original : original.applying(try presets.read(name))
+        load(source, name: name)
+        error = nil
+    }
+
+    func savePreset(_ name: String, replace: Bool = false) throws {
+        let text = file.rendered(values: values, ask: !dontAsk, selected: "", asPreset: true)
+        try presets.write(text, named: name, replace: replace)
+        names = try presets.names()
+        selected = name
+        error = nil
+    }
+
+    func deletePreset() throws {
+        try presets.delete(selected)
+        selected = ""
+        names = try presets.names()
+        error = nil
     }
 
     func resetDefaults() {
+        selected = ""
         for s in catalogue.flatMap(\.settings) { values[s.key] = s.fallback }
+    }
+
+    func choiceLabel(_ choice: Choice, for setting: Setting) -> String {
+        guard choice.value.isEmpty else { return choice.label }
+        if setting.key == "PES6_HZ" {
+            let hz = environment["PES6_HZ_DEFAULT"] ?? file.value("PES6_HZ_DEFAULT") ?? profile?.value("PES6_HZ_DEFAULT") ?? "50"
+            return "\(choice.label) (\(hz) Hz)"
+        }
+        if turboSettings.contains(where: { $0.key == setting.key }) {
+            let v = profile?.value(setting.key) ?? "0"
+            let label = setting.choices.first { $0.value == v }?.label ?? v
+            return "\(choice.label) (\(label))"
+        }
+        return choice.label
     }
 
     func binding(_ key: String) -> Binding<String> {
         Binding(get: { self.values[key] ?? "" }, set: { self.values[key] = $0 })
     }
 
+    func saveSettings() throws {
+        let text = file.rendered(values: values, ask: !dontAsk, selected: selected, asPreset: false)
+        try FileManager.default.createDirectory(at: file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: file.url, atomically: true, encoding: .utf8)
+    }
+
     func play() {
         do {
-            try file.save(values: values, ask: !dontAsk)
+            try saveSettings()
             exit(0)
         } catch {
             self.error = L("Non riesco a salvare \(file.url.path): \(error.localizedDescription)",
@@ -389,16 +562,106 @@ struct SettingRow: View {
                                   set: { b.wrappedValue = $0 == Self.defaultTag ? "" : $0 })
         let p = Picker("", selection: sel) {
             ForEach(setting.choices + (model.extra[setting.key].map { [$0] } ?? []), id: \.self) { c in
-                Text(c.label).tag(c.value.isEmpty ? Self.defaultTag : c.value)
+                Text(model.choiceLabel(c, for: setting)).tag(c.value.isEmpty ? Self.defaultTag : c.value)
             }
         }
         .labelsHidden()
-        let total = setting.choices.reduce(0) { $0 + $1.label.count }
-        if setting.choices.count > 3 || total > 26 {
+        let total = setting.choices.reduce(0) { $0 + model.choiceLabel($1, for: setting).count }
+        if model.extra[setting.key] != nil || setting.choices.count > 3 || total > 26 {
             p.pickerStyle(.menu).frame(width: 200)
         } else {
             p.pickerStyle(.segmented).fixedSize()
         }
+    }
+}
+
+struct SavePresetView: View {
+    @ObservedObject var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    @State private var input = ""
+    @State private var confirmReplace = false
+    @State private var error: String?
+    private var name: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func save(replace: Bool) {
+        do {
+            try model.savePreset(name, replace: replace)
+            dismiss()
+        } catch CocoaError.fileWriteFileExists where !replace {
+            confirmReplace = true
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L("Salva come preset", "Save as preset")).font(.headline)
+            TextField(L("Nome del preset", "Preset name"), text: $input)
+                .focused($focused)
+                .onAppear { focused = true }
+            if !input.isEmpty && !PresetStore.valid(name) {
+                Text(L("Scegli un nome breve, senza / e senza punto iniziale.",
+                       "Choose a short name without / or a leading dot.")).foregroundStyle(.secondary)
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button(L("Annulla", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L("Salva", "Save")) { save(replace: false) }
+                    .disabled(!PresetStore.valid(name))
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22).frame(width: 380)
+        .alert(L("Sostituire «\(name)»?", "Replace “\(name)”?"), isPresented: $confirmReplace) {
+            Button(L("Annulla", "Cancel"), role: .cancel) {}
+            Button(L("Sostituisci", "Replace"), role: .destructive) { save(replace: true) }
+        }
+    }
+}
+
+struct PresetBar: View {
+    @ObservedObject var model: Model
+    @State private var saving = false
+    @State private var deleting = false
+
+    private func select(_ name: String) {
+        do { try model.select(name) } catch { model.error = error.localizedDescription }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            // "/" is not a valid filename. An empty tag is unreliable with a macOS pop-up.
+            Picker("Preset", selection: Binding(
+                get: { model.selected.isEmpty ? "/" : model.selected },
+                set: { select($0 == "/" ? "" : $0) }
+            )) {
+                Text(L("Impostazioni iniziali", "Settings at launch")).tag("/")
+                if !model.names.isEmpty { Divider() }
+                ForEach(model.names, id: \.self) { name in Text(verbatim: name).tag(name) }
+            }
+            .pickerStyle(.menu).lineLimit(1).truncationMode(.middle)
+            Button { select(model.selected) } label: {
+                Label(L("Ricarica", "Reload"), systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+            }
+            .help(L("Ricarica i valori salvati", "Reload saved values"))
+            Button(L("Salva come preset…", "Save as preset…")) { saving = true }
+                .sheet(isPresented: $saving) { SavePresetView(model: model) }
+            Button { deleting = true } label: {
+                Label(L("Elimina preset…", "Delete preset…"), systemImage: "trash").labelStyle(.iconOnly)
+            }
+            .help(L("Elimina preset…", "Delete preset…"))
+            .disabled(model.selected.isEmpty)
+            .alert(L("Eliminare «\(model.selected)»?", "Delete “\(model.selected)”?"), isPresented: $deleting) {
+                Button(L("Annulla", "Cancel"), role: .cancel) {}
+                Button(L("Elimina", "Delete"), role: .destructive) {
+                    do { try model.deletePreset() } catch { model.error = error.localizedDescription }
+                }
+            }
+        }
+        .padding(.horizontal, 22).padding(.bottom, 14)
     }
 }
 
@@ -424,6 +687,7 @@ struct PanelView: View {
             }
             .padding(.horizontal, 22).padding(.top, 18).padding(.bottom, 12)
 
+            PresetBar(model: model)
             Divider()
 
             ScrollView {
@@ -478,7 +742,7 @@ struct PanelView: View {
             }
             .padding(.horizontal, 22).padding(.vertical, 14)
         }
-        .frame(width: 720, height: 820)
+        .frame(width: 720, height: min(820, (NSScreen.main?.visibleFrame.height ?? 860) - 40))
     }
 }
 
@@ -496,7 +760,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let host = NSHostingView(rootView: PanelView(model: model))
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 820),
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = L("PES 6 — Impostazioni", "PES 6 — Settings")
         window.contentView = host
@@ -522,10 +786,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) { exit(1) }
 }
 
+#if !PANEL_TESTS
 @main
 struct Main {
     static func main() {
         var settingsPath: String?
+        var profile: SettingsFile?
         var force = false
         var snapshot: String?
         var saveOnly = false
@@ -533,11 +799,14 @@ struct Main {
         while let a = args.next() {
             switch a {
             case "--settings": settingsPath = args.next()
+            case "--profile":
+                guard let path = args.next() else { exit(2) }
+                profile = SettingsFile(url: URL(fileURLWithPath: path))
             case "--force": force = true
             case "--save": saveOnly = true
             case "--snapshot": snapshot = args.next(); force = true
             default:
-                FileHandle.standardError.write("usage: pes6-config --settings <file> [--force] [--snapshot <png>] [--save]\n".data(using: .utf8)!)
+                FileHandle.standardError.write("usage: pes6-config --settings <file> [--profile <file>] [--force] [--snapshot <png>] [--save]\n".data(using: .utf8)!)
                 exit(2)
             }
         }
@@ -551,8 +820,8 @@ struct Main {
         }
 
         if saveOnly {   // no window: rewrite the file with its own values (tests, scripts)
-            let m = Model(file: file)
-            do { try file.save(values: m.values, ask: !m.dontAsk); exit(0) } catch { exit(2) }
+            let m = Model(file: file, profile: profile)
+            do { try m.saveSettings(); exit(0) } catch { exit(2) }
         }
         let optionHeld = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)
         let skip = file.value(askKey) == "0" || ProcessInfo.processInfo.environment[askKey] == "0"
@@ -560,8 +829,9 @@ struct Main {
 
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-        let delegate = AppDelegate(model: Model(file: file), snapshot: snapshot)
+        let delegate = AppDelegate(model: Model(file: file, profile: profile), snapshot: snapshot)
         app.delegate = delegate
         app.run()
     }
 }
+#endif

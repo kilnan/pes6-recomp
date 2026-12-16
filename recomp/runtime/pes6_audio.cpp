@@ -4,11 +4,12 @@
 //  - WAV file (PS2X_WAV_OUT): every sample as produced, so a headless run can be checked without speakers.
 //  - Speakers (window build): an SPSC ring buffer read by raylib's audio thread. Guest time and the host clock
 //    drift and jitter (frames take uneven time, the IOP runs in batches), so the reader keeps ~PS2X_AUDIO_LATENCY_MS
-//    (default 100 ms) queued by resampling within +-2 % (inaudible as pitch). If the game runs slower than real time
+//    (default 100 ms PAL, 180 ms NTSC) queued by resampling within +-2 % (inaudible as pitch). If the game runs slower than real time
 //    for a while the buffer empties: the output fades out over 2.7 ms, waits until the buffer holds the target
 //    again and fades back in (short gaps instead of continuous crackle). If the guest produced a burst (after a
 //    stall), anything over 4x the target is dropped.
 #include "pes6_audio.h"
+#include "pes6_video.h"
 
 #if __has_include("ps2x/iop/spu2_output.h")
 #include "ps2x/iop/spu2_output.h"
@@ -25,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace
@@ -41,11 +43,12 @@ namespace
         uint64_t wavHeaderAt = 0;
         // speakers
         bool speakers = false;
+        std::thread discard;
+        std::atomic<bool> stop{false};
         AudioStream stream{};
         std::vector<int16_t> ring = std::vector<int16_t>(kRingFrames * 2u);
         std::atomic<uint64_t> writePos{0};
         std::atomic<uint64_t> readPos{0};
-        uint64_t targetFrames = kRate / 10u;
         // reader state (audio thread only)
         double frac = 0.0;
         double ratio = 1.0;
@@ -110,7 +113,7 @@ namespace
                      "dropped=%llu frames, queued=%.0f ms, wav=%.1f s\n",
                      when, guest, wall, wall > 0 ? 100.0 * guest / wall : 0.0, o.speakers ? 1 : 0,
                      static_cast<unsigned long long>(o.underruns.load()), static_cast<unsigned long long>(o.dropped.load()),
-                     1000.0 * static_cast<double>(o.speakers ? fill : 0u) / kRate, static_cast<double>(o.wavFrames) / kRate);
+                     1000.0 * static_cast<double>(fill) / kRate, static_cast<double>(o.wavFrames) / kRate);
     }
 
     std::atomic<bool> g_muted{false};
@@ -139,7 +142,7 @@ namespace
                 writeWavHeader(o.wav, o.wavFrames / kRate * kRate);
             }
         }
-        if (o.speakers && !g_muted.load(std::memory_order_relaxed))
+        if ((o.speakers || o.discard.joinable()) && !g_muted.load(std::memory_order_relaxed))
         {
             const uint64_t w = o.writePos.load(std::memory_order_relaxed);
             const uint64_t r = o.readPos.load(std::memory_order_acquire);
@@ -170,17 +173,25 @@ namespace
         int16_t *out = static_cast<int16_t *>(buffer);
         const uint64_t w = o.writePos.load(std::memory_order_acquire);
         uint64_t r = o.readPos.load(std::memory_order_relaxed);
-        uint64_t fill = w - r;
-        if (fill > o.targetFrames * 4u)
+        // An intentional gap (load turbo or movie preparation) is a stream
+        // boundary. Fade out now, discard stale sound and prime on resume.
+        if (g_muted.load(std::memory_order_acquire))
         {
-            const uint64_t skip = fill - o.targetFrames * 2u;
+            o.playing = false;
+            r = w;
+        }
+        const uint64_t targetFrames = pes6::audioLatencyMs() * kRate / 1000u;
+        uint64_t fill = w - r;
+        if (fill > targetFrames * 4u)
+        {
+            const uint64_t skip = fill - targetFrames * 2u;
             r += skip;
             fill -= skip;
             o.dropped.fetch_add(skip, std::memory_order_relaxed);
         }
         if (o.playing)
         {
-            double error = (static_cast<double>(fill) - static_cast<double>(o.targetFrames)) / static_cast<double>(o.targetFrames);
+            double error = (static_cast<double>(fill) - static_cast<double>(targetFrames)) / static_cast<double>(targetFrames);
             error = error < -1.0 ? -1.0 : (error > 1.0 ? 1.0 : error);
             const double target = 1.0 + 0.02 * error;
             o.ratio += (target - o.ratio) * 0.1;
@@ -188,7 +199,7 @@ namespace
         for (unsigned int i = 0; i < frames; ++i)
         {
             float l = 0.0f, rr = 0.0f;
-            if (!o.playing && (w - r) >= o.targetFrames)
+            if (!o.playing && (w - r) >= targetFrames)
             {
                 o.playing = true;
                 o.frac = 0.0;
@@ -252,6 +263,18 @@ void pes6WebAudioPull(int16_t *out, unsigned int frames)
 
 namespace pes6
 {
+    unsigned audioLatencyMs()
+    {
+        static const unsigned overrideMs = [] {
+            const char *ms = std::getenv("PS2X_AUDIO_LATENCY_MS");
+            const int n = ms ? std::atoi(ms) : 0;
+            return n >= 20 && n <= 1000 ? unsigned(n) : 0u;
+        }();
+        // Keep enough PCM for the heavier post-goal cuts at native 60.
+        // SetGsCrt can still change modes after the stream opens.
+        return overrideMs ? overrideMs : (ps2xVideo60Hz() ? 180u : 100u);
+    }
+
     void installAudio()
     {
 #if PES6_HAVE_SPU2
@@ -263,12 +286,7 @@ namespace pes6
         g_out = new Output();
         Output &o = *g_out;
         o.start = std::chrono::steady_clock::now();
-        if (const char *ms = std::getenv("PS2X_AUDIO_LATENCY_MS"))
-        {
-            const int value = std::atoi(ms);
-            if (value >= 20 && value <= 1000)
-                o.targetFrames = static_cast<uint64_t>(value) * kRate / 1000u;
-        }
+        const unsigned initialMs = audioLatencyMs(); // cache any user override before starting the callback
         if (const char *path = std::getenv("PS2X_WAV_OUT"); path != nullptr && *path != '\0')
         {
             o.wav = std::fopen(path, "wb");
@@ -277,6 +295,30 @@ namespace pes6
             std::fprintf(stderr, "[audio] WAV output %s: %s\n", path, o.wav ? "open" : "FAILED");
         }
         const bool headless = std::getenv("PS2X_HEADLESS") != nullptr;
+#ifndef __EMSCRIPTEN__
+        // Test the actual speaker ring, resampler and underrun path silently.
+        if (const char *v = std::getenv("PES6_AUDIO_NULL"); headless && v && !std::strcmp(v, "1"))
+        {
+            std::fprintf(stderr, "[audio] silent 48 kHz callback (PES6_AUDIO_NULL)\n");
+            o.discard = std::thread([&o] {
+                constexpr unsigned frames = kRate / 100u;
+                int16_t block[frames * 2u];
+                auto next = std::chrono::steady_clock::now();
+                while (!o.stop.load(std::memory_order_relaxed))
+                {
+                    speakerCallback(block, frames);
+                    next += std::chrono::milliseconds(10);
+                    std::this_thread::sleep_until(next);
+                }
+            });
+            // A headless vblank limit exits directly after joining the EE.
+            // Include the last partial reporting period in the test result.
+            std::atexit([] {
+                if (g_out && g_out->discard.joinable())
+                    shutdownAudio();
+            });
+        }
+#endif
 #ifdef __EMSCRIPTEN__
         // web build, browser page (web/harness/web_main.cpp): no raylib device; the page's audio pump calls
         // pes6WebAudioPull (the speaker callback) from its own thread and feeds an AudioWorklet
@@ -296,8 +338,8 @@ namespace pes6
                 PlayAudioStream(o.stream);
             }
         }
-        std::fprintf(stderr, "[audio] SPU2 on, speakers=%d, target latency %llu ms\n", o.speakers ? 1 : 0,
-                     static_cast<unsigned long long>(o.targetFrames * 1000u / kRate));
+        std::fprintf(stderr, "[audio] SPU2 on, speakers=%d, initial target latency %u ms\n", o.speakers ? 1 : 0,
+                     initialMs);
         ps2x_spu2_set_sink(sink, nullptr);
 #else
         std::fprintf(stderr, "[audio] this runtime has no SPU2 emulation (ps2recomp-audio.patch not applied)\n");
@@ -311,7 +353,7 @@ namespace pes6
 
     void setAudioMuted(bool muted)
     {
-        g_muted.store(muted, std::memory_order_relaxed);
+        g_muted.store(muted, std::memory_order_release);
     }
 
     void shutdownAudio()
@@ -320,6 +362,11 @@ namespace pes6
         if (g_out == nullptr)
             return;
         ps2x_spu2_set_sink(nullptr, nullptr);
+        if (g_out->discard.joinable())
+        {
+            g_out->stop.store(true, std::memory_order_relaxed);
+            g_out->discard.join();
+        }
         report("end");
         if (g_out->wav != nullptr)
         {

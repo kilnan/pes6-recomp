@@ -40,7 +40,7 @@ namespace pes6
         uint8_t  shirt;      // shirt number (squad record +0x10, plus 1)
         uint16_t dbId;       // player id in the option-file database (squad record +0x46)
         Vec3     pos;        // +0xE0 (game units)
-        Vec3     vel;        // game units per 50 Hz tick, from speed (+0x1C, 1/256 unit, x dt 1.2) and direction (+0x28)
+        Vec3     vel;        // game units per tick, from speed (+0x1C), direction (+0x28) and dt (1.2 PAL, 1.0 NTSC)
         uint16_t moveDir;    // +0x28, 0x10000 = full turn, angle = atan2(-dz, dx)
         uint16_t heading;    // +0x26
         int32_t  speed;      // +0x1C, 1/256 unit per tick (before the 1.2 PAL step factor)

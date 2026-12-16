@@ -1,11 +1,11 @@
 #!/bin/sh
 # PES 6.app launcher, copied into the app as Contents/MacOS/PES6 by recomp/app/build_app.py.
-# The same settings as recomp/play.sh: window, gamepad or keyboard, PAL 50 Hz, real-time pacing, GS on the GPU (Metal),
+# The same settings as recomp/play.sh: window, gamepad or keyboard, game-selected video rate, real-time pacing, GS on the GPU (Metal),
 # VU1 microcode compiled ahead of time when the app has it, sound.
 #   memory card:  ~/Library/Application Support/PES6 Recomp/mc0/
 #   settings:     ~/Library/Application Support/PES6 Recomp/settings.txt (NAME=value lines, PS2X_* and PES6_* only)
 #   log:          ~/Library/Logs/PES6 Recomp/play.log (the run before: play.previous.log)
-# Variables already set in the environment (when started from a terminal) win over settings.txt and the defaults.
+# Terminal variables win over settings.txt, then the optional bundle profile, then the defaults below.
 # Settings panel (Contents/MacOS/pes6-config, from recomp/app/config_panel.swift): shown before the game, writes its
 # choices into settings.txt. Not shown when settings.txt says PES6_CONFIG_PANEL=0 ("don't ask again"); hold Option
 # while the app starts, or run  open "PES 6.app" --args --config,  to show it again. --no-config skips it.
@@ -31,6 +31,8 @@ if [ ! -f "$SUP/settings.txt" ]; then
 # PES 6 settings: one NAME=value per line, no quotes; remove the "# " in front of a line to use it.
 # Volume, 0 to 1:
 # PS2X_AUDIO_VOLUME=0.7
+# Initial video mode (50, 60 or auto). The game's own dialog can change it:
+# PES6_HZ=auto
 # No sound at all:
 # PS2X_AUDIO=0
 # Stick dead zone (default 0.12):
@@ -44,27 +46,36 @@ if [ ! -f "$SUP/settings.txt" ]; then
 EOF
 fi
 PANEL="$APP/Contents/MacOS/pes6-config"
+PROFILE="$RES/profile.txt"
 if [ -x "$PANEL" ] && [ "$1" != --no-config ]; then
-    if [ "$1" = --config ]; then "$PANEL" --settings "$SUP/settings.txt" --force; else "$PANEL" --settings "$SUP/settings.txt"; fi
+    if [ "$1" = --config ]; then set -- --force; else set --; fi
+    if [ -f "$PROFILE" ]; then set -- "$@" --profile "$PROFILE"; fi
+    "$PANEL" --settings "$SUP/settings.txt" "$@"
     case $? in
     0) ;;
     1) exit 0 ;;                                   # Quit in the panel: no game
     *) echo "settings panel failed; starting with settings.txt as it is" >&2 ;;
     esac
 fi
-# settings.txt: only PS2X_*/PES6_* names, never evaluated as shell code; the environment wins
-while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in
-    PS2X_*=* | PES6_*=*)
-        k="${line%%=*}"; v="${line#*=}"
-        case "$k" in *[!A-Z0-9_]*) continue ;; esac
-        eval "[ -n \"\${$k+set}\" ]" || export "$k=$v"
-        ;;
-    esac
-done < "$SUP/settings.txt"
+# Only expand a validated variable name. Values are always literal.
+load_defaults() {
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+        PS2X_?*=* | PES6_?*=*)
+            k="${line%%=*}"; v="${line#*=}"
+            case "$k" in PS2X_|PES6_|*[!A-Z0-9_]*) continue ;; esac
+            eval "[ -n \"\${$k+set}\" ]" || export "$k=$v"
+            ;;
+        esac
+    done < "$1"
+}
+load_defaults "$SUP/settings.txt"
+if [ -f "$PROFILE" ]; then load_defaults "$PROFILE"; fi
 
 export PES6_WINDOWED=1
-export PS2X_VBLANK_HZ="${PS2X_VBLANK_HZ:-50}"
+# A bundle can supply a fallback without overriding the shared settings file.
+export PES6_HZ="${PES6_HZ:-${PES6_HZ_DEFAULT:-50}}"
+export PS2X_VBLANK_HZ="${PS2X_VBLANK_HZ:-auto}"
 export PS2X_REALTIME="${PS2X_REALTIME-1}"
 export PS2X_MC_ROOT="${PS2X_MC_ROOT:-$SUP/mc0}"
 export PS2X_GS_BACKEND="${PS2X_GS_BACKEND-metal}"

@@ -35,9 +35,9 @@
 # since session 39; bob | adaptive | blend = the old field-based ways).
 # Internal resolution (session 39): PS2X_GS_SCALE=2 recomp/play.sh renders at 2x (1024x896); 3..8 work but are too
 # slow for the match on an M3. Fast renderer (PES6_GS_RENDERER=fast, sessions 45-46): same pictures, less GPU, also at
-# PS2X_GS_SCALE=2/3; its presentation is asynchronous too (PS2X_PRESENT_SYNC=1 = synchronous). 60 Hz: choose "Set Video Mode to NTSC(60Hz)" in the game's boot dialog; the runtime
-# follows (PS2X_VBLANK_HZ=auto) and the match then draws 30 images/s instead of 25. PES6_FRAME_INTERVAL_MAX=1 draws the
-# match at every vblank (50/60 images/s, same game speed) - only if the machine keeps up, otherwise slow motion.
+# PS2X_GS_SCALE=2/3; its presentation is asynchronous too (PS2X_PRESENT_SYNC=1 = synchronous).
+# PES6_HZ=50|60|auto sets the initial video mode. The game can change it at boot.
+# NTSC draws every tick by default. PES6_FRAME_INTERVAL_MAX=2 keeps console intervals.
 # VIF1/VU1/GS on a second thread (opt-in, exact): PS2X_VU1_THREAD=1. Session-35 GPU shader: PS2X_GS_METAL_REF=1.
 # Audio (SPU2 emulation, recomp/patches/ps2recomp-audio.patch): plays through the speakers when the runtime was built
 # with that patch. PS2X_AUDIO=0 = silent (no SPU2), PS2X_AUDIO_VOLUME=0..1, PS2X_AUDIO_LATENCY_MS=100 (buffer),
@@ -86,7 +86,8 @@ HARNESS_BUILD="$ROOT/${PES6_HARNESS_BUILD:-work/harness-build}"
 (cd "$HARNESS_BUILD" && nice -n 10 ninja -j3 > build.log 2>&1) || { tail -30 "$HARNESS_BUILD/build.log"; exit 1; }
 
 export PES6_WINDOWED=1
-export PS2X_VBLANK_HZ="${PS2X_VBLANK_HZ:-auto}"     # follows the game's video mode: PAL 50 Hz, NTSC 59.94 Hz
+export PES6_HZ="${PES6_HZ:-50}"
+export PS2X_VBLANK_HZ="${PS2X_VBLANK_HZ:-auto}"     # follow SetGsCrt, including manual mode changes
 export PS2X_REALTIME=1
 # memory card 1 (card 2 = sibling mc1). The game has always used work/boot/mc0 (next to the ELF): PS2X_MC_ROOT had no
 # effect until 25 November, so that stays the default; set PS2X_MC_ROOT=<dir> to play on another card folder.
