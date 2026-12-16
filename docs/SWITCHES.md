@@ -12,7 +12,7 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 470: utente 103, prova 106, diagnostica 238, interno 12, da rimuovere 11.
+Totale 472: utente 103, prova 107, diagnostica 239, interno 12, da rimuovere 11.
 
 ## utente (103)
 
@@ -122,7 +122,7 @@ Totale 470: utente 103, prova 106, diagnostica 238, interno 12, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (106)
+## prova (107)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -198,6 +198,7 @@ Totale 470: utente 103, prova 106, diagnostica 238, interno 12, da rimuovere 11.
 | `PES6_WIDE_PLAYERS` | acceso | `=0`: il pre-test di visibilità dei giocatori resta in 4:3 (solo con PES6_WIDE_SOURCE=0). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_SOURCE` | acceso | Con PES6_WIDE: la proiezione del gioco allargata alla fonte (0x12A110, pre-partita e partita; docs/GAME_CAMERA.md §5). `=0`: la via vecchia (allargamento nel renderer e toppe del culling). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_XS` | dal formato (0.75 a 16:9) | Fattore x di allargamento della vista (test: guardare oltre i lati). | `rt/gs/hw/gs_fast_metal.mm` (+1) |
+| `PS2X_DMA_BUFFER` | spento | =1 prenota le catene DMA dalla dimensione precedente, evita azzeramenti GIF e presta le continuazioni IMAGE a coda vuota. Conserva lo snapshot DMA del worker. | `rt/ps2_vif1_async.h` |
 | `PS2X_EE_SLOW_CHECKPOINT` | spento | Torna al vecchio percorso lento dei checkpoint EE. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_EE_STARVATION_RELIEF` | spento | Esperimento: a fine time slice fa girare il miglior thread EE pronto di priorità più bassa. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_EE_TIMER_EAGER` | spento | Torna all'aggiornamento dei timer EE a ogni chiamata. | `rt/ps2_memory.cpp` (+1) |
@@ -233,7 +234,7 @@ Totale 470: utente 103, prova 106, diagnostica 238, interno 12, da rimuovere 11.
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_VIF1_DIRECT` | spento | Unisce tag e dati contigui nelle catene DMA VIF1. Invia subito i pacchetti PATH2 se l’arbitro GIF è vuoto. Mantiene la copia DMA del worker. | `rt/ps2_memory.cpp` |
 
-## diagnostica (238)
+## diagnostica (239)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -259,6 +260,7 @@ Totale 470: utente 103, prova 106, diagnostica 238, interno 12, da rimuovere 11.
 | `PES6_EDGE_WATCH` | spento | `=<dir>`: cerca picchi di sfarfallio sui bordi laterali dell'immagine, li logga e salva i primi come PNG. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_THR` | 6 | Con PES6_EDGE_WATCH: soglia di blocchi cambiati per dichiarare un picco. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_EDGE_WATCH_VB` | 0 | Con PES6_EDGE_WATCH: vblank da cui iniziare a guardare. | `rt/gs/hw/gs_fast_interp.inl` |
+| `PES6_EE_BENCH` | spento | =N stampa [ee:bench] ogni N frame della scena 8 con vblank, frame, tick, tempo CPU e su macOS istruzioni e cicli del processo e dei core ad alte prestazioni (tools/ee_bench.py). | `recomp/runtime/pes6_scene.cpp` |
 | `PES6_FILE_PROBE` | spento | `=1`: logga ogni lettura di file del gioco attraverso ADXF (apertura, settori, vblank di inizio e di fine, checksum dei dati caricati) e un riassunto all'uscita; `=2` anche ogni cambio di stato. Non cambia lo stato del gioco (docs/FILE_SERVICE_PLAN.md). | `recomp/runtime/pes6_fileprobe.cpp` |
 | `PES6_FILE_SERVICE_LOG` | spento | Con `PES6_FILE_SERVICE`: logga per ogni lettura i passaggi del server file fino al completamento, ogni lettura dal disco (sceCdRead) col passaggio e il proprietario, e gli slot ceduti agli stream. | `recomp/runtime/pes6_fileservice.cpp` |
 | `PES6_FINAL_DUMP` | spento | `=<dir>`: salva immagini di uscita final_<n>.png a mezza risoluzione (max 10 per run). | `rt/gs/hw/gs_fast_interp.inl` |

@@ -26798,7 +26798,7 @@ index 0000000..4655d5e
 +    return new MetalDevice(true);
 +}
 diff --git a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
-index c0507c7..e0e6b07 100644
+index c0507c7..6ae20b9 100644
 --- a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
 +++ b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
 @@ -1,4 +1,5 @@
@@ -26815,7 +26815,19 @@ index c0507c7..e0e6b07 100644
      if (!data || sizeBytes < 16 || !m_processFn)
          return;
  
-@@ -33,8 +35,18 @@ void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeByte
+@@ -28,13 +30,28 @@ void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeByte
+     pkt.pathId = pathId;
+     pkt.path2DirectHl = (pathId == GifPathId::Path2) && path2DirectHl;
+     pkt.path3Image = (pathId == GifPathId::Path3) && isImagePacket(data, sizeBytes);
+-    pkt.data.resize(sizeBytes);
+-    std::memcpy(pkt.data.data(), data, sizeBytes);
++    if (Vif1Async::compactBuffers())
++        pkt.data.assign(data, data + sizeBytes);
++    else
++    {
++        pkt.data.resize(sizeBytes);
++        std::memcpy(pkt.data.data(), data, sizeBytes);
++    }
      m_queue.push_back(std::move(pkt));
  }
  
@@ -26938,7 +26950,7 @@ index a8f9fa8..71603ac 100644
      {
          PixelStorageTraits<C32>::Write(PageTableC32, data, bp, bw, x, y, value);
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 37b6a4d..238d415 100644
+index 37b6a4d..11c56c4 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
 @@ -2,6 +2,61 @@
@@ -27506,15 +27518,23 @@ index 37b6a4d..238d415 100644
              if ((channelBase == 0x1000A000u || channelBase == 0x10009000u || channelBase == 0x10008000u) && (m_gsVRAM || channelBase == 0x10008000u))
              {
                  auto enqueueTransfer = [&](uint32_t srcAddr, uint32_t qwCount)
-@@ -1346,6 +1696,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1346,6 +1696,15 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                      const bool tieEnabled = (chcr & (1u << 7)) != 0u;
                      const int kMaxChainTags = 4096;
                      std::vector<uint8_t> chainBuf;
++                    // Repeated DMA chains tend to be similar in size. Reserve
++                    // from the last kick, separately for VIF0, VIF1 and GIF.
++                    // Never retain a payload or let a large upload set the
++                    // following allocations' size without a bound.
++                    static thread_local size_t previous[3]{};
++                    const unsigned channel = (channelBase - 0x10008000u) >> 12;
++                    if (Vif1Async::compactBuffers())
++                        chainBuf.reserve(previous[channel]);
 +                    const bool directChain = channelBase == 0x10009000u && directVif1();
  
                      auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
                      {
-@@ -1510,11 +1861,26 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1510,11 +1869,26 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                              break;
                          }
  
@@ -27546,7 +27566,16 @@ index 37b6a4d..238d415 100644
                          if (irq && tieEnabled)
                              endChain = true;
                          if (endChain)
-@@ -1610,8 +1976,24 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
+@@ -1534,6 +1908,8 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                         pt.fromScratchpad = false;
+                         pt.srcAddr = 0;
+                         pt.qwc = 0;
++                        if (Vif1Async::compactBuffers())
++                            previous[channel] = std::min<size_t>(chainBuf.size(), 256u * 1024u);
+                         pt.chainData = std::move(chainBuf);
+                         if (channelBase == 0x1000A000)
+                         {
+@@ -1610,8 +1986,24 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
          return false;
      }
  
@@ -27573,7 +27602,7 @@ index 37b6a4d..238d415 100644
  
      const bool fromScratchpad = channelBase == kSprFromChannel;
      uint32_t scratchOffset = originalSadr;
-@@ -1623,12 +2005,20 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
+@@ -1623,12 +2015,20 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
          const uint32_t chunk = std::min(bytesLeft, scratchChunk);
          if (fromScratchpad)
          {
@@ -27597,7 +27626,7 @@ index 37b6a4d..238d415 100644
          }
  
          copied += chunk;
-@@ -1662,6 +2052,23 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
+@@ -1662,6 +2062,23 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
  
  void PS2Memory::processPendingTransfers()
  {
@@ -27621,7 +27650,7 @@ index 37b6a4d..238d415 100644
      const bool hadGif = !m_pendingGifTransfers.empty();
      uint32_t observedGifQwc = 0u;
      for (const auto &transfer : m_pendingGifTransfers)
-@@ -1686,7 +2093,7 @@ void PS2Memory::processPendingTransfers()
+@@ -1686,7 +2103,7 @@ void PS2Memory::processPendingTransfers()
          {
              m_seenGifCopy = true;
              m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
@@ -27630,7 +27659,7 @@ index 37b6a4d..238d415 100644
          }
          else if (p.qwc > 0)
          {
-@@ -1715,7 +2122,7 @@ void PS2Memory::processPendingTransfers()
+@@ -1715,7 +2132,7 @@ void PS2Memory::processPendingTransfers()
                          break;
                      m_seenGifCopy = true;
                      m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
@@ -27639,7 +27668,7 @@ index 37b6a4d..238d415 100644
                      bytesLeft -= chunk;
                      srcPhys += chunk;
                  }
-@@ -1734,7 +2141,7 @@ void PS2Memory::processPendingTransfers()
+@@ -1734,7 +2151,7 @@ void PS2Memory::processPendingTransfers()
                          break;
                      m_seenGifCopy = true;
                      m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
@@ -27648,7 +27677,7 @@ index 37b6a4d..238d415 100644
                      bytesLeft -= chunk;
                      srcPhys += chunk;
                  }
-@@ -1802,6 +2209,56 @@ void PS2Memory::processPendingTransfers()
+@@ -1802,6 +2219,56 @@ void PS2Memory::processPendingTransfers()
      m_pendingVif0Transfers.clear();
  
      const bool hadVif1 = !m_pendingVif1Transfers.empty();
@@ -27705,7 +27734,7 @@ index 37b6a4d..238d415 100644
      for (auto &p : m_pendingVif1Transfers)
      {
          if (!p.chainData.empty())
-@@ -1859,7 +2316,7 @@ void PS2Memory::processPendingTransfers()
+@@ -1859,7 +2326,7 @@ void PS2Memory::processPendingTransfers()
      }
      m_pendingVif1Transfers.clear();
  
@@ -27714,7 +27743,7 @@ index 37b6a4d..238d415 100644
          m_gifArbiter->drain();
  
      static constexpr uint32_t GIF_CHANNEL = 0x1000A000;
-@@ -1905,6 +2362,12 @@ void PS2Memory::processPendingTransfers()
+@@ -1905,6 +2372,12 @@ void PS2Memory::processPendingTransfers()
      }
  }
  
@@ -27727,7 +27756,7 @@ index 37b6a4d..238d415 100644
  void PS2Memory::queueCompletedDmacCause(uint32_t cause)
  {
      std::lock_guard<std::mutex> lock(m_completedDmacMutex);
-@@ -1958,6 +2421,16 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
+@@ -1958,6 +2431,16 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
          flushMaskedPath3Packets(false);
      }
  
@@ -27744,7 +27773,7 @@ index 37b6a4d..238d415 100644
      if (m_gifArbiter)
          m_gifArbiter->submit(pathId, data, sizeBytes, path2DirectHl);
      else if (m_gifPacketCallback)
-@@ -2003,6 +2476,7 @@ void PS2Memory::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -2003,6 +2486,7 @@ void PS2Memory::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
  
  bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint32_t chcr)
  {
@@ -27752,7 +27781,7 @@ index 37b6a4d..238d415 100644
      static constexpr uint32_t GIF_CHANNEL = 0x1000A000u;
      static constexpr uint32_t D_STAT = 0x1000E010u;
      static constexpr uint32_t D_CTRL = 0x1000E000u;
-@@ -2195,6 +2669,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
+@@ -2195,6 +2679,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
  
  bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t chcr)
  {
@@ -27760,7 +27789,7 @@ index 37b6a4d..238d415 100644
      static constexpr uint32_t GIF_CHANNEL = 0x1000A000u;
      static constexpr uint32_t D_STAT = 0x1000E010u;
      static constexpr uint32_t D_CTRL = 0x1000E000u;
-@@ -2280,10 +2755,13 @@ int PS2Memory::pollDmaRegisters()
+@@ -2280,10 +2765,13 @@ int PS2Memory::pollDmaRegisters()
  
  uint32_t PS2Memory::readIORegister(uint32_t address)
  {
@@ -27774,7 +27803,7 @@ index 37b6a4d..238d415 100644
          const EeTimer &timer = m_eeTimers[timerIndex];
          switch (timerOffset)
          {
-@@ -2302,6 +2780,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+@@ -2302,6 +2790,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
  
      if (isGsPrivReg(address))
      {
@@ -27782,7 +27811,7 @@ index 37b6a4d..238d415 100644
          // NB: unreachable from read8/16/32/64 today, same reasoning as the write
          // path above; kept correct for direct callers.
          const uint32_t off = address & 7u;
-@@ -2347,9 +2826,24 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+@@ -2347,9 +2836,24 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
  
          // M3R and IMT mirror GIF_MODE, PSE mirrors GIF_CTRL, and M3P is the
          // effective PATH3 mask controlled by the VIF1 MSKPATH3 command.
@@ -27808,7 +27837,7 @@ index 37b6a4d..238d415 100644
                 (mode & 0x4u) |
                 (ctrl & 0x8u);
          return stat;
-@@ -2542,3 +3036,18 @@ void PS2Memory::clearModifiedFlag(uint32_t address, uint32_t size)
+@@ -2542,3 +3046,18 @@ void PS2Memory::clearModifiedFlag(uint32_t address, uint32_t size)
          }
      }
  }
@@ -31570,10 +31599,10 @@ index 0000000..e183725
 +} // namespace Vif1Async
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_async.h b/ps2xRuntime/src/lib/ps2_vif1_async.h
 new file mode 100644
-index 0000000..acd6f16
+index 0000000..d588061
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/ps2_vif1_async.h
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,126 @@
 +#pragma once
 +// pes6-recomp patch: VIF1 + VU1 + GS front end on their own host thread (PS2X_VU1_THREAD=1).
 +//
@@ -31591,6 +31620,7 @@ index 0000000..acd6f16
 +// D/T bits are enabled in FBRST (MSCAL then writes VPU-STAT in the EE context) the kick is processed synchronously.
 +
 +#include <atomic>
++#include <cstdlib>
 +#include <cstdint>
 +#include <vector>
 +
@@ -31598,6 +31628,17 @@ index 0000000..acd6f16
 +
 +namespace Vif1Async
 +{
++// Own the DMA snapshot even in synchronous mode. Only its allocation
++// and intermediate copies on the way to the GIF arbiter may change.
++inline bool compactBuffers()
++{
++    static const bool enabled = [] {
++        const char *v = std::getenv("PS2X_DMA_BUFFER");
++        return v && v[0] == '1';
++    }();
++    return enabled;
++}
++
 +enum Reason : int
 +{
 +    R_VU_MEM = 0,
@@ -31689,7 +31730,7 @@ index 0000000..acd6f16
 +bool allowed();
 +} // namespace Vif1Async
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-index f872edd..e422eb9 100644
+index f872edd..d11daa7 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 @@ -1,5 +1,10 @@
@@ -32004,7 +32045,39 @@ index f872edd..e422eb9 100644
              pos += totalBytes;
              if (pos > sizeBytes)
                  break;
-@@ -304,7 +508,11 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -300,11 +504,43 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+     if (sizeBytes == 0u)
+         return;
+ 
++    auto submitImage = [&](const uint8_t *src, uint32_t chunkQw)
++    {
++        const uint64_t imageTag =
++            static_cast<uint64_t>(chunkQw & 0x7FFFu) |
++            ((m_vif1PendingPath2ImageQwc == chunkQw) ? (1ull << 15) : 0ull) |
++            (static_cast<uint64_t>(kGifFmtImage) << 58);
++        const uint32_t bytes = chunkQw * 16u;
++        std::vector<uint8_t> packet;
++        if (Vif1Async::compactBuffers())
++        {
++            packet.reserve(16u + bytes);
++            packet.resize(16u, 0u);
++            packet.insert(packet.end(), src, src + bytes);
++        }
++        else
++        {
++            packet.resize(16u + bytes, 0u);
++            std::memcpy(packet.data() + 16u, src, bytes);
++        }
++        std::memcpy(packet.data(), &imageTag, sizeof(imageTag));
++        // IMAGE continuations always drain immediately. Borrow the local
++        // buffer only for a synchronous callback with no older work queued.
++        if (Vif1Async::compactBuffers() && m_gifArbiter &&
++            m_gifArbiter->tryImmediatePath2(packet.data(), 16u + bytes))
++            return;
++        submitGifPacket(GifPathId::Path2, packet.data(), 16u + bytes, true, m_vif1PendingPath2DirectHl);
++    };
++
+     uint32_t pos = 0;
  
      while (pos + 4 <= sizeBytes)
      {
@@ -32017,17 +32090,26 @@ index f872edd..e422eb9 100644
          {
              const uint32_t availableQw = (sizeBytes - pos) / 16u;
              if (availableQw == 0u)
-@@ -312,7 +520,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -312,15 +548,9 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                  break;
              }
  
 -            const uint32_t chunkQw = std::min<uint32_t>(m_vif1PendingPath2ImageQwc, availableQw);
+-            std::vector<uint8_t> imagePacket(16u + static_cast<size_t>(chunkQw) * 16u, 0u);
+-            const uint64_t imageTag =
+-                static_cast<uint64_t>(chunkQw & 0x7FFFu) |
+-                ((m_vif1PendingPath2ImageQwc == chunkQw) ? (1ull << 15) : 0ull) |
+-                (static_cast<uint64_t>(kGifFmtImage) << 58);
+-            std::memcpy(imagePacket.data(), &imageTag, sizeof(imageTag));
+-            std::memcpy(imagePacket.data() + 16u, data + pos, static_cast<size_t>(chunkQw) * 16u);
+-            submitGifPacket(GifPathId::Path2, imagePacket.data(), static_cast<uint32_t>(imagePacket.size()), true, m_vif1PendingPath2DirectHl);
 +            const uint32_t chunkQw = std::min<uint32_t>(std::min<uint32_t>(m_vif1PendingPath2ImageQwc, availableQw), m_vif1DirectRemainingQw);
 +            m_vif1DirectRemainingQw -= chunkQw;
-             std::vector<uint8_t> imagePacket(16u + static_cast<size_t>(chunkQw) * 16u, 0u);
-             const uint64_t imageTag =
-                 static_cast<uint64_t>(chunkQw & 0x7FFFu) |
-@@ -348,6 +557,17 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
++            submitImage(data + pos, chunkQw);
+ 
+             pos += chunkQw * 16u;
+             m_vif1PendingPath2ImageQwc -= chunkQw;
+@@ -348,6 +578,17 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
  
          if (opcode == VIF_NOP)
          {
@@ -32045,7 +32127,7 @@ index f872edd..e422eb9 100644
              continue;
          }
          else if (opcode == VIF_STCYCL)
-@@ -374,6 +594,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -374,6 +615,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
          {
              // ITOP VIFcode writes pending ITOPS; VU XITOP observes it after MSCAL/MSCNT.
              vif1_regs.itops = imm & 0x3FFu;
@@ -32058,7 +32140,7 @@ index f872edd..e422eb9 100644
              continue;
          }
          else if (opcode == VIF_STMOD)
-@@ -402,12 +628,34 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -402,12 +649,34 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
          }
          else if (opcode == VIF_MSCAL || opcode == VIF_MSCALF)
          {
@@ -32093,7 +32175,7 @@ index f872edd..e422eb9 100644
  
              const bool dbf = (vif1_regs.stat & (1u << 7)) != 0u;
              if (dbf)
-@@ -469,6 +717,19 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -469,6 +738,19 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              uint32_t destAddr = (uint32_t)imm * 8u;
              const uint32_t instructionCount = (num == 0u) ? 256u : static_cast<uint32_t>(num);
              const uint32_t mpgBytes = instructionCount * 8u;
@@ -32113,7 +32195,7 @@ index f872edd..e422eb9 100644
              if (m_vu1Code && destAddr < PS2_VU1_CODE_SIZE && mpgBytes > 0)
              {
                  uint32_t copyBytes = mpgBytes;
-@@ -495,8 +756,43 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -495,8 +777,35 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              if (qwCount > availableQw)
                  qwCount = availableQw;
  
@@ -32123,15 +32205,7 @@ index f872edd..e422eb9 100644
 +            {
 +                // continuation of an IMAGE transfer started by an earlier DIRECT: wrap it in an IMAGE GIFtag
 +                const uint32_t chunkQw = std::min<uint32_t>(m_vif1PendingPath2ImageQwc, qwCount);
-+                std::vector<uint8_t> imagePacket(16u + static_cast<size_t>(chunkQw) * 16u, 0u);
-+                const uint64_t imageTag =
-+                    static_cast<uint64_t>(chunkQw & 0x7FFFu) |
-+                    ((m_vif1PendingPath2ImageQwc == chunkQw) ? (1ull << 15) : 0ull) |
-+                    (static_cast<uint64_t>(kGifFmtImage) << 58);
-+                std::memcpy(imagePacket.data(), &imageTag, sizeof(imageTag));
-+                std::memcpy(imagePacket.data() + 16u, data + pos, static_cast<size_t>(chunkQw) * 16u);
-+                submitGifPacket(GifPathId::Path2, imagePacket.data(), static_cast<uint32_t>(imagePacket.size()), true,
-+                                m_vif1PendingPath2DirectHl);
++                submitImage(data + pos, chunkQw);
 +                m_vif1PendingPath2ImageQwc -= chunkQw;
 +                if (m_vif1PendingPath2ImageQwc == 0u)
 +                    m_vif1PendingPath2DirectHl = false;
@@ -32157,7 +32231,7 @@ index f872edd..e422eb9 100644
                  const bool directHl = (opcode == VIF_DIRECTHL);
                  submitGifPacket(GifPathId::Path2, data + pos, qwCount * 16, true, directHl);
  
-@@ -572,7 +868,97 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -572,7 +881,97 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
  
              const bool zeroExtend = (imm & 0x4000u) != 0u;
  
@@ -32256,7 +32330,7 @@ index f872edd..e422eb9 100644
              {
                  const uint8_t *srcBase = data + pos;
                  uint32_t srcIndex = 0u;
-@@ -710,6 +1096,27 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -710,6 +1109,27 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                          handledFormat = false;
                      }
  
@@ -32284,7 +32358,7 @@ index f872edd..e422eb9 100644
                      // Unknown compressed format fallback: preserve legacy raw-copy behavior.
                      if (!handledFormat && decoded && !maskEnable && (vif1_regs.mode == 0u || vif1_regs.mode == 3u))
                      {
-@@ -769,6 +1176,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -769,6 +1189,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                      std::memcpy(m_vu1Data + destOff, lanes, sizeof(lanes));
                  }
              }

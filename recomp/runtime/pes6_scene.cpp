@@ -22,8 +22,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <iostream>
 #include <vector>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <libproc.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
+#endif
 
 void gsHwNoteFrameStart(); // gs_hw_renderer.cpp (runtime, private header gs_hw_present.h)
 
@@ -45,6 +54,33 @@ namespace pes6
                 std::fprintf(stderr, "[pes6:scene] vb%llu scene %u/%u/%u (frames %u/%u/%u)\n", (unsigned long long)t.vb,
                              t.st[0], t.st[2], t.st[4], t.st[1], t.st[3], t.st[5]);
             last[0] = t.st[0]; last[1] = t.st[2]; last[2] = t.st[4];
+        }
+
+        // Sample at the same point in successive game frames. Vblank, scene
+        // frame and match tick are three different clocks (FRAME_MAP §§2-3).
+        unsigned benchEvery = 0;
+        void benchFrame(const SceneTick &t)
+        {
+            if (t.st[0] != 8 || t.st[1] % benchEvery != 0)
+                return;
+            uint32_t tick;
+            std::memcpy(&tick, t.rdram + 0x591DC4, sizeof(tick));
+            unsigned long long instructions = 0, cycles = 0, pInstructions = 0, pCycles = 0;
+#if defined(__APPLE__) && TARGET_OS_OSX
+            // Same process-wide counters as recomp/perf/procstat.c.
+            rusage_info_v6 ri{};
+            if (proc_pid_rusage(getpid(), RUSAGE_INFO_V6, reinterpret_cast<rusage_info_t *>(&ri)) == 0)
+            {
+                instructions = ri.ri_instructions;
+                cycles = ri.ri_cycles;
+                pInstructions = ri.ri_pinstructions;
+                pCycles = ri.ri_pcycles;
+            }
+#endif
+            std::fprintf(stderr, "[ee:bench] vb=%llu frame=%u tick=%u instructions=%llu cycles=%llu cpu=%.6f"
+                                 " pinstructions=%llu pcycles=%llu\n",
+                         (unsigned long long)t.vb, t.st[1], tick, instructions, cycles,
+                         double(std::clock()) / CLOCKS_PER_SEC, pInstructions, pCycles);
         }
 
         void gsRecordAtScene(const SceneTick &t)
@@ -71,6 +107,12 @@ namespace pes6
             g_subscribers.push_back(frameStart);
         if (std::getenv("PES6_SCENE_LOG") != nullptr)
             g_subscribers.push_back(sceneLog);
+        if (const char *s = std::getenv("PES6_EE_BENCH"))
+        {
+            benchEvery = std::strtoul(s, nullptr, 10);
+            if (benchEvery)
+                g_subscribers.push_back(benchFrame);
+        }
         if (SceneHandler h = wideSourceHandler())
             g_subscribers.push_back(h);
         if (SceneHandler h = loadTurboHandler())

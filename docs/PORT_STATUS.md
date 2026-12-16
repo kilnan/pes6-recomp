@@ -1623,6 +1623,71 @@ GS_OFF §14.6. The synchronized checks do not replace the ordinary
 comparison. Keep the wait off. Repeat the ordinary control and run
 the full 11-profile suite in both modes before considering promotion.
 
+### 7.36 Combined builds and app controls (16 Dec, Giro M)
+
+[F] Merged the verified C5 cumulative patch onto A10 and B8 at `908a2bf`.
+Regenerated SWITCHES from 472 entries. Clean builds of PS2Recomp, the
+runtime, both harnesses, the Swift panels and the VU1 and IOP libraries.
+Generated 27 images, compiled the 23 offline images (25,216 functions).
+Both apps use the same launcher and AOT providers. The standard app keeps
+the existing defaults, including the conditional B5 drawing and texture
+paths. Only the second bundle enables the Turbo profile.
+
+**Turbo build.** Pass `--ee-ram-pc-all --ee-gpr-low` to
+`recomp/tools/postprocess.py` for `main` and `game` (SPEED §C5).
+For `main` also pass the C2 register list
+`--ee-reg-cache 1493f0,1435b0,144470,143ea0,149530,145d70,1530d0,142090,1d2f90,144200`.
+Leave all other images at stock settings. Give the app a separate
+`.turbo` bundle ID and these `LSEnvironment` entries for Finder launches.
+
+```sh
+PES6_REWRITE=all
+PES6_TEX_MIRROR_REUSE=1
+PES6_TEX_LRU=1
+PES6_FRAME_WAIT=1
+PS2X_DMA_BUFFER=1
+PS2X_VIF1_DIRECT=1
+PES6_AUDIO_RPC=1
+PES6_AUDIO_WORKER=service
+```
+
+[F] In 12 audio checks, WAV, CRI, counters, state and scenes matched
+byte for byte. With both services, median cycles per run fell from
+95.763 to 95.407 billion while instructions rose from 439.780 to
+440.200 billion. Across three observations per texture configuration,
+median Mcycles/vblank went from 37.20 with both switches off to 37.00
+with both on. [I] These small differences under concurrent load are
+uncertain. Keep standard CRI and the full IOP module list because
+alternatives changed state or PCM (§§7.25, 7.29). Omit `--ee-fpu` due to
+instruction cost and `PS2X_GS_HI_LAZY=sync` because both instructions
+and cycles rose in the direct VIF1 comparison.
+
+[F] With `PES6_REWRITE=all` and replay skip, both builds matched both LOGIC
+references byte for byte. CPU `wz_default3` reached vb62000 (1,239 hashes
+and 35 scenes). Human pad `c2_crossref` reached vb32000 (639 and 26).
+All four runs recorded 804 final rewrite counters each.
+
+[F] Final `port_check` with rebuilt VU1 and ordinary pacing, IDENTICO
+11/11 and 30/30 reference files on each build. Used isolated output
+directories and the original comparisons. Three Turbo tests interrupted
+by the disk guard (audio, noraster, gsoff) ran again in full, serially.
+Both final `user` runs passed on the first attempt without hash sync.
+In preliminary stock checks with the previous VU1 library, `user`
+intermittently reported DIVERSO in `more` only. All 102 EE, SPR and IOP
+hashes, 26 scenes and eight pictures matched. An unchanged retry and a
+separate synchronized diagnostic passed. [I] Consistent with §7.35.
+The change of library has not been shown to fix this.
+
+[F] Signed both apps ad hoc. Ran their exact executables and bundled
+libraries headlessly from the SSD, applying the launch environment and
+the existing Metal ×2 settings with private card copies. Both matches
+reached vb14000 in scene 8, exited normally and reported 8/8 audio
+samples at 100%, zero underruns and zero drops with speakers disabled.
+Both menu runs reached vb12000 with 7/7 clean samples each. Installed
+the byte-identical bundles beside the repository sources and verified
+both signatures with `codesign --verify --deep --strict`. The GUI launch
+and audible output were outside the headless test.
+
 ## 8. Partita con pad umano e PES6_REWRITE=all (15/12)
 
 [F] Campione macOS di 60 s a intervallo nominale 1 ms, dalle 11:27:24, circa vb9700–12750.

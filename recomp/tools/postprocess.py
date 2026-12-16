@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turn stock PS2Recomp output for one image into image-qualified unity sources.
 
-usage: postprocess.py <project_root> <image> [--subset FILE] [--chunk N]
+usage: postprocess.py <project_root> <image> [--subset FILE] [--chunk N] [--ee-ram] [--ee-ram-pc] [--ee-ram-pc-all] [--ee-gpr-low] [--ee-reg-cache all|PC,...] [--ee-fpu]
 
 Input : work/gen/<image>/raw/{func_*.cpp, register_functions.cpp, ps2_recompiled_functions.h}
 Output: work/gen/<image>/src/<image>_functions.h     declarations inside namespace img_<image>
@@ -15,7 +15,24 @@ import sys, os, re, json, glob, argparse, shutil
 
 ap = argparse.ArgumentParser()
 ap.add_argument("root"); ap.add_argument("image"); ap.add_argument("--subset"); ap.add_argument("--chunk", type=int, default=48)
+ap.add_argument("--ee-ram", action="store_true", help="use one bounds test for contiguous main RAM")
+ap.add_argument("--ee-ram-pc", action="store_true", help="defer overwritten GPR load/store PCs until fallback (includes --ee-ram)")
+ap.add_argument("--ee-ram-pc-all", action="store_true", help="extend --ee-ram-pc to simple FPR and VU0 transfers")
+ap.add_argument("--ee-gpr-low", action="store_true", help="write only the low 64 bits for scalar GPR setters")
+ap.add_argument("--ee-reg-cache", metavar="all|PC,...", help="cache scalar registers in selected hex function starts")
+ap.add_argument("--ee-fpu", action="store_true", help="inline signed-zero results of scalar ADD/SUB/MUL")
 a = ap.parse_args()
+if a.ee_ram_pc_all:
+    a.ee_ram_pc = True
+if a.ee_ram_pc:
+    from ee_cache import defer_ram_pc
+    a.ee_ram = True
+if a.ee_reg_cache is not None:
+    from ee_cache import cache_registers
+    try:
+        cached = None if a.ee_reg_cache == "all" else {int(pc, 16) for pc in a.ee_reg_cache.split(",")}
+    except ValueError:
+        ap.error("--ee-reg-cache expects all or comma-separated hex function starts")
 root, name = os.path.abspath(a.root), a.image
 ns = "img_" + name
 g = os.path.join(root, "work/gen", name)
@@ -64,6 +81,28 @@ if not (os.path.exists(_hp) and open(_hp).read() == _h):
 HEAD = ('#include <stdexcept>\n#include "ps2_runtime_macros.h"\n#include "ps2_runtime.h"\n#include "ps2_syscalls.h"\n'
         '#include "ps2_stubs.h"\n#include "%s_functions.h"\n' % name)
 emit = sorted((start_of.get(s, 0), s) for s in decls if selected(s) and s in by_sym_file)
+if a.ee_ram:
+    HEAD += '#include "pes6_ee_ram.h"\n'
+
+if a.ee_gpr_low:
+    from ee_cache import scalar_stores
+    HEAD += '#include "pes6_ee_gpr.h"\n'
+
+if a.ee_reg_cache is not None and cached is not None:
+    missing = cached - {addr for addr, _ in emit}
+    if missing:
+        ap.error("unknown or omitted function(s): " + ", ".join(map(hex, sorted(missing))))
+if a.ee_fpu:
+    HEAD += '#include "pes6_ee_fpu.h"\n'
+    float_op = re.compile(r"\bFPU_(ADD|SUB|MUL)_S\(")
+
+# Match the generic macros only. FAST_READ/WRITE for known addresses stay unchanged.
+memory_op = re.compile(r"\b(READ|WRITE)(8|16|32|64|128)\(")
+def fast_ram(m):
+    bits = m.group(2)
+    typ = "__m128i" if bits == "128" else f"uint{bits}_t"
+    return f"pes6::ee::{m.group(1).lower()}<{typ}>(rdram, ctx, runtime, "
+
 referenced = set()
 # Chunks are keyed by guest address (16 KB buckets) and only rewritten when their content changes, so adding a
 # function to the subset recompiles one translation unit instead of all of them.
@@ -90,6 +129,16 @@ for b, syms_ in sorted(buckets.items()):
         body = re.sub(r"(ctx->pc = 0x([0-9A-Fa-f]+)u;\n\s*)(\w+)\(rdram, ctx, runtime\); return;",
                       lambda m: (m.group(1) + "runtime->lookupFunction(0x%su)(rdram, ctx, runtime); return;" % m.group(2))
                       if start_of.get(m.group(3)) == int(m.group(2), 16) else m.group(0), body)
+        if a.ee_reg_cache is not None and (cached is None or start_of.get(s) in cached):
+            body = cache_registers(body)
+        if a.ee_ram_pc:
+            body = defer_ram_pc(body, include_fp=a.ee_ram_pc_all)
+        if a.ee_gpr_low:
+            body = scalar_stores(body)
+        if a.ee_fpu:
+            body = float_op.sub(lambda m: f"pes6::ee::{m[1].lower()}(", body)
+        if a.ee_ram:
+            body = memory_op.sub(fast_ram, body)
         parts.append(body + "\n")
     parts.append("}\n")
     write_if_changed(os.path.join(src, "%s_chunk_%05x.cpp" % (name, b)), "".join(parts))
