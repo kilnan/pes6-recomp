@@ -1435,22 +1435,77 @@ index a932a5d..b1afc87 100644
          [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
  
 diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
-index ad58fb4..5c8cab5 100644
+index ad58fb4..980395b 100644
 --- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
-@@ -733,6 +733,7 @@ namespace ps2x::iop::detail
+@@ -10,6 +10,7 @@
+ #include <array>
+ #include <cctype>
+ #include <cstring>
++#include <cstdlib>
+ #include <filesystem>
+ #include <limits>
+ #include <string>
+@@ -230,8 +231,9 @@ namespace ps2x::iop::detail
+             case 6: // sceCdRead
+                 if (readSectors(a0, a1, a2))
+                 {
+-                    signalCommandComplete();
+-                    if (callback.address != 0u)
++                    if (!IopCdvd::guestDeadlines())
++                        signalCommandComplete();
++                    if (callback.address != 0u || IopCdvd::guestDeadlines())
+                     {
+                         completionCallback = CompletionCallback{
+                             callback.address,
+@@ -248,8 +250,9 @@ namespace ps2x::iop::detail
+             case 7: // sceCdSeek
+                 currentLsn = a0;
+                 lastError = kCdvdErrorNone;
+-                signalCommandComplete();
+-                if (callback.address != 0u)
++                if (!IopCdvd::guestDeadlines())
++                    signalCommandComplete();
++                if (callback.address != 0u || IopCdvd::guestDeadlines())
+                 {
+                     completionCallback = CompletionCallback{
+                         callback.address,
+@@ -355,6 +358,8 @@ namespace ps2x::iop::detail
+             return result;
+         }
+ 
++        void deliverCompletion() { signalCommandComplete(); }
++
+     private:
+         int ensureInterruptEventFlag()
+         {
+@@ -733,6 +738,21 @@ namespace ps2x::iop::detail
      }
  
      IopCdvd::~IopCdvd() = default;
 +    IopCdvd::IopCdvd(const IopCdvd &o) : m_impl(std::make_unique<Impl>(*o.m_impl)) {}
++
++    bool IopCdvd::guestDeadlines() noexcept
++    {
++        static const bool on = [] {
++            const char *opt = std::getenv("PS2X_GUEST_DEADLINES");
++            return opt && !std::strcmp(opt, "1");
++        }();
++        return on;
++    }
++
++    void IopCdvd::deliverCompletion()
++    {
++        m_impl->deliverCompletion();
++    }
  
      void IopCdvd::reset() noexcept
      {
 diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.h b/ps2xIOP/src/emulator/imports/iop_cdvd.h
-index 2ca6048..fe15ce7 100644
+index 2ca6048..19a812d 100644
 --- a/ps2xIOP/src/emulator/imports/iop_cdvd.h
 +++ b/ps2xIOP/src/emulator/imports/iop_cdvd.h
-@@ -28,7 +28,7 @@ namespace ps2x::iop::detail
+@@ -28,10 +28,12 @@ namespace ps2x::iop::detail
          IopCdvd(IopHost &host, IopMemory &memory, IopKernel &kernel);
          ~IopCdvd();
  
@@ -1459,6 +1514,11 @@ index 2ca6048..fe15ce7 100644
          IopCdvd &operator=(const IopCdvd &) = delete;
  
          void reset() noexcept;
++        static bool guestDeadlines() noexcept;
++        void deliverCompletion();
+ 
+         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] std::optional<CompletionCallback> takeCompletionCallback() noexcept;
 diff --git a/ps2xIOP/src/emulator/imports/iop_stdio.cpp b/ps2xIOP/src/emulator/imports/iop_stdio.cpp
 index eed2b61..7609e4e 100644
 --- a/ps2xIOP/src/emulator/imports/iop_stdio.cpp
@@ -1614,7 +1674,7 @@ index 3d80897..e3f77cd 100644
                  continue;
              if (result == 0u)
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index e5f63a9..db5a4ff 100644
+index e5f63a9..cbbbb96 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -1,3 +1,10 @@
@@ -1737,7 +1797,7 @@ index e5f63a9..db5a4ff 100644
              reset();
          }
  
-@@ -125,6 +211,7 @@ namespace ps2x::iop::detail
+@@ -125,12 +211,16 @@ namespace ps2x::iop::detail
              timrman.reset();
              ioman.reset();
              pendingDmaInterrupts.clear();
@@ -1745,7 +1805,16 @@ index e5f63a9..db5a4ff 100644
              pendingGuestCallbacks.clear();
              nextModuleId = 1;
              moduleCursor = kModuleLoadBase;
-@@ -139,6 +226,11 @@ namespace ps2x::iop::detail
+             totalCycles = 0;
+             totalInstructions = 0;
+             eeCycleCarry = 0;
++            cycleDebt = 0;
++            cdCompletions = 0;
++            debtTotal = 0;
+             activeCpu = nullptr;
+             lastError.clear();
+             servicingDmaInterrupts = false;
+@@ -139,6 +229,11 @@ namespace ps2x::iop::detail
              secrMcCommandHandler = {};
              secrMcDevIdHandler = {};
              checkKelfPathCallback = {};
@@ -1757,7 +1826,7 @@ index e5f63a9..db5a4ff 100644
          }
  
          uint8_t read8(uint32_t address) const
-@@ -176,8 +268,24 @@ namespace ps2x::iop::detail
+@@ -176,8 +271,24 @@ namespace ps2x::iop::detail
  
          void schedulePendingDma()
          {
@@ -1782,7 +1851,30 @@ index e5f63a9..db5a4ff 100644
          }
  
          bool readRam(uint32_t address, void *destination, size_t size) const
-@@ -358,7 +466,218 @@ namespace ps2x::iop::detail
+@@ -250,6 +361,22 @@ namespace ps2x::iop::detail
+ 
+             if (iequals(call.library, "cdvdman") && cdvd.dispatchImport(call.ordinal, cpu))
+             {
++                if (IopCdvd::guestDeadlines())
++                {
++                    if (call.ordinal == 4) // sceCdInit resets the drive and its callback
++                        pendingGuestCallbacks.clear();
++                    if (call.ordinal == 11 && !pendingGuestCallbacks.empty()) // sceCdSync
++                    {
++                        const uint64_t ready = pendingGuestCallbacks.rbegin()->first;
++                        if (ready > totalCycles)
++                        {
++                            if (a0 || callDepth)
++                                setV0(1u); // polls and non-suspendable interrupt/RPC contexts
++                            else
++                                kernel.delayCurrentUntil(ready, cpu);
++                        }
++                    }
++                }
+                 if (const auto callback = cdvd.takeCompletionCallback())
+                 {
+                     pendingGuestCallbacks.emplace(
+@@ -358,7 +485,218 @@ namespace ps2x::iop::detail
              return ImportDisposition::Missing;
          }
  
@@ -2002,7 +2094,7 @@ index e5f63a9..db5a4ff 100644
          {
              if (cpu.stopped)
                  return false;
-@@ -367,30 +686,37 @@ namespace ps2x::iop::detail
+@@ -367,30 +705,37 @@ namespace ps2x::iop::detail
                  cpu.stopped = true;
                  return false;
              }
@@ -2055,7 +2147,7 @@ index e5f63a9..db5a4ff 100644
              schedulePendingDma();
              ++totalInstructions;
              ++totalCycles;
-@@ -402,16 +728,35 @@ namespace ps2x::iop::detail
+@@ -402,19 +747,40 @@ namespace ps2x::iop::detail
              CpuState *previous = activeCpu;
              activeCpu = &cpu;
              const uint64_t start = totalInstructions;
@@ -2093,7 +2185,27 @@ index e5f63a9..db5a4ff 100644
              return static_cast<uint32_t>(totalInstructions - start);
          }
  
-@@ -483,6 +828,7 @@ namespace ps2x::iop::detail
++#include "services/audio_rpc.inl"
++
+         uint32_t callFunction(uint32_t address,
+                               uint32_t a0,
+                               uint32_t a1,
+@@ -455,7 +821,13 @@ namespace ps2x::iop::detail
+                 cpu.gpr[29] = kCallStackBase - 32u;
+             }
+             cpu.gpr[31] = kCallReturnSentinel;
+-            runCpu(cpu, budget);
++            static const char *audioOpt = std::getenv("PES6_AUDIO_RPC");
++            static const bool audioOn = audioOpt && std::strcmp(audioOpt, "1") == 0;
++            const uint64_t start = totalInstructions;
++            if (audioOn && address >= 0x6378 && a1 == address - 0x6378 + 0x15fe4 && rpc.isAudioServer(address, a1))
++                serveAudio(cpu, budget);
++            if (totalInstructions - start < budget && cpu.pc != kCallReturnSentinel)
++                runCpu(cpu, budget - static_cast<uint32_t>(totalInstructions - start));
+             return cpu.gpr[2];
+         }
+ 
+@@ -483,6 +855,7 @@ namespace ps2x::iop::detail
          // Not that good to use exception handling for control flow but will do for now
          void servicePendingDmaInterrupts()
          {
@@ -2101,7 +2213,7 @@ index e5f63a9..db5a4ff 100644
              if (servicingDmaInterrupts || pendingDmaInterrupts.empty())
                  return;
  
-@@ -499,10 +845,20 @@ namespace ps2x::iop::detail
+@@ -499,10 +872,20 @@ namespace ps2x::iop::detail
                  completed.push_back(it->first);
                  it = pendingDmaInterrupts.erase(it);
              }
@@ -2123,9 +2235,40 @@ index e5f63a9..db5a4ff 100644
              }
              catch (...)
              {
-@@ -558,6 +914,15 @@ namespace ps2x::iop::detail
+@@ -533,6 +916,16 @@ namespace ps2x::iop::detail
+             {
+                 for (const ScheduledGuestCallback &callback : callbacks)
+                 {
++                    // This queue contains only cdvdman read/seek completions.
++                    // Even with no registered function, deliver the event flag
++                    // at the same guest deadline as a registered callback.
++                    if (IopCdvd::guestDeadlines())
++                    {
++                        cdvd.deliverCompletion();
++                        if (++cdCompletions == 1 || cdCompletions % 100 == 0)
++                            std::fprintf(stderr, "[iop:guest] CD %llu at %llu repaid cycles %llu\n",
++                                         cdCompletions, totalCycles, debtTotal);
++                    }
+                     if (callback.function != 0u)
+                     {
+                         (void)callFunction(callback.function,
+@@ -557,12 +950,36 @@ namespace ps2x::iop::detail
+         {
              try
              {
++                // Interrupts can run guest code past the end of a slice.
++                // Charge that overrun to the next grant, including across
++                // save/restore. Synchronous RPC calls retain their own budget.
++                const bool guest = IopCdvd::guestDeadlines();
++                if (guest && cycleDebt)
++                {
++                    const uint64_t paid = std::min(cycles, cycleDebt);
++                    cycleDebt -= paid;
++                    debtTotal += paid;
++                    cycles -= paid;
++                    if (!cycles)
++                        return;
++                }
                  const uint64_t target = totalCycles + cycles;
 +                if (g_iopProf.on) [[unlikely]]
 +                    ++g_iopProf.runCyclesCalls;
@@ -2139,7 +2282,14 @@ index e5f63a9..db5a4ff 100644
                  while (totalCycles < target)
                  {
                      servicePendingDmaInterrupts();
-@@ -576,15 +941,42 @@ namespace ps2x::iop::detail
+                     servicePendingGuestCallbacks();
+                     timrman.serviceDue(totalCycles, *this);
++                    if (guest && totalCycles >= target)
++                        break;
+                     IopThread *next = kernel.beginNextReady(totalCycles);
+                     if (!next)
+                     {
+@@ -576,15 +993,52 @@ namespace ps2x::iop::detail
                          continue;
                      }
                      const uint64_t before = totalCycles;
@@ -2165,6 +2315,16 @@ index e5f63a9..db5a4ff 100644
                      if (totalCycles == before)
                          ++totalCycles;
                  }
++                if (guest)
++                {
++                    // Idle time can end exactly at a completion. Publish it
++                    // before returning to the EE, as runCpu does after a step.
++                    if (dmaDueMin <= totalCycles)
++                        servicePendingDmaInterrupts();
++                    if (!pendingGuestCallbacks.empty() && pendingGuestCallbacks.begin()->first <= totalCycles)
++                        servicePendingGuestCallbacks();
++                    cycleDebt = totalCycles - target;
++                }
 +                if (Spu2 *spu = memory.spu2()) // pes6-recomp phase 3d: what the EE may see of the SPU2 before it runs again
 +                    spu->endOfRun();
              }
@@ -2184,7 +2344,7 @@ index e5f63a9..db5a4ff 100644
              }
          }
  
-@@ -614,20 +1006,58 @@ namespace ps2x::iop::detail
+@@ -614,20 +1068,58 @@ namespace ps2x::iop::detail
              module.entry = loaded.entry;
              module.gp = loaded.gp;
  
@@ -2249,7 +2409,7 @@ index e5f63a9..db5a4ff 100644
              result.moduleId = module.id;
              result.startResult = static_cast<int32_t>(startResult);
              modules[module.id] = std::move(module);
-@@ -671,6 +1101,7 @@ namespace ps2x::iop::detail
+@@ -671,6 +1163,7 @@ namespace ps2x::iop::detail
              kernel.terminateThreadsInRange(it->second.base, it->second.size);
              rpc.removeServersInRange(it->second.base, it->second.size);
              imports.eraseRange(it->second.base, it->second.size);
@@ -2257,7 +2417,15 @@ index e5f63a9..db5a4ff 100644
              modules.erase(it);
              kernel.cleanupDeadThreads();
              if (result)
-@@ -710,8 +1141,74 @@ namespace ps2x::iop::detail
+@@ -702,6 +1195,7 @@ namespace ps2x::iop::detail
+         uint64_t totalCycles = 0;
+         uint64_t totalInstructions = 0;
+         uint64_t eeCycleCarry = 0;
++        uint64_t cycleDebt = 0, debtTotal = 0, cdCompletions = 0;
+         CpuState *activeCpu = nullptr;
+         std::string lastError;
+         bool servicingDmaInterrupts = false;
+@@ -710,8 +1204,74 @@ namespace ps2x::iop::detail
          GuestCallback secrMcCommandHandler;
          GuestCallback secrMcDevIdHandler;
          GuestCallback checkKelfPathCallback;
@@ -2332,7 +2500,7 @@ index e5f63a9..db5a4ff 100644
      IopEmulator::IopEmulator(IopHost &host)
          : m_impl(std::make_unique<Impl>(host))
      {
-@@ -739,13 +1236,46 @@ namespace ps2x::iop::detail
+@@ -739,13 +1299,46 @@ namespace ps2x::iop::detail
          return m_impl->stopModule(moduleId, result);
      }
  
@@ -2379,7 +2547,7 @@ index e5f63a9..db5a4ff 100644
      }
  
      RpcResult IopEmulator::handleRpc(const RpcRequest &request)
-@@ -827,4 +1357,40 @@ namespace ps2x::iop::detail
+@@ -827,4 +1420,40 @@ namespace ps2x::iop::detail
          return static_cast<uint32_t>(m_impl->rpc.serverCount());
      }
  
@@ -2454,8 +2622,293 @@ index 01b48df..0d3e928 100644
          std::unique_ptr<Impl> m_impl;
      };
  }
+diff --git a/ps2xIOP/src/emulator/services/audio_rpc.inl b/ps2xIOP/src/emulator/services/audio_rpc.inl
+new file mode 100644
+index 0000000..b8008d8
+--- /dev/null
++++ b/ps2xIOP/src/emulator/services/audio_rpc.inl
+@@ -0,0 +1,279 @@
++// Included by IopEmulator::Impl. PES6_AUDIO_RPC (docs/AUDIO_DRIVER.md).
++// Replace the RPC producer only. The worker, LIBSD and the shared semaphore
++// objects continue to see the same memory, including the persistent reply.
++// Every command is bounded by the next external event. The costs below
++// include the MIPS delay slots and one instruction per kernel import.
++void serveAudio(CpuState &cpu, uint32_t budget)
++{
++    struct Stats
++    {
++        unsigned calls = 0, immediate = 0, queued = 0, paused = 0;
++        unsigned effects = 0, declined = 0, busy = 0;
++        ~Stats()
++        {
++            std::fprintf(stderr, "[audio:service] %u calls, %u immediate, %u queued, %u paused, "
++                         "%u native effects, %u declined, %u busy\n",
++                         calls, immediate, queued, paused, effects, declined, busy);
++        }
++    };
++    static Stats stats;
++    ++stats.calls;
++    const uint32_t base = cpu.pc - 0x6378;
++    const uint32_t count = (cpu.gpr[4] >> 21) & 15;
++    const uint32_t packet = cpu.gpr[5];
++    const uint32_t sp = cpu.gpr[29] - 40;
++    const uint32_t frame = sp - 40;
++    auto read = [&](uint32_t off) { return memory.read32(base + off); };
++    auto byte = [&](uint32_t off) { return memory.read8(base + off); };
++    auto store = [&](uint32_t off, uint32_t value) { memory.write32(base + off, value); };
++    auto put = [&](uint32_t off, uint8_t value) { memory.write8(base + off, value); };
++
++    // No instruction-level observers, interrupt, DMA or callback may fall
++    // inside an atomic record. Return with the original call untouched.
++    const uint32_t bound = count * 512u + 18u;
++    if (g_iopAnyBreak || (cpu.cop0[12] & 1u) || cpu.gpr[6] < count * 16 ||
++        !count || base > kRamSize - 0x18000 || frame < 32 || frame >= kRamSize - 80 || budget < bound ||
++        dmaDueMin <= totalCycles + bound || (!pendingGuestCallbacks.empty() &&
++            pendingGuestCallbacks.begin()->first <= totalCycles + bound) ||
++        read(0x6378) != 0x27bdffd8 || read(0x680c) != 0x27bdffd8 ||
++        read(0x6970) != 0x27bdffd8 || read(0x144) != 0x24000008 || read(0x13c) != 0x24000006)
++    {
++        ++stats.declined;
++        return;
++    }
++
++    // Only the complete synchronous words in the first selector are
++    // immediate. The two selector orders give their exact branch costs.
++    static constexpr uint16_t dispatch[] = {
++        0x116,0x10e,0x108,0x115,0x114,0x11b,0x113,0x11a,0x10c,0x10b,0x110,0x10a,
++        0x109,0x10d,0x2c,0x2b,0x31,0x39,0xb,0x34,0x33,0x36,0x35,0x38,
++        0x23,0x30,0x2f,0x2e,0x26,0x25,0x24,0x21,0x1f,0x1e,0x112,0x27,
++        0x37,0x1c,0x1b,0x32,0x106,0x105,0x104,0x103,0x102,0x66,0x65,0x64};
++    static constexpr uint16_t action[] = {
++        0x116,0x10e,0x108,0x115,0x114,0x11b,0x113,0x11a,0x10c,0x10b,0x110,0x10a,
++        0x109,0x106,0x105,0x104,0x103,0x102,0x31,0x39,0xb,0x10d,0x34,0x33,
++        0x23,0x30,0x2f,0x2e,0x26,0x25,0x24,0x21,0x1f,0x1e,0x2c,0x2b,
++        0x36,0x35,0x38,0x112,0x27,0x37,0x1c,0x1b,0x32};
++    auto index = [](const auto &table, uint32_t cmd) -> unsigned {
++        for (unsigned i = 0; i < std::size(table); ++i)
++            if (cmd == (0x22000000u | table[i]))
++                return i + 1;
++        return 0;
++    };
++    auto semaphore = [&](unsigned ordinal, uint32_t idOffset) {
++        cpu.gpr[4] = read(idOffset);
++        return kernel.dispatchSemaphoreImport(ordinal, cpu) && cpu.gpr[2] == 0;
++    };
++    uint32_t cost = 12, charged = 0;
++    auto charge = [&] {
++        totalCycles += cost - charged;
++        totalInstructions += cost - charged;
++        charged = cost;
++    };
++    // These frame stores are observable in IOP RAM even after the RPC.
++    memory.write32(sp + 36, cpu.gpr[31]);
++    memory.write32(sp + 32, cpu.gpr[16]);
++    store(0xab58, count);
++    store(0xab50, 0);
++    for (uint32_t i = 0; i < count; ++i)
++    {
++        const uint32_t row = packet + i * 16;
++        const uint32_t cmd = memory.read32(row);
++        const uint32_t a = memory.read32(row + 4), b = memory.read32(row + 8), c = memory.read32(row + 12);
++        const uint32_t kind = (cmd >> 25) & 15;
++        const unsigned sync = index(dispatch, cmd);
++        auto resume = [&] {
++            // Resume at the record boundary, including the original
++            // prologue but without repeating a previously queued command.
++            ++stats.declined;
++            cpu.gpr[16] = packet;
++            cpu.gpr[29] = sp;
++            cpu.pc = base + 0x63a8;
++            charge();
++        };
++        if (kind < 1 || kind > 9 || (!sync && read(0xa780) >= 64))
++            return resume();
++        const bool control = kind == 1;
++        const bool paused = !control && byte(0xa7bc) == 1;
++        const bool skip = paused && !byte(0x162fb + 48 * ((cmd >> 15) & 7));
++        // PollSema instead of WaitSema. If contended, replay this whole record
++        // in the original handler, before any stack or serial-number mutation.
++        // No other IOP thread runs between acquisition and SignalSema.
++        const uint32_t lock = cmd == 0x22000023 ? 0x15f14 : !sync && !skip ? 0x15f20 : 0;
++        if (lock && !semaphore(9, lock))
++        {
++            ++stats.busy;
++            return resume();
++        }
++        const uint32_t before = cost;
++        cost += 39;
++        store(0xab64, cmd);
++        store(0xab54, cmd >> 29);
++        store(0xab5c, kind);
++        store(0xab60, cmd & 1023);
++        store(0xab68, a);
++        store(0xab6c, b);
++        store(0xab70, c);
++        if (sync)
++        {
++            cost += 1 + 3 * sync + 8 + 6 + 3 * index(action, cmd);
++            memory.write32(frame + 32, base + 0x66b0);
++            memory.write32(frame + 28, 0);
++            memory.write32(frame + 24, packet);
++            switch (cmd & 0xffff)
++            {
++            case 0x1b: store(0x15ec0, byte(0xa7aa)); cost += 5; break;
++            case 0x1c: put(0xa7aa, 0); cost += 3; break;
++            case 0x1e: put(0xa7ab, a); cost += 3; break;
++            case 0x1f: put(0xa7ac, a); cost += 3; break;
++            case 0x21: store(0xa7b0, a); cost += 3; break;
++            case 0x23:
++            {
++                cost += 5;
++                const bool idle = !byte(0xa7a9);
++                if (idle)
++                    put(0xa7a9, 1);
++                store(0x15ec0, idle);
++                semaphore(6, 0x15f14);
++                cost += 5 + (idle ? 6 : 2) + 5 + 2;
++                break;
++            }
++            case 0x24: store(0xa7c0, a); cost += 3; break;
++            case 0x25: store(0xa7c4, a); cost += 3; break;
++            case 0x26: store(0xa7c8, a); cost += 3; break;
++            case 0x27: store(0x15ec0, byte(0xa7cc)); cost += 5; break;
++            case 0x2b: store(0xa7d0, 0); cost += 3; break;
++            case 0x2c:
++                for (unsigned j = 0; j < 3; ++j)
++                    store(0x15f24 + 12 * (a & 255) + 4 * j, (a >> (8 + 8 * j)) & 255);
++                cost += 23;
++                break;
++            case 0x2e: store(0x15fa4 + 4 * byte(0xa7ac), a); cost += 8; break;
++            case 0x2f: store(0x15f84 + 4 * byte(0xa7ac), a); cost += 8; break;
++            case 0x30: store(0x15fc4 + 4 * byte(0xa7ac), a); cost += 8; break;
++            case 0x31:
++            {
++                const uint32_t group = 0x162f8 + 48 * ((a >> 16) & 255);
++                put(group, a >> 8);
++                put(group + 1, a >> 8);
++                put(group + 2, a);
++                put(group + 3, (a >> 24) & 1);
++                for (unsigned off = 4; off <= 16; off += 4)
++                    store(group + off, 127);
++                put(group + 20, 0);
++                store(group + 24, 64);
++                store(group + 28, 64);
++                cost += (a >> 24) & 1 ? 59 : 57;
++                break;
++            }
++            case 0x32: store(0x97b0, a); cost += 3; break;
++            case 0x35: store(0x15ec0, read(0xa78c)); cost += 5; break;
++            case 0x36: store(0x15ec0, read(0xa790)); cost += 5; break;
++            case 0x37:
++                store(0xa7a0, a);
++                semaphore(6, 0x15f10);
++                cost += 9;
++                break;
++            case 0x39:
++            {
++                // AUDIO +85A0, LIBSD SetParam. Verify both selector pointers
++                // before either write. The right channel may cross a sample.
++                const auto param = imports.decode(base + 0x1a8);
++                const uint32_t fn = param ? imports.resolve(param->library, param->ordinal, param->version) : 0;
++                const uint32_t table = fn - 0x39a0 + 0x4ca0;
++                if (a > 1 || b > 127 || read(0x85a0) != 0x000513c0 ||
++                    !param || param->ordinal != 5 || !iequals(param->library, "libsd") ||
++                    fn < 0x39a0 || fn > kRamSize - 0x1200 ||
++                    IopMemory::physicalAddress(memory.read32(table + 4 * 11)) != 0x1f900764 ||
++                    IopMemory::physicalAddress(memory.read32(table + 4 * 12)) != 0x1f900766)
++                {
++                    cost = before;
++                    return resume();
++                }
++                memory.write32(frame - 8, base + 0x6fc8);
++                memory.write32(frame - 12, a);
++                memory.write32(frame - 16, b);
++                const uint16_t volume = static_cast<uint16_t>(b * 32767 / 127);
++                const uint32_t left = 0x1f900764 + 0x28 * a;
++                // SetParam stores on its 23rd instruction, after one import.
++                cost += 3 + 19 + 1 + 22;
++                charge();
++                write16(left, volume);
++                cost += 1 + 4 + 1 + 22;
++                charge();
++                write16(left + 2, volume);
++                cost += 1 + 5 + 2;
++                ++stats.effects;
++                break;
++            }
++            case 0x108: store(0xa7a4, a); cost += 3; break;
++            case 0x10e:
++                if (a < 31)
++                    put(0xb138 + 1432 * a, b);
++                cost += a < 31 ? 13 : 3;
++                break;
++            case 0x112: store(0x15ec0, 0x60217); cost += 5; break;
++            case 0x11a: store(0xaa28, a); cost += 3; break;
++            default:
++                cost = before;
++                return resume();
++            }
++            cost += 5 + 2;
++            ++stats.immediate;
++        }
++        else
++        {
++            if (paused)
++                cost += 12;
++            if (skip)
++            {
++                cost += 5;
++                ++stats.paused;
++            }
++            else
++            {
++                if (!control)
++                {
++                    store(0xa784, read(0xa784) + 1);
++                    store(0xa5bc, read(0xa784));
++                    store(0xab74, a >> 16);
++                    store(0xab78, a & 65535);
++                    store(0xab7c, b >> 16);
++                    store(0xab80, b & 65535);
++                }
++                memory.write32(sp + 16, base + 0xa5bc);
++                memory.write32(sp + 20, base + 0xab74);
++                memory.write32(sp + 24, control);
++                memory.write32(frame + 32, base + (control ? 0x66f8 : 0x67d0));
++                for (unsigned slot = 20; slot <= 28; slot += 4)
++                    memory.write32(frame + slot, 0);
++                memory.write32(frame + 16, packet);
++                cost += (control ? 163 : 47) + 14;
++                const uint32_t n = read(0xa780);
++                const uint32_t dst = 0x164f8 + 52 * n;
++                store(dst, control);
++                for (unsigned j = 0; j < 16; j += 4)
++                {
++                    store(dst + 4 + j, read(0xab64 + j));
++                    store(dst + 20 + j, read(0xa5bc + j));
++                    store(dst + 36 + j, read(0xab74 + j));
++                }
++                store(0xa780, n + 1);
++                if (static_cast<int32_t>(n + 1) >= static_cast<int32_t>(read(0xa764)))
++                {
++                    store(0xa764, n + 1);
++                    cost += 2;
++                }
++                semaphore(6, 0x15f20);
++                cost += 63 + 12 + (control ? 2 : 0);
++                ++stats.queued;
++            }
++        }
++        store(0xab50, i + 1);
++        cost += 9;
++    }
++    cost += 6;
++    cpu.gpr[2] = base + 0x15ec0;
++    cpu.pc = kCallReturnSentinel;
++    charge();
++}
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-index cf4fdc6..1ef728e 100644
+index cf4fdc6..6c63ba2 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 @@ -1,3 +1,6 @@
@@ -2520,7 +2973,7 @@ index cf4fdc6..1ef728e 100644
      RpcResult IopRpcBridge::handleRpc(const RpcRequest &request, IopGuestExecutor &executor)
      {
          RpcResult result{};
-@@ -292,12 +336,14 @@ namespace ps2x::iop::detail
+@@ -292,12 +336,30 @@ namespace ps2x::iop::detail
              }
          }
  
@@ -2538,14 +2991,42 @@ index cf4fdc6..1ef728e 100644
 +                                                          request.send.size,
 +                                                          0u,
 +                                                          server.gp);
++        static const char *trace = std::getenv("PES6_AUDIO_RPC_TRACE");
++        if (trace && !std::strcmp(trace, "1") && request.sid == 0x770u && server.function >= 0x6378u)
++        {
++            const uint32_t base = server.function - 0x6378u;
++            auto hash = [&](uint32_t addr, uint32_t bytes) {
++                uint32_t h = 2166136261u;
++                for (uint32_t i = 0; i < bytes; ++i)
++                    h = (h ^ m_memory.read8(addr + i)) * 16777619u;
++                return h;
++            };
++            const uint32_t depth = m_memory.read32(base + 0xa780);
++            std::fprintf(stderr, "[audio:rpc] %08x %08x ret %x %08x serial %u fifo %u %08x\n",
++                         request.function, hash(server.buffer, std::min(request.send.size, 240u)),
++                         returnPointer - base, hash(returnPointer, 16), m_memory.read32(base + 0xa784),
++                         depth, hash(base + 0x164f8, 52u * std::min(depth, 64u)));
++        }
          if (returnPointer == 0u)
              returnPointer = server.buffer;
          if (request.receive.address != 0u && request.receive.size != 0u && returnPointer != 0u)
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
-index a4286ba..0fa1a2f 100644
+index a4286ba..7d31e83 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.h
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.h
-@@ -68,6 +68,9 @@ namespace ps2x::iop::detail
+@@ -53,6 +53,11 @@ namespace ps2x::iop::detail
+         void removeServersInRange(uint32_t base, uint32_t size);
+ 
+         [[nodiscard]] bool hasServer(uint32_t sid) const noexcept;
++        [[nodiscard]] bool isAudioServer(uint32_t function, uint32_t buffer) const noexcept
++        {
++            const auto it = m_servers.find(0x770u);
++            return it != m_servers.end() && it->second.function == function && it->second.buffer == buffer;
++        }
+         [[nodiscard]] size_t serverCount() const noexcept { return m_servers.size(); }
+ 
+     private:
+@@ -68,6 +73,9 @@ namespace ps2x::iop::detail
              uint32_t queue = 0;
          };
  
@@ -3208,7 +3689,7 @@ index 0485d50..750f00b 100644
  // Additional VU0 operations
  #define PS2_VSQRT(x) sqrtf(x)
 diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
-index f247ff9..f367385 100644
+index f247ff9..da2c509 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
 @@ -258,6 +258,7 @@ struct EeThreadCreateParams
@@ -3219,7 +3700,37 @@ index f247ff9..f367385 100644
  public:
      static constexpr int kMainThreadId = 1;
      static constexpr int kFirstThreadId = 2;
-@@ -334,6 +335,10 @@ public:
+@@ -280,6 +281,9 @@ public:
+     void postEvent(EeEvent event);
+     [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
+     void accountCycles(uint32_t cycles) noexcept;
++    void startCdRead() noexcept;
++    bool cdReadBusy(bool poll) noexcept;
++    void cancelCdRead() noexcept { m_cdReadyCycle = 0; }
+     [[nodiscard]] bool isExecutingGuest() const noexcept;
+ 
+     // Kernel object API. All calls except postEvent/requestStop execute on the
+@@ -288,7 +292,7 @@ public:
+     int createThread(const EeThreadCreateParams &params);
+     int deleteThread(int id, uint32_t &ownedStack);
+     int startThread(int id, uint32_t arg, const R5900Context &caller, bool interruptSafe);
+-    [[noreturn]] void exitCurrent(bool deleteThread);
++    void exitCurrent(bool deleteThread);
+     int terminateThread(int id, uint32_t &ownedStack, bool interruptSafe);
+     int suspendThread(int id, bool interruptSafe);
+     int resumeThread(int id, bool interruptSafe);
+@@ -316,8 +320,8 @@ public:
+     int setAlarm(uint16_t ticks, uint32_t handler, uint32_t argument, uint32_t gp, uint32_t sp);
+     int cancelAlarm(int id);
+     void queueInvocation(GuestInvocation invocation);
+-    [[noreturn]] void invokeCurrent(GuestInvocation invocation);
+-    [[noreturn]] void invokeCurrentSequence(std::vector<GuestInvocation> invocations);
++    void invokeCurrent(GuestInvocation invocation);
++    void invokeCurrentSequence(std::vector<GuestInvocation> invocations);
+     [[nodiscard]] bool hasInvocation(GuestInvocationKind kind, uint64_t tag) const;
+     [[nodiscard]] uint32_t invocationStackTop();
+ 
+@@ -334,6 +338,10 @@ public:
      void dispatchIrq(bool dmac, uint32_t cause);
      void setVSyncFlag(uint32_t flagAddress, uint32_t tickAddress);
      [[nodiscard]] uint64_t currentVSyncTick() const noexcept;
@@ -3230,7 +3741,13 @@ index f247ff9..f367385 100644
      uint32_t setGsVSyncCallback(uint32_t callback, uint32_t gp, uint32_t sp);
  
      [[noreturn]] void waitVSync(uint64_t afterTick, int fixedResult = -1, std::function<void(R5900Context &)> completion = {});
-@@ -382,6 +387,7 @@ private:
+@@ -378,10 +386,13 @@ private:
+     void makeRunning(GuestThread &thread);
+     void makeDormant(GuestThread &thread);
+     void removeFromWaitObject(GuestThread &thread);
++    void setWaiting(EeWaitState wait);
++    void parkCurrent(EeWaitState wait);
+     [[noreturn]] void blockCurrent(EeWaitState wait);
      void makeReady(GuestThread &thread, int result, bool interruptSafe);
      void requestPreemptionIfHigher(const GuestThread &readyThread, bool interruptSafe);
      void applyPendingPreemption();
@@ -3238,7 +3755,7 @@ index f247ff9..f367385 100644
      void processPendingEvents();
      void processDueDeadlines();
      void processEvent(const EeEvent &event);
-@@ -423,6 +429,7 @@ private:
+@@ -423,6 +434,7 @@ private:
      int m_currentThreadId = 0;
      bool m_rescheduleRequested = false;
      bool m_timeSliceExpired = false;
@@ -3246,8 +3763,14 @@ index f247ff9..f367385 100644
      bool m_insideInterrupt = false;
      uint32_t m_pendingEeTimerInterrupts = 0;
      uint64_t m_eeCycle = 0;
+@@ -453,4 +465,5 @@ private:
+     mutable std::mutex m_snapshotMutex;
+     EeKernelSnapshot m_snapshot;
+     uint64_t m_snapshotSequence = 0;
++    uint64_t m_cdReadyCycle = 0;
+ };
 diff --git a/ps2xRuntime/include/runtime/gs/gs_backend.h b/ps2xRuntime/include/runtime/gs/gs_backend.h
-index 3f00d01..d2fe3e9 100644
+index 3f00d01..46419e9 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_backend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_backend.h
 @@ -1,5 +1,6 @@
@@ -3282,7 +3805,7 @@ index 3f00d01..d2fe3e9 100644
      virtual void LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut) = 0;
  
      virtual void BeginTransfer(const GSTransferCommand &command) = 0;
-@@ -31,4 +50,18 @@ public:
+@@ -31,4 +50,20 @@ public:
      virtual void WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value) = 0;
      virtual void SnapshotVram(std::vector<uint8_t> &out) const = 0;
      virtual GSTransferSnapshot GetTransferSnapshot() const = 0;
@@ -3300,9 +3823,11 @@ index 3f00d01..d2fe3e9 100644
 +    // before a restore overwrites local memory: no work in flight may still write it, and whatever was derived from
 +    // it is dropped without being written back
 +    virtual void DropForRestore() {}
++    // Publish deferred uploads before a raw memory hash, without flushing draw targets.
++    virtual void PrepareVramRead() {}
  };
 diff --git a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
-index 2421f9e..824f879 100644
+index 2421f9e..d8db8b6 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
 @@ -4,6 +4,7 @@
@@ -3313,7 +3838,7 @@ index 2421f9e..824f879 100644
  #include <mutex>
  #include <vector>
  
-@@ -11,6 +12,15 @@ class GSCpuBackend final : public GSRasterBackend
+@@ -11,19 +12,69 @@ class GSCpuBackend final : public GSRasterBackend
  {
  public:
      GSCpuBackend();
@@ -3329,14 +3854,20 @@ index 2421f9e..824f879 100644
  
      void Initialize(uint8_t *vram, uint32_t vramSize) override;
      void Reset() override;
-@@ -19,11 +29,47 @@ public:
+ 
+     void Submit(const GSPrimitiveBatch &batch) override;
      void LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut) override;
++    // The alternate source has GS addressing and supplies all pages touched by this load.
++    void LoadClutFrom(const GSTex0Reg &tex0, const GSTexClutReg &texclut, const uint8_t *source);
      void BeginTransfer(const GSTransferCommand &command) override;
      void UploadImage(const uint8_t *data, uint32_t sizeBytes) override;
 +    // pes6-recomp (phase 2e, texture uploads that repeat, PES6_TEX_DEDUP): the transfer state exactly as
 +    // UploadImage(data, sizeBytes) would leave it, without writing local memory (the caller knows the same texels are
 +    // already there). False = a format the fast upload loop does not take (the caller must upload)
 +    bool SkipUpload(uint32_t sizeBytes);
++    // Write a chunk into a full-sized scratch address space without
++    // advancing the real transfer or touching the plane mirrors.
++    bool PreviewUpload(uint8_t *dst, const uint8_t *data, uint32_t sizeBytes);
 +    static bool SkipUploadPsm(uint32_t dpsm);
 +    const GSTransferCommand &TransferCommand() const { return m_transfer; }
  
@@ -3377,7 +3908,7 @@ index 2421f9e..824f879 100644
  
      bool ClearFramebuffer(const GSContext &context, uint32_t rgba) override;
      uint32_t ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes) override;
-@@ -32,8 +78,13 @@ public:
+@@ -32,10 +83,16 @@ public:
      void WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value) override;
      void SnapshotVram(std::vector<uint8_t> &out) const override;
      GSTransferSnapshot GetTransferSnapshot() const override;
@@ -3387,11 +3918,15 @@ index 2421f9e..824f879 100644
 +    bool LoadState(const std::shared_ptr<void> &state) override;
  
  private:
++    void uploadImageLocked(uint8_t *dst, const uint8_t *data, uint32_t sizeBytes);
 +    void advanceUploadState(uint32_t sizeBytes, uint32_t bpp); // pes6-recomp (phase 2e): caller holds m_mutex
      void ResetUnlocked();
-     void LoadClutUnlocked(const GSTex0Reg &tex0, const GSTexClutReg &texclut);
+-    void LoadClutUnlocked(const GSTex0Reg &tex0, const GSTexClutReg &texclut);
++    void LoadClutUnlocked(const GSTex0Reg &tex0, const GSTexClutReg &texclut, const uint8_t *source);
      uint32_t ReadVramUnlocked(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const;
-@@ -65,6 +116,11 @@ private:
+     uint32_t ReadTextureVramUnlocked(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y);
+     void WriteVramUnlocked(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value);
+@@ -65,6 +122,11 @@ private:
      using ReadVramFunc = uint32_t (*)(uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t);
  
      static constexpr size_t kPsmHandlerCount = 1u << 6u;
@@ -3403,7 +3938,7 @@ index 2421f9e..824f879 100644
      mutable std::mutex m_mutex;
      uint8_t *m_vram = nullptr;
      uint32_t m_vramSize = 0;
-@@ -77,5 +133,6 @@ private:
+@@ -77,5 +139,6 @@ private:
      GSTransferCommand m_transfer{};
      GSTransferSnapshot m_transferState{};
      std::vector<uint8_t> m_localToHostBuffer;
@@ -3412,10 +3947,10 @@ index 2421f9e..824f879 100644
  };
 diff --git a/ps2xRuntime/include/runtime/gs/gs_fast_renderer.h b/ps2xRuntime/include/runtime/gs/gs_fast_renderer.h
 new file mode 100644
-index 0000000..cc76b47
+index 0000000..aa759ec
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/gs/gs_fast_renderer.h
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,41 @@
 +#pragma once
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (docs/GS_FAST_RENDERER.md), selected with
 +// PES6_GS_RENDERER=fast (the exact renderer, gs_hw_renderer.h, stays the default: PES6_GS_RENDERER=accurate).
@@ -3430,6 +3965,8 @@ index 0000000..cc76b47
 +
 +#include "runtime/gs/gs_backend.h"
 +
++#include <cstdlib>
++#include <cstring>
 +#include <memory>
 +
 +class GSFastRenderer : public GSRasterBackend
@@ -3442,6 +3979,19 @@ index 0000000..cc76b47
 +
 +// PES6_GS_RENDERER (or PS2X_GS_RENDERER): "fast" selects the fast renderer; anything else (default "accurate") the exact one.
 +bool gsFastRendererWanted();
++
++// PORT_STATUS §7.28–30. Only promote the two defaults on the tested GPU
++// configuration. Each path still applies its own eligibility checks.
++inline bool pes6NativeGraphicsDefaults()
++{
++    const auto is = [](const char *name, const char *value) {
++        const char *v = std::getenv(name);
++        return v && std::strcmp(v, value) == 0;
++    };
++    return gsFastRendererWanted() && is("PES6_NATIVE", "all") &&
++           is("PES6_NATIVE_SKIN", "all") && is("PES6_NATIVE_GPU", "all") &&
++           is("PES6_OWN_TARGET", "1") && is("PES6_WIDE", "1") && is("PS2X_GS_SCALE", "2");
++}
 diff --git a/ps2xRuntime/include/runtime/gs/gs_fill_rule.h b/ps2xRuntime/include/runtime/gs/gs_fill_rule.h
 new file mode 100644
 index 0000000..4a8e369
@@ -4167,7 +4717,7 @@ index 836a3ff..76fad00 100644
  struct GSPrimitiveBatch
  {
 diff --git a/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h b/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h
-index 2012083..47f0037 100644
+index 2012083..f89d35d 100644
 --- a/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h
 +++ b/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h
 @@ -22,6 +22,7 @@ struct GifArbiterPacket
@@ -4177,6 +4727,15 @@ index 2012083..47f0037 100644
 +    friend struct Ps2SaveStateAccess; // pes6-recomp: save states (ps2_savestate.cpp, NATIVE_PORT.md 2.21)
  public:
      using ProcessPacketFn = std::function<void(const uint8_t *, uint32_t)>;
+ 
+@@ -32,6 +33,8 @@ public:
+ 
+     void submit(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool path2DirectHl = false);
+ 
++    // Borrow a PATH2 buffer until this call returns. No packet may overtake a queued path.
++    bool tryImmediatePath2(const uint8_t *data, uint32_t sizeBytes);
+     void drain();
+     bool empty() const { return m_queue.empty(); }
  
 diff --git a/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h b/ps2xRuntime/include/runtime/gs/ps2_gs_memory.h
 index c784ff7..5b08d47 100644
@@ -4242,10 +4801,10 @@ index ea86a9c..08d2c15 100644
      struct PendingTransfer
 diff --git a/ps2xRuntime/include/runtime/ps2_native_hooks.h b/ps2xRuntime/include/runtime/ps2_native_hooks.h
 new file mode 100644
-index 0000000..4c6f917
+index 0000000..01fb6d0
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_native_hooks.h
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,71 @@
 +#pragma once
 +// pes6-recomp (native port, docs/NATIVE_PORT.md): optional observation hooks for the game layer.
 +// All pointers are null by default; the runtime only pays a null check. They run on the thread that does the work
@@ -4254,7 +4813,8 @@ index 0000000..4c6f917
 +
 +// 2 = vif1TaggedNop with Ps2xNativeOut and the gsStrip entry (phase 4)
 +// 3 = Ps2xNativeOut::skin and the gsSkin entry (model parts transformed on the GPU, docs/NATIVE_PORT.md 2.18)
-+#define PS2X_NATIVE_HOOKS_VERSION 3
++// 4 = optional model texture and palette IDs on a native skin job
++#define PS2X_NATIVE_HOOKS_VERSION 4
 +
 +struct GSPrimitiveBatch;
 +
@@ -4284,6 +4844,7 @@ index 0000000..4c6f917
 +    const uint8_t *consts = nullptr;
 +    uint32_t constBytes = 0;
 +    uint32_t count = 0; // strip positions (index list lanes)
++    uint64_t textureId = 0; // low = image key, high = CLUT key. Zero disables the alias.
 +};
 +
 +struct Ps2xNativeOut
@@ -4417,7 +4978,7 @@ index 67c8184..ee9012c 100644
  };
  
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index c5e31c4..b094c06 100644
+index c5e31c4..68d0064 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,6 +1,17 @@
@@ -4438,7 +4999,7 @@ index c5e31c4..b094c06 100644
  #include "ps2_runtime_macros.h"
  
  #include <algorithm>
-@@ -9,6 +20,428 @@
+@@ -9,6 +20,538 @@
  #include <limits>
  #include <stdexcept>
  
@@ -4461,12 +5022,115 @@ index c5e31c4..b094c06 100644
 +extern uint32_t *g_ps2xGifStatFastSlot;        // ps2_memory.cpp: GIF_STAT's slot once cached, else null
 +namespace
 +{
++// A leaf SDK syscall has exactly one continuation: JR RA, immediately after
++// SYSCALL. Leave PC there on a transfer so dispatchGuestBranch returns false
++// through the generated callers. The next guest dispatch charges the same
++// checkpoint as after an exception. No C++ stack or lock survives a return.
++struct SyscallScope
++{
++    static thread_local SyscallScope *active;
++    bool yielded = false;
++
++    SyscallScope() { assert(!active); active = this; }
++    ~SyscallScope() { active = nullptr; }
++};
++thread_local SyscallScope *SyscallScope::active = nullptr;
++uint64_t continuationCounts[5] = {};
++// Do not remove the thread or grow its invocation vector while a generated
++// caller might still inspect its context. Commit at the dispatcher boundary.
++struct DispatchContinuation
++{
++    static thread_local DispatchContinuation *active;
++    std::optional<bool> exit;
++    std::vector<GuestInvocation> callbacks;
++    uint32_t resumePc = 0;
++
++    DispatchContinuation() { assert(!active); active = this; }
++    ~DispatchContinuation() { active = nullptr; }
++
++    void defer(R5900Context &parent, GuestInvocation invocation)
++    {
++        if (auto *scope = SyscallScope::active)
++            scope->yielded = true;
++        // An HLE thunk has already advanced PC to its caller's return
++        // address. Force the generated dispatchers to return to run().
++        if (callbacks.empty())
++        {
++            resumePc = parent.pc;
++            parent.pc = 0;
++        }
++        callbacks.push_back(std::move(invocation));
++    }
++};
++thread_local DispatchContinuation *DispatchContinuation::active = nullptr;
++
++void syscallLeaf(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
++{
++    uint32_t instruction;
++    std::memcpy(&instruction, ram + ctx->pc, 4);
++    SET_GPR_S32(ctx, 3, static_cast<int16_t>(instruction));
++    ctx->pc += 8;
++    SyscallScope scope;
++    runtime->handleSyscall(ram, ctx, 0u);
++    if (!scope.yielded)
++        ctx->pc = GPR_U32(ctx, 31);
++}
++
++void installContinuations(PS2Runtime &runtime, const uint8_t *ram)
++{
++    // SLES-54203, only the four-instruction SDK leaves. The existing
++    // post-syscall entry, other stubs and HLE completions remain intact.
++    unsigned installed = 0;
++    for (uint32_t pc = 0x104F40; pc < 0x10FBC0; pc += 4)
++    {
++        uint32_t w[4];
++        std::memcpy(w, ram + pc, sizeof(w));
++        if ((w[0] >> 16) != 0x2403 || w[1] != 12 || w[2] != 0x03E00008 || w[3] != 0)
++            continue;
++        if (runtime.hasFunction(pc) && runtime.hasFunction(pc + 8) && runtime.replaceFunction(pc, syscallLeaf))
++            ++installed;
++    }
++    std::fprintf(stderr, "[ee:continue] installed %u syscall leaves\n", installed);
++    std::atexit([] {
++        for (int i = 0; i < 5; ++i)
++            std::fprintf(stderr, "[ee:continue] %s %llu, throws %llu\n", g_eeTransferThrowSites[i],
++                         (unsigned long long)continuationCounts[i], (unsigned long long)g_eeTransferThrows[i]);
++    });
++}
++
 +const uint64_t *g_eeCycleNow = nullptr;
 +uint64_t g_timerGiven = 0u;   // m_eeCycle already handed to the EE timers
 +uint64_t g_iopGiven = 0u;     // m_eeCycle already handed to the IOP
 +uint64_t g_iopBudget = 0u;    // the IOP runs once m_eeCycle - g_iopGiven reaches this (0: at the next call)
 +// below g_ps2xCheckpointFast.fastLimit, a checkpoint has no timer/IOP work (0: none)
 +bool g_eagerIop = false;
++bool guestDeadlines()
++{
++    static const bool on = [] {
++        const char *v = std::getenv("PS2X_GUEST_DEADLINES");
++        return v && !std::strcmp(v, "1");
++    }();
++    return on;
++}
++// steady_clock is monotonic on macOS. Only the display may bring the
++// guest forward. Host execution time must never choose the next alarm.
++bool macVblank()
++{
++    static const bool on = [] {
++        const char *v = std::getenv("PS2X_MAC_VBLANK");
++        if (!v || std::strcmp(v, "1"))
++            return false;
++        const bool ok = guestDeadlines() && !ps2xDeterministic() && !ps2xUnpaced();
++        std::fprintf(stderr, "[sched] Mac vblank %s\n", ok ? "on" : "ignored (needs guest deadlines, paced live mode)");
++        return ok;
++    }();
++    return on;
++}
++bool isBlank(EeEventType type)
++{
++    return type == EeEventType::VBlankStart || type == EeEventType::VBlankEnd;
++}
++uint64_t cdRequests = 0, cdPolls = 0, cdWaits = 0, clockJumps = 0;
 +// pes6-recomp (timing wall, 12/12): PS2X_IOP_FRAME_CLOCK=1, only with PS2X_DETERMINISTIC=1. The IOP is not fed the EE's
 +// cycles as they are counted; its threads run once per vblank start, for one vblank period of EE cycles. What they do
 +// becomes visible to the EE at vblank starts only. What the EE sends the IOP still acts at once (a synchronous RPC runs
@@ -4504,6 +5168,8 @@ index c5e31c4..b094c06 100644
 +        fastCheck = std::getenv("PS2X_EE_FAST_CHECK") != nullptr;
 +        const char *env = std::getenv("PS2X_REALTIME");
 +        realtime = env != nullptr && *env != '\0' && std::strcmp(env, "0") != 0;
++        if (guestDeadlines())
++            realtime = macVblank();
 +        leaf = !fastOff && !fastCheck;
 +    }
 +};
@@ -4535,14 +5201,6 @@ index c5e31c4..b094c06 100644
 +    }
 +    void stateHashVblank(uint64_t tick)
 +    {
-+        // pes6-recomp (tests, 29/11): PS2X_EXIT_AT_VB=<vblank> ends the run there (same game time in every A/B run)
-+        static const uint64_t exitAt = std::getenv("PS2X_EXIT_AT_VB") ? std::strtoull(std::getenv("PS2X_EXIT_AT_VB"), nullptr, 10) : 0u;
-+        if (exitAt && tick >= exitAt)
-+        {
-+            std::fprintf(stderr, "[headless] PS2X_EXIT_AT_VB: vblank %llu reached\n", (unsigned long long)tick);
-+            std::fflush(stderr);
-+            std::exit(0);
-+        }
 +        static const uint64_t every = []() -> uint64_t
 +        {
 +            const char *e = std::getenv("PS2X_STATE_HASH_EVERY");
@@ -4736,6 +5394,19 @@ index c5e31c4..b094c06 100644
 +        }
 +        if (every == 0u || tick % every != 0u || !g_benchRuntime)
 +            return;
++        // The worker writes VU memory, GIF state and GS pages included in
++        // "more". Wait before taking any part of the diagnostic snapshot.
++        static const bool syncHash = [] {
++            const char *v = std::getenv("PS2X_STATE_HASH_SYNC");
++            return v && !std::strcmp(v, "1");
++        }();
++        if (syncHash && Vif1Async::enabled())
++        {
++            const bool busy = !Vif1Async::idle();
++            Vif1Async::sync(Vif1Async::R_OTHER);
++            if (busy)
++                std::fprintf(stderr, "[hash:sync] vb%llu VIF1 active at snapshot\n", (unsigned long long)tick);
++        }
 +        PS2Memory &m = g_benchRuntime->memory();
 +        static std::vector<uint8_t> iop(0x200000u);
 +        const bool ok = g_benchRuntime->readIopMemory(0u, iop.data(), iop.size());
@@ -4867,7 +5538,7 @@ index c5e31c4..b094c06 100644
  namespace
  {
      constexpr int KE_OK = 0;
-@@ -31,7 +464,32 @@ namespace
+@@ -31,7 +574,32 @@ namespace
      constexpr uint32_t WEF_OR = 0x01u;
      constexpr uint32_t WEF_CLEAR = 0x10u;
      constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
@@ -4901,7 +5572,7 @@ index c5e31c4..b094c06 100644
      constexpr auto kVBlankDuration = std::chrono::microseconds(500);
      constexpr uint64_t kAlarmTickMicroseconds = 64u;
      constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
-@@ -50,7 +508,7 @@ namespace
+@@ -50,7 +618,7 @@ namespace
          return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
      }
  
@@ -4910,13 +5581,15 @@ index c5e31c4..b094c06 100644
      constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
      constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
  
-@@ -111,7 +569,23 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+@@ -111,7 +679,25 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      m_timeSliceExpired = false;
      m_insideInterrupt = false;
      m_pendingEeTimerInterrupts = 0u;
 +    if (g_eeCycleNow == &m_eeCycle && m_eeCycle > g_iopGiven && !iopFrameClock()) // pes6-recomp: cycles summed for the IOP go to its carry
 +        m_runtime.advanceIopEeCycles(m_eeCycle - g_iopGiven);
      m_eeCycle = 0u;
++    m_cdReadyCycle = 0u;
++    cdRequests = cdPolls = cdWaits = clockJumps = 0;
 +    g_eeCycleNow = &m_eeCycle;
 +    g_timerGiven = 0u; // the timers are reset below (resetEeTimers)
 +    g_iopGiven = 0u;
@@ -4934,7 +5607,7 @@ index c5e31c4..b094c06 100644
      m_sliceEndCycle = kDefaultTimeSliceCycles;
      m_stopRequested.store(false, std::memory_order_release);
      m_checkpointPending.store(false, std::memory_order_release);
-@@ -146,9 +620,13 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+@@ -146,9 +732,13 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      main.status = EeThreadStatus::Ready;
      m_threads.emplace(main.id, std::move(main));
      m_readyQueues[0].push_back(kMainThreadId);
@@ -4951,7 +5624,18 @@ index c5e31c4..b094c06 100644
      publishSnapshot();
  }
  
-@@ -164,6 +642,112 @@ void EeScheduler::run()
+@@ -156,6 +746,10 @@ void EeScheduler::run()
+ {
+     assertExecutor();
+     m_running.store(true, std::memory_order_release);
++    const char *opt = std::getenv("PS2X_EE_CONTINUATIONS");
++    const bool continuations = !opt || std::strcmp(opt, "0") != 0;
++    if (continuations)
++        installContinuations(m_runtime, m_rdram);
+ 
+     while (!m_stopRequested.load(std::memory_order_acquire))
+     {
+@@ -164,6 +758,112 @@ void EeScheduler::run()
          {
              break;
          }
@@ -5064,7 +5748,7 @@ index c5e31c4..b094c06 100644
  
          if (m_currentThreadId == 0)
          {
-@@ -286,6 +870,34 @@ void EeScheduler::run()
+@@ -286,6 +986,34 @@ void EeScheduler::run()
              continue;
          }
          PS2Runtime::RecompiledFunction function = m_runtime.lookupFunction(context.pc);
@@ -5099,7 +5783,31 @@ index c5e31c4..b094c06 100644
  
          if (checkpointDue(kGuestDispatchCycles))
          {
-@@ -314,6 +926,13 @@ void EeScheduler::run()
+@@ -296,7 +1024,22 @@ void EeScheduler::run()
+         {
+             m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
+             m_guestExecuting.store(true, std::memory_order_release);
+-            function(m_rdram, &context, &m_runtime);
++            if (continuations)
++            {
++                DispatchContinuation next;
++                function(m_rdram, &context, &m_runtime);
++                if (!next.callbacks.empty())
++                {
++                    context.pc = next.resumePc;
++                    for (auto &callback : next.callbacks)
++                        running->invocations.push_back(std::move(callback));
++                    publishSnapshot();
++                }
++                if (next.exit.has_value())
++                    exitCurrent(*next.exit);
++            }
++            else
++                function(m_rdram, &context, &m_runtime);
+             m_guestExecuting.store(false, std::memory_order_release);
+             m_insideInterrupt = false;
+         }
+@@ -314,6 +1057,13 @@ void EeScheduler::run()
          }
  
          processPendingEvents();
@@ -5113,7 +5821,7 @@ index c5e31c4..b094c06 100644
          if (m_rescheduleRequested && m_currentThreadId != 0)
          {
              GuestThread *preempted = currentThread();
-@@ -356,44 +975,194 @@ void EeScheduler::postEvent(EeEvent event)
+@@ -356,35 +1106,209 @@ void EeScheduler::postEvent(EeEvent event)
  
  bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
  {
@@ -5206,13 +5914,26 @@ index c5e31c4..b094c06 100644
 +                const auto now = std::chrono::steady_clock::now();
 +                for (const ScheduledEvent &item : m_deadlines)
 +                {
++                    if (guestDeadlines() && !isBlank(item.event.type))
++                        continue;
 +                    if (item.hostDeadline <= now && item.deadlineCycle > m_eeCycle && (target == 0u || item.deadlineCycle < target))
 +                        target = item.deadlineCycle;
 +                }
 +            }
 +            if (target != 0u)
 +            {
-+                accountCycles(static_cast<uint32_t>(std::min<uint64_t>(target - m_eeCycle, 0xFFFFFFFFull)));
++                if (guestDeadlines())
++                {
++                    const auto next = m_nextDeadlineCycle.load(std::memory_order_acquire);
++                    if (next)
++                        target = std::min(target, next);
++                    target = std::min(target, satAdd(m_eeCycle, m_runtime.memory().cyclesUntilNextEeTimerInterrupt()));
++                    if (m_cdReadyCycle > m_eeCycle)
++                        target = std::min(target, m_cdReadyCycle);
++                    ++clockJumps;
++                }
++                if (target > m_eeCycle)
++                    accountCycles(static_cast<uint32_t>(std::min<uint64_t>(target - m_eeCycle, 0xFFFFFFFFull)));
 +            }
 +        }
 +
@@ -5271,11 +5992,6 @@ index c5e31c4..b094c06 100644
  
 -    const GuestThread *running = currentThread();
 -    if (running != nullptr && hasReadyAtOrAbovePriority(running->currentPriority))
--    {
--        m_rescheduleRequested = true;
--        m_timeSliceExpired = true;
--        return true;
--    }
 +// pes6-recomp (IOP/EE efficiency session): accountCycles() used to hand every checkpoint's cycles (a few dozen, ~270k
 +// times per vblank in a match) to the EE timers and to the IOP. Neither does anything with them until a known cycle:
 +//  - the IOP only runs once its carry of EE cycles reaches a batch (IopEmulator::eeCyclesUntilRun);
@@ -5286,9 +6002,7 @@ index c5e31c4..b094c06 100644
 +// while FQC is 0 (checked inline). Same calls with the same totals as before, so the same state.
 +// PS2X_EE_TIMER_EAGER / PS2X_EE_TIMER_CHECK / PS2X_IOP_EAGER_CYCLES / PS2X_EE_SLOW_CHECKPOINT turn the fast path
 +// off. PS2X_REALTIME's jumps go through accountCycles() as before.
- 
--    renewTimeSlice();
--    return false;
++
 +// EE cycles counted but not yet handed to the timers; the caller takes them (timer register access, next event query)
 +uint64_t ps2xEeTakeTimerCycles() noexcept
 +{
@@ -5305,9 +6019,40 @@ index c5e31c4..b094c06 100644
 +        g_iopGiven = *g_eeCycleNow;
 +    g_iopBudget = iopFrameClock() ? kIopNoBudget : 0u;
 +    g_ps2xCheckpointFast.fastLimit = 0u;
++}
++
++// EE HLE still copies synchronously. Match cdvdman's existing 128 IOP
++// cycle completion delay at 8:1. Only the observable busy bit is delayed.
++void EeScheduler::startCdRead() noexcept
++{
++    if (guestDeadlines())
+     {
+-        m_rescheduleRequested = true;
+-        m_timeSliceExpired = true;
+-        return true;
++        ++cdRequests;
++        m_cdReadyCycle = satAdd(m_eeCycle, 128u * 8u);
+     }
+-
+-    renewTimeSlice();
++}
++bool EeScheduler::cdReadBusy(bool poll) noexcept
++{
++    if (m_cdReadyCycle > m_eeCycle)
++    {
++        if (poll)
++        {
++            ++cdPolls;
++            return true;
++        }
++        ++cdWaits;
++        accountCycles(static_cast<uint32_t>(m_cdReadyCycle - m_eeCycle));
++    }
++    m_cdReadyCycle = 0;
+     return false;
  }
  
- void EeScheduler::accountCycles(uint32_t cycles) noexcept
+@@ -392,8 +1316,23 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
  {
      const uint64_t elapsed = std::max<uint64_t>(1u, cycles);
      m_eeCycle += elapsed;
@@ -5333,39 +6078,127 @@ index c5e31c4..b094c06 100644
      if (m_pendingEeTimerInterrupts != 0u)
      {
          m_checkpointPending.store(true, std::memory_order_release);
-@@ -526,6 +1295,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
+@@ -508,8 +1447,14 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
+     return KE_OK;
+ }
+ 
+-[[noreturn]] void EeScheduler::exitCurrent(bool deleteThreadRecord)
++void EeScheduler::exitCurrent(bool deleteThreadRecord)
+ {
++    if (auto *scope = SyscallScope::active)
++    {
++        scope->yielded = true;
++        DispatchContinuation::active->exit = deleteThreadRecord;
++        return;
++    }
+     assertExecutor();
+     GuestThread *exiting = currentThread();
+     assert(exiting != nullptr);
+@@ -526,6 +1471,12 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
          m_runtime.guestFree(ownedStack);
      }
      publishSnapshot();
++    if (DispatchContinuation::active && DispatchContinuation::active->exit.has_value())
++    {
++        ++continuationCounts[0];
++        return;
++    }
 +    ++g_eeTransferThrows[0]; // PS2X_BENCH statistics (exitCurrent)
      throw EeDispatcherTransfer{};
  }
  
-@@ -815,6 +1585,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
+@@ -648,7 +1599,7 @@ void EeScheduler::sleepCurrent()
+         setReturnS32(&self->activeContext(), KE_OK);
+         return;
+     }
+-    blockCurrent(EeWaitState{EeWaitReason::Sleep, std::monostate{}});
++    parkCurrent(EeWaitState{EeWaitReason::Sleep, std::monostate{}});
+ }
+ 
+ int EeScheduler::wakeupThread(int id, bool interruptSafe)
+@@ -815,6 +1766,13 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
      m_rescheduleRequested = false;
      m_timeSliceExpired = false;
      publishSnapshot();
++    if (auto *scope = SyscallScope::active)
++    {
++        scope->yielded = true;
++        ++continuationCounts[1];
++        return;
++    }
 +    ++g_eeTransferThrows[1]; // PS2X_BENCH statistics (transferIfRequested)
      throw EeDispatcherTransfer{};
  }
  
-@@ -1118,6 +1889,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+@@ -930,7 +1888,7 @@ void EeScheduler::waitSemaphore(int id)
+     GuestThread *self = currentThread();
+     assert(self != nullptr);
+     object->waiters.push_back(self->id);
+-    blockCurrent(EeWaitState{EeWaitReason::Semaphore, EeSemaphoreWait{id}});
++    parkCurrent(EeWaitState{EeWaitReason::Semaphore, EeSemaphoreWait{id}});
+ }
+ 
+ int EeScheduler::createEventFlag(uint32_t initialBits, uint32_t attr, uint32_t option)
+@@ -1053,7 +2011,7 @@ void EeScheduler::waitEventFlag(int id, uint32_t bits, uint32_t mode, uint32_t r
+         return;
+     }
+     flag->waiters.push_back(self->id);
+-    blockCurrent(EeWaitState{EeWaitReason::EventFlag,
++    parkCurrent(EeWaitState{EeWaitReason::EventFlag,
+                              EeEventFlagWait{id, bits, mode, resultAddress}});
+ }
+ 
+@@ -1106,7 +2064,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+     m_checkpointPending.store(true, std::memory_order_release);
+ }
+ 
+-[[noreturn]] void EeScheduler::invokeCurrent(GuestInvocation invocation)
++void EeScheduler::invokeCurrent(GuestInvocation invocation)
+ {
+     assertExecutor();
+     GuestThread *owner = currentThread();
+@@ -1116,12 +2074,19 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+         SET_GPR_U32(&invocation.context, 29, invocationStackTop());
+     }
      invocation.sequence = ++m_invocationSequence;
++    if (auto *next = DispatchContinuation::active)
++    {
++        next->defer(owner->activeContext(), std::move(invocation));
++        ++continuationCounts[2];
++        return;
++    }
      owner->invocations.push_back(std::move(invocation));
      publishSnapshot();
 +    ++g_eeTransferThrows[2]; // PS2X_BENCH statistics (invokeCurrent)
      throw EeDispatcherTransfer{};
  }
  
-@@ -1137,6 +1909,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
-         owner->invocations.push_back(std::move(*it));
+-[[noreturn]] void EeScheduler::invokeCurrentSequence(std::vector<GuestInvocation> invocations)
++void EeScheduler::invokeCurrentSequence(std::vector<GuestInvocation> invocations)
+ {
+     assertExecutor();
+     GuestThread *owner = currentThread();
+@@ -1134,9 +2099,18 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
+             SET_GPR_U32(&it->context, 29, invocationStackTop());
+         }
+         it->sequence = ++m_invocationSequence;
+-        owner->invocations.push_back(std::move(*it));
++        if (auto *next = DispatchContinuation::active)
++            next->defer(owner->activeContext(), std::move(*it));
++        else
++            owner->invocations.push_back(std::move(*it));
++    }
++    if (DispatchContinuation::active)
++    {
++        ++continuationCounts[3];
++        return;
      }
      publishSnapshot();
 +    ++g_eeTransferThrows[3]; // PS2X_BENCH statistics (invokeCurrentSequence)
      throw EeDispatcherTransfer{};
  }
  
-@@ -1219,7 +1992,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
+@@ -1219,7 +2193,17 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
      {
          handlers.erase(it);
      }
@@ -5384,7 +6217,7 @@ index c5e31c4..b094c06 100644
  }
  
  int EeScheduler::setIrqHandlerEnabled(bool dmac, int id, bool enabled)
-@@ -1240,6 +2023,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1240,6 +2224,18 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
      if (cause < 32u)
      {
          uint32_t &mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
@@ -5403,7 +6236,7 @@ index c5e31c4..b094c06 100644
          if (enabled)
          {
              mask |= 1u << cause;
-@@ -1248,6 +2043,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1248,6 +2244,7 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
          {
              mask &= ~(1u << cause);
          }
@@ -5411,7 +6244,7 @@ index c5e31c4..b094c06 100644
      }
      return KE_OK;
  }
-@@ -1255,7 +2051,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1255,7 +2252,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
  void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
  {
      assertExecutor();
@@ -5426,7 +6259,7 @@ index c5e31c4..b094c06 100644
      if (cause < 32u && (mask & (1u << cause)) == 0u)
      {
          return;
-@@ -1476,14 +2278,28 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
+@@ -1476,14 +2479,28 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
      }
  }
  
@@ -5455,7 +6288,7 @@ index c5e31c4..b094c06 100644
      EeKernelSnapshot next{};
      next.sequence = ++m_snapshotSequence;
      next.eeCycle = m_eeCycle;
-@@ -1613,6 +2429,25 @@ void EeScheduler::removeReady(GuestThread &item)
+@@ -1613,6 +2630,25 @@ void EeScheduler::removeReady(GuestThread &item)
  
  GuestThread *EeScheduler::selectReady()
  {
@@ -5481,15 +6314,40 @@ index c5e31c4..b094c06 100644
      for (auto &queue : m_readyQueues)
      {
          if (queue.empty())
-@@ -1688,6 +2523,7 @@ void EeScheduler::blockCurrent(EeWaitState wait)
+@@ -1680,7 +2716,7 @@ void EeScheduler::removeFromWaitObject(GuestThread &item)
+     item.wait = {};
+ }
+ 
+-void EeScheduler::blockCurrent(EeWaitState wait)
++void EeScheduler::setWaiting(EeWaitState wait)
+ {
+     GuestThread *self = currentThread();
+     assert(self != nullptr);
+@@ -1688,6 +2724,23 @@ void EeScheduler::blockCurrent(EeWaitState wait)
      self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
      m_currentThreadId = 0;
      publishSnapshot();
-+    ++g_eeTransferThrows[4]; // PS2X_BENCH statistics (blockCurrent)
++}
++
++void EeScheduler::parkCurrent(EeWaitState wait)
++{
++    auto *scope = SyscallScope::active;
++    if (!scope)
++        blockCurrent(std::move(wait));
++    setWaiting(std::move(wait));
++    scope->yielded = true;
++    ++continuationCounts[4];
++}
++
++void EeScheduler::blockCurrent(EeWaitState wait)
++{
++    // VSync/external waits have HLE-specific code after the call.
++    setWaiting(std::move(wait));
++    ++g_eeTransferThrows[4];
      throw EeDispatcherTransfer{};
  }
  
-@@ -1720,12 +2556,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
+@@ -1720,12 +2773,33 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
      }
  }
  
@@ -5523,7 +6381,7 @@ index c5e31c4..b094c06 100644
      if (m_currentThreadId == 0)
      {
          m_rescheduleRequested = false;
-@@ -1740,9 +2597,16 @@ void EeScheduler::applyPendingPreemption()
+@@ -1740,9 +2814,16 @@ void EeScheduler::applyPendingPreemption()
      m_timeSliceExpired = false;
  }
  
@@ -5540,7 +6398,7 @@ index c5e31c4..b094c06 100644
      processDueDeadlines();
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
-@@ -1775,13 +2639,30 @@ void EeScheduler::processPendingEvents()
+@@ -1775,15 +2856,46 @@ void EeScheduler::processPendingEvents()
  
  void EeScheduler::processDueDeadlines()
  {
@@ -5567,13 +6425,29 @@ index c5e31c4..b094c06 100644
 -        std::vector<ScheduledEvent> due;
 +        due.clear();
          std::chrono::steady_clock::time_point pacingDeadline{};
++        uint64_t firstCycle = ~0ull;
          {
              std::unique_lock lock(m_eventMutex);
 -            const auto now = std::chrono::steady_clock::now();
              for (const ScheduledEvent &item : m_deadlines)
              {
++                if (guestDeadlines())
++                {
++                    // Dispatch one guest instant per batch. Only a vblank
++                    // at this instant can impose a wall-clock wait.
++                    if (item.deadlineCycle > m_eeCycle || item.deadlineCycle > firstCycle)
++                        continue;
++                    if (item.deadlineCycle < firstCycle)
++                        pacingDeadline = std::chrono::steady_clock::time_point::min();
++                    firstCycle = item.deadlineCycle;
++                    if (isBlank(item.event.type))
++                        pacingDeadline = std::max(pacingDeadline, item.hostDeadline);
++                    continue;
++                }
                  if (item.deadlineCycle <= m_eeCycle &&
-@@ -1798,11 +2679,31 @@ void EeScheduler::processDueDeadlines()
+                     (pacingDeadline == std::chrono::steady_clock::time_point{} ||
+                      item.hostDeadline < pacingDeadline))
+@@ -1798,11 +2910,31 @@ void EeScheduler::processDueDeadlines()
                  return;
              }
  
@@ -5606,16 +6480,22 @@ index c5e31c4..b094c06 100644
                  if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
                  {
                      updateNextDeadline();
-@@ -1814,7 +2715,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1812,9 +2944,11 @@ void EeScheduler::processDueDeadlines()
+ 
+             const auto pacedNow = std::chrono::steady_clock::now();
              auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
-                                               [this, pacedNow](const ScheduledEvent &item)
-                                               { return item.deadlineCycle <= m_eeCycle &&
+-                                              [this, pacedNow](const ScheduledEvent &item)
+-                                              { return item.deadlineCycle <= m_eeCycle &&
 -                                                       item.hostDeadline <= pacedNow; });
++                                              [this, pacedNow, firstCycle](const ScheduledEvent &item)
++                                              { if (guestDeadlines())
++                                                    return item.deadlineCycle == firstCycle;
++                                                return item.deadlineCycle <= m_eeCycle &&
 +                                                       (ps2xUnpaced() || item.hostDeadline <= pacedNow); });
              due.insert(due.end(),
                         std::make_move_iterator(m_deadlines.begin()),
                         std::make_move_iterator(firstFuture));
-@@ -1822,6 +2723,8 @@ void EeScheduler::processDueDeadlines()
+@@ -1822,6 +2956,8 @@ void EeScheduler::processDueDeadlines()
              updateNextDeadline();
          }
  
@@ -5624,7 +6504,7 @@ index c5e31c4..b094c06 100644
          std::sort(due.begin(), due.end(), [](const ScheduledEvent &left, const ScheduledEvent &right)
                    {
                        if (left.deadlineCycle != right.deadlineCycle)
-@@ -1843,18 +2746,59 @@ void EeScheduler::processDueDeadlines()
+@@ -1843,18 +2979,59 @@ void EeScheduler::processDueDeadlines()
              return;
          }
  
@@ -5645,7 +6525,7 @@ index c5e31c4..b094c06 100644
 +                static const std::chrono::milliseconds maxLag([]
 +                                                              {
 +                                                                  const char *v = std::getenv("PS2X_PACING_MAX_LAG_MS");
-+                                                                  return v ? std::atoll(v) : 0LL; }());
++                                                                  return v ? std::atoll(v) : (macVblank() ? 100LL : 0LL); }());
 +                std::chrono::steady_clock::duration lagShift{0};
 +                if (maxLag.count() > 0)
 +                {
@@ -5690,7 +6570,7 @@ index c5e31c4..b094c06 100644
          }
      }
  }
-@@ -1867,7 +2811,18 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1867,7 +3044,36 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
@@ -5702,14 +6582,32 @@ index c5e31c4..b094c06 100644
 +        m_runtime.memory().raiseIntcStat(1u << 2u); // pes6-recomp patch
          ++m_vsyncTick;
 +        g_benchRuntime = &m_runtime;
++        if (guestDeadlines() && (m_vsyncTick % 500u) == 0u)
++            std::fprintf(stderr, "[sched:guest] vb%llu CD %llu busy %llu waits %llu vblank jumps %llu\n",
++                         m_vsyncTick, cdRequests, cdPolls, cdWaits, clockJumps);
 +        benchVblank(m_vsyncTick);
++        // PS2X_EXIT_AT_VB ends the run before hashing or delivering this vblank.
++        {
++            static const uint64_t exitAt = std::getenv("PS2X_EXIT_AT_VB") ? std::strtoull(std::getenv("PS2X_EXIT_AT_VB"), nullptr, 10) : 0u;
++            if (exitAt && m_vsyncTick >= exitAt)
++            {
++                std::fprintf(stderr, "[headless] PS2X_EXIT_AT_VB: vblank %llu reached\n", (unsigned long long)m_vsyncTick);
++                std::fflush(stderr);
++                if (ps2xJoinHeadlessAtVblank(m_vsyncTick))
++                {
++                    requestStop();
++                    return;
++                }
++                std::exit(0);
++            }
++        }
 +        stateHashVblank(m_vsyncTick);
 +        if (g_ps2xVblankHook) // pes6-recomp (PS2X_DETERMINISTIC): the pad script, at a fixed point of guest time
 +            g_ps2xVblankHook(g_ps2xVblankHookSelf, m_vsyncTick);
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
          {
-@@ -1906,6 +2861,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1906,6 +3112,7 @@ void EeScheduler::processEvent(const EeEvent &event)
          completeExternalWait(event.id, event.value, KE_OK);
          break;
      case EeEventType::VBlankEnd:
@@ -5717,14 +6615,14 @@ index c5e31c4..b094c06 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
-@@ -2029,14 +2985,19 @@ void EeScheduler::waitForEvent()
+@@ -2029,14 +3236,19 @@ void EeScheduler::waitForEvent()
      if (hasTimerDeadline)
      {
          const auto timerHostDeadline = std::chrono::steady_clock::now() + eeCyclesToHostDuration(timerCycles);
 -        if (timerHostDeadline < hostDeadline)
 +        // pes6-recomp (PS2X_UNPACED, docs/SPEED.md): without the host clock the earlier deadline is chosen by guest
 +        // cycle; comparing host times would let the host's speed pick the timer over an earlier event
-+        const bool timerFirst = ps2xUnpaced() ? (m_deadlines.empty() || m_eeCycle + timerCycles < deadlineCycle)
++        const bool timerFirst = (guestDeadlines() || ps2xUnpaced()) ? (m_deadlines.empty() || m_eeCycle + timerCycles < deadlineCycle)
 +                                              : timerHostDeadline < hostDeadline;
 +        if (timerFirst)
          {
@@ -5735,11 +6633,11 @@ index c5e31c4..b094c06 100644
  
 -    const bool signaled = m_eventCv.wait_until(lock, hostDeadline, [this]()
 +    // PS2X_UNPACED (ps2_deterministic.h): no host wait, the guest jumps straight to the next deadline cycle
-+    const bool signaled = ps2xUnpaced() ? false : m_eventCv.wait_until(lock, hostDeadline, [this]()
++    const bool signaled = (guestDeadlines() || ps2xUnpaced()) ? false : m_eventCv.wait_until(lock, hostDeadline, [this]()
                                                 { return !m_events.empty() ||
                                                          m_stopRequested.load(std::memory_order_acquire); });
      if (!signaled)
-@@ -2054,6 +3015,16 @@ void EeScheduler::waitForEvent()
+@@ -2054,6 +3266,16 @@ void EeScheduler::waitForEvent()
      }
  }
  
@@ -5756,7 +6654,7 @@ index c5e31c4..b094c06 100644
  void EeScheduler::scheduleEvent(uint64_t deadlineCycle,
                                  std::chrono::steady_clock::time_point hostDeadline,
                                  EeEvent event)
-@@ -2144,3 +3115,38 @@ void EeScheduler::publishIdleDebugContext()
+@@ -2144,3 +3366,38 @@ void EeScheduler::publishIdleDebugContext()
          publishDebugContext(selected->activeContext());
      }
  }
@@ -5796,7 +6694,7 @@ index c5e31c4..b094c06 100644
 +    }
 +}
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
-index 56a978e..5a0c862 100644
+index 56a978e..cf7ac42 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
 @@ -1,3 +1,4 @@
@@ -5804,7 +6702,43 @@ index 56a978e..5a0c862 100644
  #include "Common.h"
  #include "CD.h"
  #include "MPEG.h"
-@@ -519,11 +520,23 @@ namespace ps2_stubs
+@@ -316,6 +317,8 @@ namespace ps2_stubs
+         if (ok)
+         {
+             g_cdStreamingLbn = selected.lbn + selected.sectors;
++            if (runtime)
++                runtime->eeScheduler().startCdRead();
+             setReturnS32(ctx, 1); // command accepted/success
+             return;
+         }
+@@ -325,7 +328,7 @@ namespace ps2_stubs
+ 
+     void sceCdSync(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+-        setReturnS32(ctx, 0); // 0 = completed/not busy
++        setReturnS32(ctx, runtime && runtime->eeScheduler().cdReadBusy(getRegU32(ctx, 4) != 0u) ? 1 : 0);
+     }
+ 
+     void sceCdGetError(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+@@ -350,6 +353,8 @@ namespace ps2_stubs
+ 
+     void sceCdBreak(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
++        if (runtime)
++            runtime->eeScheduler().cancelCdRead();
+         setReturnS32(ctx, 1);
+     }
+ 
+@@ -396,6 +401,8 @@ namespace ps2_stubs
+ 
+     void sceCdInit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
++        if (runtime)
++            runtime->eeScheduler().cancelCdRead();
+         g_cdInitialized = true;
+         g_lastCdError = 0;
+         g_cdStreamTiming = {};
+@@ -519,11 +526,23 @@ namespace ps2_stubs
  
          std::time_t now = std::time(nullptr);
          std::tm localTm{};
@@ -5876,6 +6810,19 @@ index b1bb6d8..108347e 100644
          auto &regs = runtime->memory().gs();
          regs.pmode = env.pmode;
          regs.smode2 = env.smode2;
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/IPU.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/IPU.cpp
+index e851bd2..423165e 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/IPU.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/IPU.cpp
+@@ -85,7 +85,7 @@ namespace ps2_stubs
+             {
+                 completeIpuInit(rdram, &parent, runtime);
+             };
+-            scheduler.invokeCurrent(std::move(invocation));
++            return scheduler.invokeCurrent(std::move(invocation));
+         }
+ 
+         completeIpuInit(rdram, ctx, runtime);
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
 index 564d873..4130f55 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
@@ -6716,8 +7663,30 @@ index 6204325..de85677 100644
      std::time_t now = std::time(nullptr);
      std::tm local{};
      std::tm gmt{};
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
+index 07fcd29..7d123a4 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
+@@ -678,7 +678,7 @@ namespace ps2_syscalls
+             {
+                 completeClient(base, true);
+             };
+-            runtime->eeScheduler().invokeCurrent(std::move(callback));
++            return runtime->eeScheduler().invokeCurrent(std::move(callback));
+         };
+ 
+         if (serverDispatched)
+@@ -697,7 +697,7 @@ namespace ps2_syscalls
+             {
+                 finishCall(&completed, parent);
+             };
+-            runtime->eeScheduler().invokeCurrent(std::move(invocation));
++            return runtime->eeScheduler().invokeCurrent(std::move(invocation));
+         }
+         finishCall(nullptr, *ctx);
+     }
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
-index 9614016..759cb57 100644
+index 9614016..126ce52 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 @@ -1,6 +1,8 @@
@@ -6737,7 +7706,15 @@ index 9614016..759cb57 100644
          RUNTIME_LOG("PS2 GsSetCrt: interlaced=" << interlaced
                                                  << ", videoMode=" << videoMode
                                                  << ", frameMode=" << frameMode << std::endl);
-@@ -530,6 +533,13 @@ namespace ps2_syscalls
+@@ -421,6 +424,7 @@ namespace ps2_syscalls
+             parent.r[2] = completed.r[2];
+         };
+         scheduler.invokeCurrent(std::move(invocation));
++        return true;
+     }
+ 
+     static bool tryResolveGuestSyscallMirrorAddr(uint32_t syscallIndex, uint32_t &guestAddr)
+@@ -530,6 +534,13 @@ namespace ps2_syscalls
              initialStack = stack;
          }
  
@@ -6752,9 +7729,33 @@ index 9614016..759cb57 100644
          setReturnU32(ctx, sp);
      }
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
-index 5110ee2..0de421d 100644
+index 5110ee2..341ba13 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
+@@ -67,10 +67,10 @@ namespace ps2_syscalls
+             return 0;
+         }
+ 
+-        [[noreturn]] void exitThreadWithHandlers(int tid,
+-                                                 R5900Context *ctx,
+-                                                 PS2Runtime *runtime,
+-                                                 bool deleteThread)
++        void exitThreadWithHandlers(int tid,
++                                    R5900Context *ctx,
++                                    PS2Runtime *runtime,
++                                    bool deleteThread)
+         {
+             EeScheduler &ee = runtime->eeScheduler();
+             const auto handlers = runtime->takeEeExitHandlers(tid);
+@@ -93,7 +93,7 @@ namespace ps2_syscalls
+             }
+             if (invocations.empty())
+             {
+-                ee.exitCurrent(deleteThread);
++                return ee.exitCurrent(deleteThread);
+             }
+             invocations.back().onComplete = [runtime, deleteThread](const R5900Context &, R5900Context &)
+             {
 @@ -112,7 +112,10 @@ namespace ps2_syscalls
              const int priority = static_cast<int>(getRegU32(ctx, 5));
              int oldPriority = 0;
@@ -6767,12 +7768,22 @@ index 5110ee2..0de421d 100644
              ee.transferIfRequested(interruptSafe);
          }
  
+@@ -375,8 +378,7 @@ namespace ps2_syscalls
+     void SleepThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+         EeScheduler &ee = scheduler(rdram, ctx, runtime);
+-        ee.sleepCurrent();
+-        setReturnS32(ctx, KE_OK);
++        ee.sleepCurrent(); // immediate success sets v0 itself, blocked threads get it on wake
+     }
+ 
+     void WakeupThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 diff --git a/ps2xRuntime/src/lib/Kernel/ps2_deterministic.h b/ps2xRuntime/src/lib/Kernel/ps2_deterministic.h
 new file mode 100644
-index 0000000..cb52ba2
+index 0000000..1578176
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/Kernel/ps2_deterministic.h
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,53 @@
 +// pes6-recomp (determinism session): PS2X_DETERMINISTIC=1 takes out the host's influence on guest state, so two
 +// headless runs with the same pad script reach the same state at the same vblank (tests that compare builds by state
 +// hash, future input-lockstep netplay):
@@ -6815,12 +7826,23 @@ index 0000000..cb52ba2
 +using Ps2xVblankHook = void (*)(void *self, unsigned long long tick);
 +extern Ps2xVblankHook g_ps2xVblankHook;
 +extern void *g_ps2xVblankHookSelf;
++
++// Even without a presenter the VIF1 worker may still be using native draw
++// records. Let the headless main thread join the EE and drain VIF1 before exit.
++inline bool ps2xJoinHeadlessAtVblank(unsigned long long tick)
++{
++    const char *limit = std::getenv("PS2X_EXIT_AT_VB");
++    if (!limit || !std::getenv("PS2X_HEADLESS"))
++        return false;
++    const auto end = std::strtoull(limit, nullptr, 10);
++    return end && tick >= end;
++}
 diff --git a/ps2xRuntime/src/lib/Kernel/ps2_savestate.cpp b/ps2xRuntime/src/lib/Kernel/ps2_savestate.cpp
 new file mode 100644
-index 0000000..d3311c9
+index 0000000..19f306b
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/Kernel/ps2_savestate.cpp
-@@ -0,0 +1,750 @@
+@@ -0,0 +1,754 @@
 +// pes6-recomp (save states, docs/NATIVE_PORT.md 2.21): see runtime/ps2_savestate.h.
 +//
 +// Every component is copied with its own C++ types (no serialization yet): the copies live as long as the
@@ -6909,7 +7931,7 @@ index 0000000..d3311c9
 +    X(m_nextIntcHandlerId) X(m_nextDmacHandlerId) X(m_intcHeadOrder) X(m_intcTailOrder) X(m_dmacHeadOrder)           \
 +    X(m_dmacTailOrder) X(m_enabledIntcMask) X(m_enabledDmacMask) X(m_currentThreadId) X(m_rescheduleRequested)       \
 +    X(m_timeSliceExpired) X(m_reliefSkipThreadId) X(m_insideInterrupt) X(m_pendingEeTimerInterrupts) X(m_eeCycle)    \
-+    X(m_sliceEndCycle) X(m_debugPublishCountdown) X(m_pendingInvocations) X(m_eventSequence)                         \
++    X(m_cdReadyCycle) X(m_sliceEndCycle) X(m_debugPublishCountdown) X(m_pendingInvocations) X(m_eventSequence)                         \
 +    X(m_invocationSequence) X(m_vsyncTick) X(m_vsyncFlagAddress) X(m_vsyncTickAddress) X(m_gsVSyncCallback)          \
 +    X(m_gsVSyncCallbackGp) X(m_gsVSyncCallbackSp) X(m_invocationStackTops)
 +
@@ -7274,6 +8296,8 @@ index 0000000..d3311c9
 +        h = hashBytes(&m.vif1_regs, sizeof(m.vif1_regs), h);
 +        h = hashBytes(m.dma_regs, sizeof(m.dma_regs), h);
 +        h = hashBytes(&m.gs_regs, sizeof(m.gs_regs), h);
++        if (r.m_gs.m_backend)
++            r.m_gs.m_backend->PrepareVramRead();
 +        if (r.m_gs.m_localMemoryStorage)
 +            h = hashBytes(r.m_gs.m_localMemoryStorage, r.m_gs.m_localMemorySize, h);
 +        h = hashBytes(r.m_gs.m_ctx, sizeof(r.m_gs.m_ctx), h);
@@ -7281,6 +8305,8 @@ index 0000000..d3311c9
 +        {
 +            const EeScheduler &s = *r.m_eeScheduler;
 +            h = hashBytes(&s.m_eeCycle, sizeof(s.m_eeCycle), h);
++            if (s.m_cdReadyCycle > s.m_eeCycle)
++                h = hashBytes(&s.m_cdReadyCycle, sizeof(s.m_cdReadyCycle), h);
 +            const uint64_t n[4] = {s.m_threads.size(), s.m_pendingInvocations.size(), s.m_eventSequence, s.m_invocationSequence};
 +            h = hashBytes(n, sizeof(n), h);
 +            std::vector<int> ids;
@@ -7572,7 +8598,7 @@ index 0000000..d3311c9
 +    return true;
 +}
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f0ad507..72eeed3 100644
+index f0ad507..f94d286 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -1,4 +1,5 @@
@@ -7697,7 +8723,7 @@ index f0ad507..72eeed3 100644
      }
  
      void normalizePresentationAlpha(std::vector<uint8_t> &pixels, uint32_t width, uint32_t height)
-@@ -548,6 +628,31 @@ void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
+@@ -548,10 +628,40 @@ void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
      std::lock_guard<std::mutex> lock(m_mutex);
      if (!m_vram || batch.vertexCount == 0u)
          return;
@@ -7729,7 +8755,38 @@ index f0ad507..72eeed3 100644
      DrawPrimitive(batch);
  }
  
-@@ -645,6 +750,7 @@ void GSCpuBackend::TextureFlush()
+ void GSCpuBackend::LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut)
++{
++    LoadClutFrom(tex0, texclut, nullptr);
++}
++
++void GSCpuBackend::LoadClutFrom(const GSTex0Reg &tex0, const GSTexClutReg &texclut, const uint8_t *source)
+ {
+     std::lock_guard<std::mutex> lock(m_mutex);
+     if (!m_vram || (!isFourBitIndexedPsm(tex0.psm) && !isEightBitIndexedPsm(tex0.psm)))
+@@ -585,10 +695,10 @@ void GSCpuBackend::LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut)
+         return;
+     }
+ 
+-    LoadClutUnlocked(tex0, texclut);
++    LoadClutUnlocked(tex0, texclut, source ? source : m_vram);
+ }
+ 
+-void GSCpuBackend::LoadClutUnlocked(const GSTex0Reg &tex0, const GSTexClutReg &texclut)
++void GSCpuBackend::LoadClutUnlocked(const GSTex0Reg &tex0, const GSTexClutReg &texclut, const uint8_t *source)
+ {
+     const bool fourBit = isFourBitIndexedPsm(tex0.psm);
+     const bool sixteenBit = tex0.cpsm == GS_PSM_CT16 || tex0.cpsm == GS_PSM_CT16S;
+@@ -622,7 +732,7 @@ void GSCpuBackend::LoadClutUnlocked(const GSTex0Reg &tex0, const GSTexClutReg &t
+             sourceY = static_cast<uint32_t>(texclut.cov);
+         }
+ 
+-        const uint32_t raw = ReadTextureVramUnlocked(tex0.cpsm, tex0.cbp, sourceWidth, sourceX, sourceY); 
++        const uint32_t raw = GSMem::ReadTexture(m_texturePageCache, source, tex0.cpsm, tex0.cbp, sourceWidth, sourceX, sourceY);
+         const uint32_t destination = (loadCsm1Suffix ? entry : destinationBase + entry) & (sixteenBit ? 0x1FFu : 0x0FFu);
+         if (sixteenBit)
+         {
+@@ -645,6 +755,7 @@ void GSCpuBackend::TextureFlush()
  {
      std::lock_guard<std::mutex> lock(m_mutex);
      m_texturePageCache.Invalidate();
@@ -7737,7 +8794,7 @@ index f0ad507..72eeed3 100644
  }
  
  void GSCpuBackend::Sync(GSSyncReason)
-@@ -712,6 +818,209 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
+@@ -712,6 +823,209 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
  {
      const GSDrawState &state = batch.state;
      const auto &ctx = state.context;
@@ -7947,7 +9004,7 @@ index f0ad507..72eeed3 100644
      PS2_IF_AGRESSIVE_LOGS({
          const uint32_t primitiveIndex = s_debugPrimitiveCount.fetch_add(1u, std::memory_order_relaxed);
          if (primitiveIndex < 64u)
-@@ -846,11 +1155,22 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
+@@ -846,11 +1160,22 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
      }
  }
  
@@ -7970,7 +9027,7 @@ index f0ad507..72eeed3 100644
  
      if (state.prim.fge)
      {
-@@ -874,9 +1194,18 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+@@ -874,9 +1199,18 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
      const PixelWriteMask writeMask = classifyAlphaTest(ctx.test, a, static_cast<uint8_t>(fpsm));
      if (!writeMask.writesAnything())
      {
@@ -7989,7 +9046,7 @@ index f0ad507..72eeed3 100644
      const uint32_t ztestMethod = static_cast<uint32_t>((ctx.test >> 17) & 3u);
      const bool alphaBlendEnabled = state.prim.abe;
      const bool preserveDestinationAlpha = writeMask.writeRgb && !writeMask.writeAlpha && fpsm == GS_PSM_CT32;
-@@ -906,6 +1235,8 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+@@ -906,6 +1240,8 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
  
      if (!passesDestinationAlphaTest(ctx.test, static_cast<uint8_t>(fpsm), rawFramebufferPixel))
      {
@@ -7998,7 +9055,7 @@ index f0ad507..72eeed3 100644
          return;
      }
  
-@@ -931,8 +1262,12 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
+@@ -931,8 +1267,12 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
  
      if (!zpass)
      {
@@ -8011,7 +9068,7 @@ index f0ad507..72eeed3 100644
  
      if (writeMask.writesFramebuffer())
      {
-@@ -1127,6 +1462,11 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
+@@ -1127,6 +1467,11 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
      const float fx = sampleU - static_cast<float>(u0);
      const float fy = sampleV - static_cast<float>(v0);
  
@@ -8023,7 +9080,7 @@ index f0ad507..72eeed3 100644
      const uint32_t c00 = samplePoint(u0, v0);
      const uint32_t c10 = samplePoint(u1, v0);
      const uint32_t c01 = samplePoint(u0, v1);
-@@ -1234,7 +1574,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
+@@ -1234,7 +1579,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
          if (spriteH < 1.0f)
              spriteH = 1.0f;
  
@@ -8032,7 +9089,7 @@ index f0ad507..72eeed3 100644
          {
              float ty = (static_cast<float>(y - unclippedY0) + 0.5f) / spriteH;
              float texVf = v0f + (v1f - v0f) * ty;
-@@ -1269,7 +1609,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
+@@ -1269,7 +1614,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
      }
      else
      {
@@ -8041,7 +9098,7 @@ index f0ad507..72eeed3 100644
              for (int x = drawX0; x <= drawX1; ++x)
                  WritePixel(state, x, y, z1, r, g, b, a, v1.fog);
      }
-@@ -1310,8 +1650,54 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+@@ -1310,8 +1655,54 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
      const float winding = (denom < 0.0f) ? -1.0f : 1.0f;
      const float invAbsDenom = 1.0f / std::fabs(denom);
      constexpr float kEdgeEpsilon = 1.0e-4f;
@@ -8097,7 +9154,7 @@ index f0ad507..72eeed3 100644
      {
          float py = static_cast<float>(y) + 0.5f;
          for (int x = minX; x <= maxX; ++x)
-@@ -1322,8 +1708,9 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+@@ -1322,8 +1713,9 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
              float w1 = (((fy2 - fy0) * (px - fx2) + (fx0 - fx2) * (py - fy2)) * winding) * invAbsDenom;
              float w2 = 1.0f - w0 - w1;
  
@@ -8109,7 +9166,7 @@ index f0ad507..72eeed3 100644
  
              double z = v0.z * w0 + v1.z * w1 + v2.z * w2;
  
-@@ -1391,6 +1778,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
+@@ -1391,6 +1783,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
              WritePixel(state, x, y, static_cast<u32>(z + 0.5), r, g, b, a, fog);
          }
      }
@@ -8124,7 +9181,7 @@ index f0ad507..72eeed3 100644
  }
  
  void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
-@@ -1463,7 +1858,35 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
+@@ -1463,7 +1863,35 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
  void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
  {
      std::lock_guard<std::mutex> lock(m_mutex);
@@ -8160,7 +9217,7 @@ index f0ad507..72eeed3 100644
      m_transferState.x = command.trxpos.dsax;
      m_transferState.y = command.trxpos.dsay;
      m_transferState.totalPixels = static_cast<uint32_t>(command.trxreg.rrw) * static_cast<uint32_t>(command.trxreg.rrh);
-@@ -1477,6 +1900,81 @@ void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
+@@ -1477,20 +1905,134 @@ void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
          PerformLocalToHostTransfer();
  }
  
@@ -8242,7 +9299,26 @@ index f0ad507..72eeed3 100644
  void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
  {
      std::lock_guard<std::mutex> lock(m_mutex);
-@@ -1485,12 +1983,34 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+-    if (!data || sizeBytes == 0u || !m_vram || m_transferState.direction != 0u)
++    uploadImageLocked(m_vram, data, sizeBytes);
++}
++
++bool GSCpuBackend::PreviewUpload(uint8_t *dst, const uint8_t *data, uint32_t sizeBytes)
++{
++    std::lock_guard<std::mutex> lock(m_mutex);
++    if (!dst || !m_uploadMirrors.empty() || m_transferState.direction != 0u ||
++        !SkipUploadPsm(m_transfer.bitbltbuf.dpsm))
++        return false;
++    const auto saved = m_transferState;
++    uploadImageLocked(dst, data, sizeBytes);
++    m_transferState = saved;
++    return true;
++}
++
++void GSCpuBackend::uploadImageLocked(uint8_t *dst, const uint8_t *data, uint32_t sizeBytes)
++{
++    if (!data || sizeBytes == 0u || !dst || m_transferState.direction != 0u)
+         return;
      if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
          return;
  
@@ -8270,14 +9346,14 @@ index f0ad507..72eeed3 100644
 +    const auto writeFn = m_writeVramFuncs[dpsm & 0x3Fu];
 +    // the same value to local memory and to every mirror (planes) at the same address
 +    auto uploadWrite = [&](uint32_t, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value) {
-+        writeFn(m_vram, base, bw, x, y, value);
++        writeFn(dst, base, bw, x, y, value);
 +        for (uint8_t *m : m_uploadMirrors)
 +            writeFn(m, base, bw, x, y, value);
 +    };
  
      auto advancePixel = [&](uint32_t count)
      {
-@@ -1509,6 +2029,131 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1509,6 +2051,131 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
          m_transferState.y = m_transfer.trxpos.dsay + (m_transferState.copiedPixels / rrw);
      };
  
@@ -8311,7 +9387,7 @@ index f0ad507..72eeed3 100644
 +        {
 +            u8 *dsts[16];
 +            uint32_t nd = 0;
-+            dsts[nd++] = m_vram;
++            dsts[nd++] = dst;
 +            for (uint8_t *m : m_uploadMirrors)
 +                dsts[nd++] = m;
 +            const uint64_t total = m_transferState.totalPixels, copied = m_transferState.copiedPixels;
@@ -8409,7 +9485,7 @@ index f0ad507..72eeed3 100644
      while (offset < sizeBytes && m_transferState.direction == 0u)
      {
          switch (dpsm)
-@@ -1520,7 +2165,7 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1520,7 +2187,7 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
                  return;
              uint32_t value = 0u;
              std::memcpy(&value, data + offset, sizeof(value));
@@ -8418,7 +9494,7 @@ index f0ad507..72eeed3 100644
              offset += 4u;
              advancePixel(1u);
              break;
-@@ -1533,7 +2178,7 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1533,7 +2200,7 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
              const uint32_t value = static_cast<uint32_t>(data[offset]) |
                                     (static_cast<uint32_t>(data[offset + 1u]) << 8u) |
                                     (static_cast<uint32_t>(data[offset + 2u]) << 16u);
@@ -8427,7 +9503,7 @@ index f0ad507..72eeed3 100644
              offset += 3u;
              advancePixel(1u);
              break;
-@@ -1547,14 +2192,14 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1547,14 +2214,14 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
                  return;
              uint16_t value = 0u;
              std::memcpy(&value, data + offset, sizeof(value));
@@ -8444,7 +9520,7 @@ index f0ad507..72eeed3 100644
              advancePixel(1u);
              break;
          case GS_PSM_T4:
-@@ -1563,14 +2208,14 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
+@@ -1563,14 +2230,14 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
          {
              const uint8_t packed = data[offset++];
              const uint32_t firstPixel = m_transferState.copiedPixels;
@@ -8461,7 +9537,7 @@ index f0ad507..72eeed3 100644
                                    dsax + (secondPixel % rrw),
                                    m_transfer.trxpos.dsay + (secondPixel / rrw),
                                    (packed >> 4u) & 0x0Fu);
-@@ -1692,6 +2337,17 @@ void GSCpuBackend::PerformLocalToHostTransfer()
+@@ -1692,6 +2359,17 @@ void GSCpuBackend::PerformLocalToHostTransfer()
  
      m_transferState.copiedPixels = total;
      m_transferState.localToHostPendingBytes = m_localToHostBuffer.size();
@@ -8479,7 +9555,7 @@ index f0ad507..72eeed3 100644
  }
  
  uint32_t GSCpuBackend::ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes)
-@@ -1978,3 +2634,472 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -1978,3 +2656,472 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      result.sourceFbp = selected.fbp;
      return result;
  }
@@ -8953,7 +10029,7 @@ index f0ad507..72eeed3 100644
 +}
 +
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-index 9281d5f..5242d93 100644
+index 9281d5f..c6db057 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 @@ -1,12 +1,41 @@
@@ -9114,7 +10190,7 @@ index 9281d5f..5242d93 100644
  GSPresentationRequest GS::buildPresentationRequestUnlocked() const
  {
      GSPresentationRequest request{};
-@@ -521,6 +633,20 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
+@@ -521,14 +633,48 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
      request.preferredSource = m_preferredDisplaySourceFrame;
      request.preferredDestFbp = m_preferredDisplayDestFbp;
      request.hasPreferredSource = m_hasPreferredDisplaySource;
@@ -9135,7 +10211,88 @@ index 9281d5f..5242d93 100644
      return request;
  }
  
-@@ -638,9 +764,104 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
+ void GS::latchHostPresentationFrame()
+ {
++    // PS2X_PRESENT_STATS=detail separates lock contention from backend work.
++    // Only read the clock in detail mode. Log after releasing the last lock.
++    static const bool detail = [] {
++        const char *value = std::getenv("PS2X_PRESENT_STATS");
++        return value && std::strcmp(value, "detail") == 0;
++    }();
++    using Clock = std::chrono::steady_clock;
++    Clock::time_point last{};
++    if (detail)
++        last = Clock::now();
++    auto split = [&]() {
++        if (!detail)
++            return 0.0;
++        const auto now = Clock::now();
++        const double ms = std::chrono::duration<double, std::milli>(now - last).count();
++        last = now;
++        return ms;
++    };
++    double state, requestMs, backend, flush = 0, sync = 0, present = 0, publish, debug = 0;
+     GSPresentationRequest request{};
+     {
+         std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
++        state = split();
+         if (!m_backend || !m_privRegs)
+         {
+             std::lock_guard<std::mutex> presentationLock(m_presentationMutex);
+@@ -539,15 +685,20 @@ void GS::latchHostPresentationFrame()
+         }
+         request = buildPresentationRequestUnlocked();
+     }
++    requestMs = split();
+ 
+     PresentationFrame frame{};
+     {
+         std::lock_guard<std::mutex> backendLock(m_backendLifetimeMutex);
++        backend = split();
+         if (m_backend)
+         {
+             m_backend->Flush();
++            flush = split();
+             m_backend->Sync(GSSyncReason::Presentation);
++            sync = split();
+             frame = m_backend->Present(request);
++            present = split();
+         }
+     }
+ 
+@@ -559,6 +710,7 @@ void GS::latchHostPresentationFrame()
+     const bool usedPreferred = frame.usedPreferred;
+     {
+         std::lock_guard<std::mutex> presentationLock(m_presentationMutex);
++        publish = split();
+         m_hostPresentationFrame = std::move(frame.pixels);
+         m_hostPresentationWidth = width;
+         m_hostPresentationHeight = height;
+@@ -568,11 +720,23 @@ void GS::latchHostPresentationFrame()
+         m_hasHostPresentationFrame = hasFrame;
+     }
+ 
++    const double store = split();
+     if (hasFrame)
+     {
+         std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
++        debug = split();
+         recordPresentDebugEventUnlocked(displayFbp, sourceFbp, width, height, usedPreferred);
+     }
++    if (detail)
++    {
++        const double record = split();
++        const double total = state + requestMs + backend + flush + sync + present + publish + store + debug + record;
++        if (total >= 20.0)
++            std::fprintf(stderr, "[gs:latch] vb%llu async=%d frame=%d ms %.3f state=%.3f request=%.3f backend=%.3f "
++                                 "flush=%.3f sync=%.3f present=%.3f publish=%.3f store=%.3f debug=%.3f record=%.3f\n",
++                         (unsigned long long)request.vsyncTick, int(gsHwAsyncPresentationOn()), int(hasFrame), total,
++                         state, requestMs, backend, flush, sync, present, publish, store, debug, record);
++    }
+ }
+ 
+ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
+@@ -638,9 +802,104 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
      return true;
  }
  
@@ -9240,7 +10397,7 @@ index 9281d5f..5242d93 100644
      if (!data || sizeBytes < 16 || !m_backend)
          return;
  
-@@ -676,6 +897,9 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -676,6 +935,9 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
          offset += 16;
  
          m_curQ = 1.0f;
@@ -9250,7 +10407,7 @@ index 9281d5f..5242d93 100644
  
          uint32_t nloop = static_cast<uint32_t>(tagLo & 0x7FFF);
          uint8_t flg = static_cast<uint8_t>((tagLo >> 58) & 0x3);
-@@ -739,6 +963,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -739,6 +1001,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
  
  bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)
  {
@@ -9258,7 +10415,7 @@ index 9281d5f..5242d93 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      if (!data || sizeBytes < 16u || !m_backend)
          return false;
-@@ -749,6 +974,9 @@ bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -749,6 +1012,9 @@ bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)
      const bool processed = visitPackedGifPacket(data, sizeBytes, [&](const PackedGifPacketTag &tag)
                                                  {
          m_curQ = 1.0f;
@@ -9268,7 +10425,7 @@ index 9281d5f..5242d93 100644
  
          recordGifTagDebugEventUnlocked(sizeBytes, tag.nloop, GIF_FMT_PACKED, tag.nreg);
  
-@@ -784,6 +1012,7 @@ void GS::uploadImageNative(uint64_t bitbltbuf,
+@@ -784,6 +1050,7 @@ void GS::uploadImageNative(uint64_t bitbltbuf,
                             const uint8_t *data,
                             uint32_t sizeBytes)
  {
@@ -9276,7 +10433,7 @@ index 9281d5f..5242d93 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      uploadImageNativeUnlocked(bitbltbuf, trxpos, trxreg, trxdir, data, sizeBytes);
  }
-@@ -808,6 +1037,7 @@ void GS::uploadImageNativeUnlocked(uint64_t bitbltbuf,
+@@ -808,6 +1075,7 @@ void GS::uploadImageNativeUnlocked(uint64_t bitbltbuf,
  
  bool GS::tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeBytes)
  {
@@ -9284,7 +10441,7 @@ index 9281d5f..5242d93 100644
      constexpr uint32_t kSetupRegisters = 4u;
      constexpr uint32_t kPackedAdPayloadBytes = kSetupRegisters * 16u;
      constexpr uint64_t kPackedAdDescriptor = 0x0Eull;
-@@ -878,6 +1108,7 @@ bool GS::tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeByt
+@@ -878,6 +1146,7 @@ bool GS::tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeByt
  
  void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
  {
@@ -9292,7 +10449,7 @@ index 9281d5f..5242d93 100644
      switch (regDesc)
      {
      case 0x00:
-@@ -930,7 +1161,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -930,7 +1199,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(x) / 16.0f;
          vtx.y = static_cast<float>(y) / 16.0f;
@@ -9301,7 +10458,7 @@ index 9281d5f..5242d93 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -967,7 +1198,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -967,7 +1236,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(x) / 16.0f;
          vtx.y = static_cast<float>(y) / 16.0f;
@@ -9310,7 +10467,7 @@ index 9281d5f..5242d93 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1001,7 +1232,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -1001,7 +1270,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(lo & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((lo >> 32) & 0xFFFF) / 16.0f;
@@ -9319,7 +10476,7 @@ index 9281d5f..5242d93 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1032,7 +1263,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -1032,7 +1301,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(lo & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((lo >> 32) & 0xFFFF) / 16.0f;
@@ -9328,7 +10485,7 @@ index 9281d5f..5242d93 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1049,6 +1280,32 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -1049,6 +1318,32 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
      case 0x0E:
      {
          uint8_t addr = static_cast<uint8_t>(hi & 0xFF);
@@ -9361,7 +10518,7 @@ index 9281d5f..5242d93 100644
          writeRegisterUnlocked(addr, lo);
          break;
      }
-@@ -1062,6 +1319,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -1062,6 +1357,7 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
  
  void GS::writeRegister(uint8_t regAddr, uint64_t value)
  {
@@ -9369,7 +10526,7 @@ index 9281d5f..5242d93 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      writeRegisterUnlocked(regAddr, value);
  }
-@@ -1189,7 +1447,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+@@ -1189,7 +1485,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(value & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((value >> 16) & 0xFFFF) / 16.0f;
@@ -9378,7 +10535,7 @@ index 9281d5f..5242d93 100644
          vtx.fog = static_cast<uint8_t>((value >> 56) & 0xFF);
          vtx.r = m_curR;
          vtx.g = m_curG;
-@@ -1209,7 +1467,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+@@ -1209,7 +1505,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
          GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
          vtx.x = static_cast<float>(value & 0xFFFF) / 16.0f;
          vtx.y = static_cast<float>((value >> 16) & 0xFFFF) / 16.0f;
@@ -9387,7 +10544,7 @@ index 9281d5f..5242d93 100644
          vtx.r = m_curR;
          vtx.g = m_curG;
          vtx.b = m_curB;
-@@ -1482,6 +1740,19 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+@@ -1482,6 +1778,19 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
              m_backend->Flush();
              m_backend->Sync(GSSyncReason::Finish);
          }
@@ -9407,7 +10564,7 @@ index 9281d5f..5242d93 100644
          if (m_privRegs)
              m_privRegs->csr.fetch_or(0x2);
          break;
-@@ -1529,6 +1800,23 @@ void GS::vertexKick(bool drawing)
+@@ -1529,6 +1838,23 @@ void GS::vertexKick(bool drawing)
  {
      ++m_vtxCount;
      ++m_vtxIndex;
@@ -9431,13 +10588,13 @@ index 9281d5f..5242d93 100644
  
      PS2_IF_AGRESSIVE_LOGS({
          const uint32_t debugIndex = s_debugGsVertexKickCount.fetch_add(1, std::memory_order_relaxed);
-@@ -1573,11 +1861,44 @@ void GS::vertexKick(bool drawing)
+@@ -1573,11 +1899,44 @@ void GS::vertexKick(bool drawing)
      if (m_vtxCount < needed)
          return;
  
 -    if (drawing && m_backend)
 +    if (drawing && m_backend && m_stripCollect)
-+    {
+     {
 +        // nativeStrip: the same triangle (queue order), its state taken once per strip
 +        if (m_stripCollect->empty())
 +        {
@@ -9451,7 +10608,7 @@ index 9281d5f..5242d93 100644
 +        recordDrawDebugEventUnlocked(needed);
 +    }
 +    else if (drawing && m_backend)
-     {
++    {
 +        // pes6-recomp patch (session 45): the raster backends compute triangle set-up on the CPU in float. XGKICK from
 +        // the VU1 interpreter arrives here with the FPU in round-toward-zero (the VU's mode, ps2_vu1_*.cpp), PATH2/3
 +        // from the EE in round-to-nearest: the same primitive gave different edge/texture-coordinate bits depending on
@@ -9478,7 +10635,7 @@ index 9281d5f..5242d93 100644
          recordDrawDebugEventUnlocked(needed);
      }
  
-@@ -1610,6 +1931,7 @@ void GS::vertexKick(bool drawing)
+@@ -1610,6 +1969,7 @@ void GS::vertexKick(bool drawing)
  
  void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
  {
@@ -9486,7 +10643,7 @@ index 9281d5f..5242d93 100644
      if (m_backend)
          m_backend->UploadImage(data, sizeBytes);
  }
-@@ -1617,18 +1939,21 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
+@@ -1617,18 +1977,21 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
  
  bool GS::clearFramebufferContext(uint32_t contextIndex, uint32_t rgba)
  {
@@ -9508,7 +10665,7 @@ index 9281d5f..5242d93 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      return m_backend ? m_backend->ConsumeLocalToHostBytes(dst, maxBytes) : 0u;
  }
-@@ -1664,12 +1989,14 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
+@@ -1664,12 +2027,14 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
  
  uint32_t GS::ReadVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const
  {
@@ -9523,7 +10680,7 @@ index 9281d5f..5242d93 100644
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
      if (m_backend)
          m_backend->WriteVram(psm, base, bw, x, y, value);
-@@ -1699,13 +2026,157 @@ GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const
+@@ -1699,13 +2064,157 @@ GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const
      const uint8_t mmag = static_cast<uint8_t>((tex1 >> 5u) & 0x1u);
      const uint8_t mmin = static_cast<uint8_t>((tex1 >> 6u) & 0x7u);
      batch.state.linearFilter = mmag != 0u || mmin == 1u || (mmin & 0x4u) != 0u;
@@ -9683,10 +10840,10 @@ index 9281d5f..5242d93 100644
      if (state.prim.type != GS_PRIM_SPRITE || batch.vertexCount < 2u)
 diff --git a/ps2xRuntime/src/lib/gs/gs_record_backend.cpp b/ps2xRuntime/src/lib/gs/gs_record_backend.cpp
 new file mode 100644
-index 0000000..c5e58f8
+index 0000000..751698e
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_record_backend.cpp
-@@ -0,0 +1,491 @@
+@@ -0,0 +1,492 @@
 +// pes6-recomp patch (session 44): GS recorder, a GSRasterBackend wrapper (format: runtime/gs/gs_record.h,
 +// docs/GS_RECORD_REPLAY.md). Passes every call through unchanged; between the start and end vblank it also writes
 +// the call with its data to a gzip file.
@@ -9957,6 +11114,7 @@ index 0000000..c5e58f8
 +        m_inner->WriteVram(psm, base, bw, x, y, value);
 +        check();
 +    }
++    void PrepareVramRead() override { m_inner->PrepareVramRead(); }
 +    void SnapshotVram(std::vector<uint8_t> &out) const override { m_inner->SnapshotVram(out); }
 +    GSTransferSnapshot GetTransferSnapshot() const override { return m_inner->GetTransferSnapshot(); }
 +    bool SaveClutState(std::vector<uint8_t> &out) const override { return m_inner->SaveClutState(out); }
@@ -10180,10 +11338,10 @@ index 0000000..c5e58f8
 +}
 diff --git a/ps2xRuntime/src/lib/gs/gs_stats_backend.cpp b/ps2xRuntime/src/lib/gs/gs_stats_backend.cpp
 new file mode 100644
-index 0000000..bdc0aa6
+index 0000000..e82b66a
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_stats_backend.cpp
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,261 @@
 +// pes6-recomp patch: PS2X_GS_OPSTATS=1 wraps the raster backend and prints, every 2 s, how many GS operations of each
 +// kind arrived, and how many barriers / GPU waits two hardware-renderer designs would need (docs/GS_METAL.md).
 +#include "runtime/gs/gs_backend.h"
@@ -10351,6 +11509,7 @@ index 0000000..bdc0aa6
 +        ++c.writeVram;
 +        m_inner->WriteVram(psm, base, bw, x, y, value);
 +    }
++    void PrepareVramRead() override { m_inner->PrepareVramRead(); }
 +    void SnapshotVram(std::vector<uint8_t> &out) const override { m_inner->SnapshotVram(out); }
 +    GSTransferSnapshot GetTransferSnapshot() const override { return m_inner->GetTransferSnapshot(); }
 +    bool SaveClutState(std::vector<uint8_t> &out) const override { return m_inner->SaveClutState(out); }
@@ -13222,10 +14381,10 @@ index 0000000..449079f
 +)MSL";
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
 new file mode 100644
-index 0000000..648a71e
+index 0000000..9c8c7bb
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_metal.mm
-@@ -0,0 +1,5590 @@
+@@ -0,0 +1,5790 @@
 +// pes6-recomp patch (session 45): prototype of the fast GS renderer (gs_fast_renderer.h, docs/GS_FAST_RENDERER.md).
 +//
 +// Same GS pixel arithmetic as the exact renderer (gs_hw_shader_common.h: coverage, interpolation, texturing, tests,
@@ -13249,6 +14408,7 @@ index 0000000..648a71e
 +#include "runtime/gs/gs_fast_renderer.h"
 +#include "runtime/ps2_native_hooks.h"
 +#include "runtime/gs/gs_cpu_backend.h"
++#include "runtime/gs/ps2_gs_memory.h"
 +#include "runtime/gs/gs_hw_pages.h"
 +#include "runtime/gs/gs_hw_renderer.h"
 +#include "gs_hw_device.h"
@@ -13765,6 +14925,26 @@ index 0000000..648a71e
 +    {
 +        GsRes rk = fast_kres(fast_plane(vram, hi, k), swz);
 +        gs_write_at(rk, psm, bits, v);
++    }
++}
++// Diagnostic for whole-page mirrors. Compare against the cached CPU layout
++// at the original position in the Metal queue. No extra command buffer split.
++kernel void fast_check_mirror(device uint *hi [[buffer(2)]], const device uint *ref [[buffer(3)]],
++                              device atomic_uint *stats [[buffer(4)]], constant FastKParams &p [[buffer(1)]],
++                              uint gid [[thread_position_in_grid]])
++{
++    if (gid >= p.h) return;
++    if (gid == 0u)
++        atomic_fetch_add_explicit(&stats[0], (p.h / 2048u) * (FAST_SCALE * FAST_SCALE - 1u), memory_order_relaxed);
++    const uint expected = ref[p.tw / 4u + gid];
++    for (uint k = 1u; k < FAST_SCALE * FAST_SCALE; ++k)
++    {
++        const uint i = (k - 1u) * 1048576u + p.base * 64u + gid;
++        if (hi[i] != expected)
++        {
++            atomic_fetch_add_explicit(&stats[1], 1u, memory_order_relaxed);
++            hi[i] = expected;
++        }
 +    }
 +}
 +// target -> local memory, rectangle (x0, y0, w, h) in GS pixels
@@ -14623,6 +15803,9 @@ index 0000000..648a71e
 +                defines += "#define LEAN_ZSTATS 1\n";
 +            if (m_scale > 1u)
 +                defines += "#define GS_HIRES 1\n#define GS_SCALE " + std::to_string(m_scale) + "u\n";
++            // The quantised, pixel-centre Z can exceed interpolated Z at a covered MSAA sample.
++            const char *strict = std::getenv("PES6_OT_STRICT_DEPTH");
++            defines += strict && std::strcmp(strict, "1") == 0 ? "#define OWN_DEPTH any\n" : "#define OWN_DEPTH less\n";
 +            std::string src = std::string(kFastPrelude) + defines + kGSHwShaderCommon + kFastEntry + kLeanEntry + kOwnEntry + kOwnEntry2 + kOwnEntry3 + kOwnEntry4 + kOwnEntry5;
 +            NSError *err = nil;
 +            MTLCompileOptions *opts = [MTLCompileOptions new];
@@ -14709,6 +15892,15 @@ index 0000000..648a71e
 +            m_kLoad = kernel(@"fast_load");
 +            m_kConvert = kernel(@"fast_convert");
 +            m_kMirror = kernel(@"fast_mirror");
++            if (m_scale > 1u && mirrorReuseMode() == 2)
++            {
++                m_kMirrorCheck = kernel(@"fast_check_mirror");
++                m_mirrorStats = [m_dev newBufferWithLength:8 options:MTLResourceStorageModeShared];
++                if (m_mirrorStats)
++                    std::memset([m_mirrorStats contents], 0, 8);
++                if (!m_mirrorStats || !m_kMirrorCheck)
++                    std::fprintf(stderr, "[gs:mirror] verification unavailable, retaining copies\n");
++            }
 +            m_kStore = kernel(@"fast_store");
 +            m_kDecode = kernel(@"fast_decode");
 +            m_kDecodeRT = kernel(@"fast_decode_rt");
@@ -14736,6 +15928,8 @@ index 0000000..648a71e
 +        submit(true);
 +        if (m_hiViewSlot >= 0)
 +            gsHwPreserveHiResView(static_cast<const uint8_t *>([m_snapHi[m_hiViewSlot] contents]));
++        if (m_syncHiPublished)
++            gsHwPreserveHiResView(static_cast<const uint8_t *>([m_syncHiPublished contents]));
 +        if (m_zstats)
 +        {
 +            const uint32_t *c = static_cast<const uint32_t *>([m_zstats contents]);
@@ -14826,6 +16020,7 @@ index 0000000..648a71e
 +    void Reset() override
 +    {
 +        std::lock_guard<std::recursive_mutex> lock(m_mutex);
++        PrepareVramRead();
 +        storeAll();
 +        submit(true);
 +        dropAll();
@@ -15026,7 +16221,7 @@ index 0000000..648a71e
 +        m_inLean = false;
 +        id<MTLTexture> ltex = nil;
 +        id<MTLSamplerState> smp = nil;
-+        leanTexture(state, pr, ltex, smp);
++        leanTexture(state, pr, ltex, smp, job.textureId);
 +        Op sk{Op::Skin};
 +        sk.k.x0 = slot * 1024u;
 +        sk.k.tw = static_cast<uint32_t>(m_skinOv.size() / 4u);
@@ -15381,6 +16576,8 @@ index 0000000..648a71e
 +        m_ops.push_back(op);
 +    }
 +
++#include "gs_fast_pages.inl"
++
 +    void LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut) override
 +    {
 +        std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -15402,12 +16599,25 @@ index 0000000..648a71e
 +        }
 +        PageSet pages;
 +        addClutPages(pages, tex0, texclut);
++        // The merge buffer has GS addressing. A palette may straddle a page
++        // boundary, so use it only if it owns the whole conservative range.
++        bool merged = pageMode() && includePartialPages() && m_merge && pages.any();
++        if (merged)
++            pages.forEach([&](uint32_t pg) { merged &= m_pendingPages[pg].image == m_merge; });
++        if (!merged)
++            resolvePages(pages, PageReader::Clut);
 +        m_waitSite = 1;
 +        cpuReads(pages);
 +        m_waitSite = 0;
 +        if (m_staleAny)
 +            staleCheck(pages, StClut, tex0.cbp, tex0.cpsm);
-+        m_cpu->LoadClut(tex0, texclut);
++        if (merged)
++        {
++            m_cpu->LoadClutFrom(tex0, texclut, m_merge->swizzled.data());
++            ++m_pagePalettes;
++        }
++        else
++            m_cpu->LoadClut(tex0, texclut);
 +        m_clutDirty = true;
 +    }
 +
@@ -15425,6 +16635,9 @@ index 0000000..648a71e
 +            {
 +                PageSet all;
 +                all.set();
++                resolvePages(rectPages(b.sbp, b.sbw, b.spsm, c.trxpos.ssax, c.trxpos.ssay, c.trxpos.ssax + c.trxreg.rrw - 1u,
++                                   c.trxpos.ssay + c.trxreg.rrh - 1u), PageReader::Copy);
++                resolvePages(m_transferDst, PageReader::CopyDst);
 +                m_waitSite = 3;
 +                cpuReads(all);
 +                m_waitSite = 2;
@@ -15462,6 +16675,8 @@ index 0000000..648a71e
 +                                 unsigned(b.sbp), unsigned(b.sbw), unsigned(b.spsm), unsigned(c.trxpos.ssax), unsigned(c.trxpos.ssay),
 +                                 unsigned(c.trxreg.rrw), unsigned(c.trxreg.rrh), (unsigned long long)m_nrFills, (unsigned long long)(m_statOtFrames + m_statOtFallback + m_statMenuFrames));
 +            }
++            resolvePages(rectPages(b.sbp, b.sbw, b.spsm, c.trxpos.ssax, c.trxpos.ssay, c.trxpos.ssax + c.trxreg.rrw - 1u,
++                                   c.trxpos.ssay + c.trxreg.rrh - 1u), PageReader::Host);
 +            m_waitSite = 4;
 +            cpuReads(all);
 +            m_waitSite = 0;
@@ -15518,10 +16733,24 @@ index 0000000..648a71e
 +                    std::fprintf(stderr, "[gs:upl] calls=%llu bytes=%.1f MB repeated=%.1f%%\n", (unsigned long long)calls, tot / 1048576.0, 100.0 * same / std::max<uint64_t>(tot, 1));
 +            }
 +        }
-+        // A byte-identical upload still orders GPU accesses, invalidates the decoded source and updates the planes.
++        // A byte-identical upload still orders GPU accesses and invalidates the decoded source.
 +        // Keeping those operations in the regular path preserves the renderer's draw grouping and texture selection.
++        const bool wholePages = deferPages(data, sizeBytes);
++        const bool deferred = wholePages || mergePages(data, sizeBytes);
++        if (!deferred && pageMode())
++        {
++            // The GIF may carry padding after the CPU cursor has already
++            // closed this transfer. Such chunks cannot touch local memory.
++            if (!data || !sizeBytes || m_cpu->GetTransferSnapshot().direction != 0u)
++                ++m_pageIdle;
++            else
++            {
++                ++m_pageFallbacks;
++                resolvePages(m_transferDst, PageReader::Partial);
++            }
++        }
 +        auto upload = [&](GSCpuBackend &cpu) {
-+            if (!repeat || !cpu.SkipUpload(sizeBytes))
++            if (!(repeat || (deferred && pageMode() == 1)) || !cpu.SkipUpload(sizeBytes))
 +                cpu.UploadImage(data, sizeBytes);
 +        };
 +        if (m_mirrorGpu && m_kMirror && m_hi && !m_cpuHi.empty())
@@ -15531,25 +16760,56 @@ index 0000000..648a71e
 +            const uint32_t before = m_cpu->GetTransferSnapshot().copiedPixels;
 +            upload(*m_cpu);
 +            const uint32_t after = m_cpu->GetTransferSnapshot().copiedPixels;
++            const int reuse = wholePages ? mirrorReuseMode() : 0;
++            const bool complete = reuse && completeMirror(before, after);
 +            if (after > before && m_upl.w != 0u)
 +            {
 +                Op op{Op::Mirror};
 +                op.k = m_upl;
-+                op.k.off = before;
-+                op.k.h = after - before;
-+                op.k.tw = static_cast<uint32_t>(m_upStage.size());
-+                m_upStage.insert(m_upStage.end(), data, data + sizeBytes);
++                if (complete && mirrorResident() && (reuse == 1 || (m_kMirrorCheck && m_mirrorStats)))
++                {
++                    ++m_mirrorRepeats;
++                    m_mirrorBytes += sizeBytes;
++                    // Keep the op as a draw boundary. Zero height means no
++                    // staging, compute dispatch or barrier for this mirror.
++                    op.k.h = 0;
++                    if (reuse == 2)
++                    {
++                        // Full images and their page slices are contiguous by construction.
++                        const auto *expected = pageSource(size_t(m_upl.base) * 256u);
++                        m_upStage.resize((m_upStage.size() + 3u) & ~size_t(3));
++                        op.k.tw = static_cast<uint32_t>(m_upStage.size());
++                        op.k.h = sizeBytes / 4u;
++                        op.k.hi = 1u; // verify words instead of copying texels
++                        m_upStage.insert(m_upStage.end(), expected, expected + sizeBytes);
++                    }
++                }
++                else
++                {
++                    op.k.off = before;
++                    op.k.h = after - before;
++                    op.k.tw = static_cast<uint32_t>(m_upStage.size());
++                    m_upStage.insert(m_upStage.end(), data, data + sizeBytes);
++                    ++m_statMirrors;
++                }
 +                m_ops.push_back(op);
 +                m_recMirror |= m_transferDst;
 +                m_pendingVramOps = true;
-+                ++m_statMirrors;
 +            }
++            if (reuse)
++                m_transferDst.forEach([&](uint32_t pg) { m_pendingPages[pg].mirrored = complete; });
 +        }
 +        else
 +        {
 +            upload(*m_cpu);
 +            if (!m_uploadMirror)
 +                forPlanes(upload);
++        }
++        if (deferred)
++        {
++            ++m_pageChunks;
++            if (pageMode() == 2)
++                checkDeferred();
 +        }
 +        wrote(m_transferDst);
 +        if (repeat)
@@ -15766,6 +17026,25 @@ index 0000000..648a71e
 +                                 "entries looked up again %llu; RGBA copies kept %zu (%.1f MB)\n",
 +                         (unsigned long long)m_statNativeTex, (unsigned long long)m_statNativeDecoded, (unsigned long long)m_statNativeHit,
 +                         (unsigned long long)m_statNativeMiss, (unsigned long long)m_statNativeRelookup, m_leanTex.size(), m_leanBytes / 1048576.0);
++        pageReport();
++        if (mirrorReuseMode() && m_hi)
++        {
++            // The counters cover submitted work. Do not flush the current draw list.
++            uint32_t checked = 0, diffs = 0;
++            if (m_mirrorStats)
++            {
++                if (m_last)
++                    [m_last waitUntilCompleted];
++                const auto *stats = static_cast<const uint32_t *>([m_mirrorStats contents]);
++                checked = stats[0];
++                diffs = stats[1];
++            }
++            std::fprintf(stderr, "[gs:mirror] repeats %llu bytes %llu dispatched %llu checked-pages %u mismatched-words %u\n",
++                         m_mirrorRepeats, m_mirrorBytes, m_statMirrors, checked, diffs);
++        }
++        if (m_modelHits || m_modelMisses)
++            std::fprintf(stderr, "[gs:model] %llu ID hits, %llu content lookups\n",
++                         (unsigned long long)m_modelHits, (unsigned long long)m_modelMisses);
 +        if (!texDedupMode())
 +            return;
 +        std::fprintf(stderr, "[gs:dedup] uploads not written %llu (%.1f MB), written %llu (%.1f MB), repeated then different %llu; "
@@ -15792,6 +17071,15 @@ index 0000000..648a71e
 +            return; // Present() copies the displayed memory on the GPU instead of waiting for it
 +        std::lock_guard<std::recursive_mutex> lock(m_mutex);
 +        submit(reason != GSSyncReason::Finish);
++        if (reason == GSSyncReason::DebugReadback && m_mirrorStats && m_kMirrorCheck)
++        {
++            const auto *stats = static_cast<const uint32_t *>([m_mirrorStats contents]);
++            const uint64_t expected = (m_mirrorBytes / 8192u) * (m_scale * m_scale - 1u);
++            std::fprintf(stderr, "[gs:mirror] drained repeats %llu bytes %llu dispatched %llu "
++                                 "checked-pages %u expected %llu mismatched-words %u\n",
++                         m_mirrorRepeats, m_mirrorBytes, m_statMirrors, stats[0],
++                         (unsigned long long)expected, stats[1]);
++        }
 +    }
 +
 +    PresentationFrame Present(const GSPresentationRequest &request) override
@@ -15847,6 +17135,7 @@ index 0000000..648a71e
 +                return {};
 +            // only the buffers the presentation reads go to local memory (not the 3D frame and its Z every time)
 +            m_waitSite = 6;
++            resolvePages(presentationPages(request), PageReader::Display);
 +            cpuReads(presentationPages(request));
 +            m_waitSite = 0;
 +            if (m_scale > 1u && m_hi && !presentHiGpuSync(request))
@@ -15876,6 +17165,12 @@ index 0000000..648a71e
 +        std::lock_guard<std::recursive_mutex> lock(m_mutex);
 +        PageSet all;
 +        all.set();
++        if (pageMode() && ctx.frame.fbw)
++        {
++            const auto &s = ctx.scissor;
++            resolvePages(rectPages(ctx.frame.fbp << 5, ctx.frame.fbw, ctx.frame.psm, s.x0, s.y0,
++                                   std::max<uint32_t>(s.x0, s.x1), std::max<uint32_t>(s.y0, s.y1)), PageReader::Clear);
++        }
 +        cpuWrites(all);
 +        if (mirrorPending(all))
 +            submit(true); // CPU writes to the planes after the queued fast_mirror ops, not before
@@ -15895,12 +17190,14 @@ index 0000000..648a71e
 +        auto *self = const_cast<FastRenderer *>(this);
 +        self->storeAll();
 +        self->submit(true);
++        self->resolvePages(rectPages(base, bw, psm, x, y, x, y), PageReader::Host);
 +        return m_cpu->ReadVram(psm, base, bw, x, y);
 +    }
 +    void WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value) override
 +    {
 +        std::lock_guard<std::recursive_mutex> lock(m_mutex);
 +        const PageSet p = rectPages(base, bw, psm, x, y, x, y);
++        resolvePages(p, PageReader::Pixel);
 +        cpuWrites(p);
 +        if (mirrorPending(p))
 +            submit(true);
@@ -15914,6 +17211,7 @@ index 0000000..648a71e
 +        auto *self = const_cast<FastRenderer *>(this);
 +        self->storeAll();
 +        self->submit(true);
++        self->PrepareVramRead();
 +        m_cpu->SnapshotVram(out);
 +    }
 +    GSTransferSnapshot GetTransferSnapshot() const override
@@ -15943,6 +17241,7 @@ index 0000000..648a71e
 +        auto *self = const_cast<FastRenderer *>(this);
 +        self->storeAll();
 +        self->submit(true);
++        self->PrepareVramRead();
 +        return m_cpu->SaveState();
 +    }
 +    void DropForRestore() override
@@ -16152,7 +17451,23 @@ index 0000000..648a71e
 +                return false;
 +            [cmd commit];
 +            [cmd waitUntilCompleted];
-+            publishGpuHi(m_syncHi, w, h);
++            static const bool view = [] {
++                const char *v = std::getenv("PS2X_GS_HI_LAZY");
++                return v && std::strcmp(v, "sync") == 0;
++            }();
++            if (view)
++            {
++                // Publishing takes the same lock as readers. Once it returns, the previous
++                // view can be used as the next GPU destination, even if nobody read it.
++                gsHwPublishHiResView(static_cast<const uint8_t *>([m_syncHi contents]), w, h);
++                id<MTLBuffer> spare = m_syncHiPublished;
++                m_syncHiPublished = m_syncHi;
++                m_syncHi = spare;
++                if (++m_syncHiViews == 1 || m_syncHiViews % 1000 == 0)
++                    std::fprintf(stderr, "[gs:sync-view] %llu frames, %ux%u\n", (unsigned long long)m_syncHiViews, w, h);
++            }
++            else
++                publishGpuHi(m_syncHi, w, h);
 +        }
 +        return true;
 +    }
@@ -16272,6 +17587,7 @@ index 0000000..648a71e
 +                    ++m_statPresentTarget;
 +            }
 +        }
++        resolvePages(presentationPages(request), PageReader::Display);
 +        const PageSet pages = presentationPages(request);
 +        for (auto &kv : m_targets)
 +            if (kv.second->dirty && (kv.second->pages & pages).any() && kv.second != src[0] && kv.second != src[1])
@@ -16400,7 +17716,7 @@ index 0000000..648a71e
 +            const PageSet both = m_curShadowPages & p;
 +            both.forEach([&](uint32_t pg) {
 +                const size_t off = size_t(pg) * 8192u;
-+                if (!changed && off + 8192u <= m_vramSize && std::memcmp(cur + off, m_vramPtr + off, 8192u) != 0)
++                if (!changed && off + 8192u <= m_vramSize && std::memcmp(cur + off, pageSource(off), 8192u) != 0)
 +                    changed = true;
 +            });
 +            if (!changed && hi && m_hi && m_hiPlanes && m_curShadow->hi)
@@ -16470,7 +17786,9 @@ index 0000000..648a71e
 +            const size_t off = size_t(pg) * 8192u;
 +            if (off + 8192u > m_vramSize)
 +                return;
-+            std::memcpy(dst + off, m_vramPtr + off, 8192u);
++            if (pageMode() && m_deferred.test(pg))
++                ++m_pageShadows;
++            std::memcpy(dst + off, pageSource(off), 8192u);
 +            for (uint32_t k = 0; k < nPlanes; ++k)
 +                std::memcpy(dstHi + size_t(k) * m_vramSize + off, m_hiPlanes + size_t(k) * m_vramSize + off, 8192u);
 +            m_statShadowBytes += 8192u * (1u + nPlanes);
@@ -16543,6 +17861,7 @@ index 0000000..648a71e
 +        if (!t->dirty)
 +            return;
 +        ++m_storeWhy[why & 7];
++        resolvePages(t->pages, PageReader::Store);
 +        Op op{Op::Store};
 +        op.t = t;
 +        const uint32_t x0 = std::min(t->dx0, t->w - 1u), y0 = std::min(t->dy0, t->h - 1u);
@@ -16561,6 +17880,11 @@ index 0000000..648a71e
 +    }
 +    void dropAll()
 +    {
++        if (m_deferred.any())
++        {
++            m_deferred.forEach([&](uint32_t pg) { m_pendingPages[pg] = {}; });
++            m_deferred.reset();
++        }
 +        m_stale.reset(); // (local memory restored or reset: nothing left out of it any more)
 +        m_staleScene.reset();
 +        m_staleAny = false;
@@ -16653,6 +17977,7 @@ index 0000000..648a71e
 +            ++m_statConverts;
 +            return t;
 +        }
++        resolvePages(t->pages, PageReader::Load);
 +        Op op{Op::Load};
 +        op.t = t;
 +        op.k = {storagePsm(psm), bp, bw, 0u, 0u, w, h, 0u, 0u};
@@ -16835,6 +18160,7 @@ index 0000000..648a71e
 +        {
 +            m_ops.push_back(op);
 +            m_pendingVramOps = true;
++            resolvePages(pages, PageReader::Decode);
 +            notePages(pages, false, 2); // DecodeRT too: texels outside the target come from local memory (fast_decode_rt)
 +        }
 +        ++m_statDecodes;
@@ -16860,6 +18186,7 @@ index 0000000..648a71e
 +        {
 +            m_ops.push_back(op);
 +            m_pendingVramOps = true;
++            resolvePages(e.pages, PageReader::Decode);
 +            notePages(e.pages, false, 2);
 +        }
 +        ++m_statDecodes;
@@ -16927,7 +18254,7 @@ index 0000000..648a71e
 +        return on;
 +    }
 +    uint64_t m_statNativeTex = 0, m_statNativeRelookup = 0, m_statNativeDecoded = 0, m_statNativeHit = 0, m_statNativeMiss = 0;
-+    uint64_t texContentHash(const GSTex0Reg &t0, uint32_t w, uint32_t h) const
++    uint64_t texContentHash(const GSTex0Reg &t0, uint32_t w, uint32_t h)
 +    {
 +        // block tables (block index in a page by block column/row) and block sizes in texels, by layout
 +        static constexpr uint8_t bC32[4][8] = {{0, 1, 4, 5, 16, 17, 20, 21}, {2, 3, 6, 7, 18, 19, 22, 23}, {8, 9, 12, 13, 24, 25, 28, 29}, {10, 11, 14, 15, 26, 27, 30, 31}};
@@ -16965,7 +18292,9 @@ index 0000000..648a71e
 +                const uint32_t blk = page * 32u + (base % 32u) + tab[((y % ph) / bh) * tabCols + (x % pw) / bw];
 +                const size_t off = (size_t(blk) * 256u) & (size_t(m_vramSize) - 1u);
 +                uint64_t v[32];
-+                std::memcpy(v, m_vramPtr + off, 256);
++                if (pageMode() && m_deferred.test(off / pageBytes))
++                    ++m_pageHashed;
++                std::memcpy(v, pageSource(off), 256);
 +                for (int i = 0; i < 32; i += 4)
 +                {
 +                    a = rnd(a, v[i]);
@@ -17183,7 +18512,7 @@ index 0000000..648a71e
 +    }
 +
 +    // the lean pipeline's texture and sampler for a prepared draw (drawLean, SubmitSkin)
-+    void leanTexture(const GSDrawState &st, const Prep &pr, __strong id<MTLTexture> &ltexOut, __strong id<MTLSamplerState> &smpOut)
++    void leanTexture(const GSDrawState &st, const Prep &pr, __strong id<MTLTexture> &ltexOut, __strong id<MTLSamplerState> &smpOut, uint64_t textureId = 0)
 +    {
 +        const GSContext &ctx = st.context;
 +        id<MTLTexture> ltex = nil;
@@ -17246,7 +18575,22 @@ index 0000000..648a71e
 +            // Content keys can outlive the upload, so include CLAMP and TEXWH in those keys.
 +            const LeanKey key{pr.te->gen, byContent ? (w[GSW_TEX0A] & ~0xFFFFFu) : w[GSW_TEX0A], w[GSW_TEX0B], w[GSW_TEXA], pal ? clutHash(w[GSW_CLUT]) : 0u,
 +                              byContent ? w[GSW_CLAMP0] : 0u, byContent ? w[GSW_CLAMP1] : 0u, byContent ? w[GSW_TEXWH] : 0u};
-+            auto it = m_leanTex.find(key);
++            // The game reuses both IDs and VRAM. A model ID can refer to a resident
++            // expansion only while the whole content and palette key still matches.
++            auto it = m_leanTex.end();
++            if (textureId && byContent)
++            {
++                auto alias = m_modelTextures.find(textureId);
++                if (alias != m_modelTextures.end() && !(key < alias->second->first) && !(alias->second->first < key))
++                {
++                    it = alias->second;
++                    ++m_modelHits;
++                }
++                else
++                    ++m_modelMisses;
++            }
++            if (it == m_leanTex.end())
++                it = m_leanTex.find(key);
 +            if (it != m_leanTex.end())
 +            {
 +                ltex = it->second.tex;
@@ -17270,10 +18614,12 @@ index 0000000..648a71e
 +                op.k.h = pr.te->h;
 +                op.ltex = ltex;
 +                m_ops.push_back(op);
-+                m_leanTex[key] = LeanTex{ltex, m_statSubmitsAll, size_t(pr.te->w) * pr.te->h * 4u};
++                it = m_leanTex.emplace(key, LeanTex{ltex, m_statSubmitsAll, size_t(pr.te->w) * pr.te->h * 4u}).first;
 +                m_leanBytes += size_t(pr.te->w) * pr.te->h * 4u;
 +                ++m_statExpands;
 +            }
++            if (textureId && byContent)
++                m_modelTextures[textureId] = it;
 +            const bool linear = st.linearFilter || gsHwForceBilinear();
 +            smp = leanSampler(linear, static_cast<uint32_t>(ctx.clamp & 3u), static_cast<uint32_t>((ctx.clamp >> 2) & 3u));
 +        }
@@ -17624,6 +18970,8 @@ index 0000000..648a71e
 +                    ce = nil;
 +                };
 +                auto encodeCompute = [&](const Op &op) {
++                    if (op.kind == Op::Mirror && !op.k.h)
++                        return;
 +                    static const bool clabels = std::getenv("PS2X_GS_FAST_LABELS") && std::strcmp(std::getenv("PS2X_GS_FAST_LABELS"), "2") == 0;
 +                    if (clabels)
 +                    {
@@ -17655,7 +19003,9 @@ index 0000000..648a71e
 +                    }
 +                    if (op.kind == Op::Mirror)
 +                    {
-+                        [ce setComputePipelineState:m_kMirror];
++                        [ce setComputePipelineState:(op.k.hi ? m_kMirrorCheck : m_kMirror)];
++                        if (op.k.hi)
++                            [ce setBuffer:m_mirrorStats offset:0 atIndex:4];
 +                        [ce setBuffer:upb offset:0 atIndex:3];
 +                        [ce setBuffer:m_vram offset:0 atIndex:0];
 +                        [ce setBuffer:m_hi offset:0 atIndex:2];
@@ -18399,6 +19749,9 @@ index 0000000..648a71e
 +            ++m_statSubmitsAll;
 +            if (m_leanBytes > kLeanCacheBytes || (m_statSubmitsAll & 63u) == 0u)
 +            {
++                // Drop all borrowed iterators before any possible eviction.
++                if (!m_modelTextures.empty())
++                    m_modelTextures.clear();
 +                // expanded textures not used for a while (their decode is gone or replaced: a new gen) go first
 +                for (auto it = m_leanTex.begin(); it != m_leanTex.end();)
 +                {
@@ -18559,6 +19912,8 @@ index 0000000..648a71e
 +        size_t bytes;
 +    };
 +    std::map<LeanKey, LeanTex> m_leanTex; // kept across submits (key: the decode's gen + what the expansion reads)
++    std::unordered_map<uint64_t, decltype(m_leanTex)::iterator> m_modelTextures;
++    uint64_t m_modelHits = 0, m_modelMisses = 0;
 +    size_t m_leanBytes = 0;
 +    static constexpr size_t kLeanCacheBytes = size_t(192) << 20;
 +    uint64_t m_texGen = 0, m_statSubmitsAll = 0, m_statExpands = 0;
@@ -18623,6 +19978,8 @@ index 0000000..648a71e
 +    PageSet m_recMirror;
 +    std::vector<uint8_t> m_upStage; // per command buffer: the bytes of the uploads fast_mirror copies to the planes
 +    uint64_t m_statMirrors = 0;
++    id<MTLComputePipelineState> m_kMirrorCheck = nil;
++    id<MTLBuffer> m_mirrorStats = nil;
 +    bool m_uploadMirror = !(std::getenv("PS2X_GS_FAST_UPLOAD_MIRROR") && std::strcmp(std::getenv("PS2X_GS_FAST_UPLOAD_MIRROR"), "0") == 0);
 +    PageSet m_hiDetail;
 +    bool m_inLean = false, m_inStrip = false, m_leanAll = false;
@@ -18723,6 +20080,8 @@ index 0000000..648a71e
 +    id<MTLBuffer> m_snapHi[kSnapSlots] = {nil, nil, nil}; // the ×N picture composed after the copy (session 47)
 +    uint32_t m_snapHiW[kSnapSlots] = {}, m_snapHiH[kSnapSlots] = {};
 +    id<MTLBuffer> m_syncHi = nil;
++    id<MTLBuffer> m_syncHiPublished = nil;
++    uint64_t m_syncHiViews = 0;
 +    struct BufPool
 +    {
 +        std::mutex mutex;
@@ -18818,7 +20177,7 @@ index 0000000..648a71e
 +}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
 new file mode 100644
-index 0000000..9687650
+index 0000000..e7324d2
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_own.inl
 @@ -0,0 +1,724 @@
@@ -18973,7 +20332,7 @@ index 0000000..9687650
 +struct OwnMsFrag
 +{
 +    float4 c [[color(0)]];
-+    float d [[depth(less)]];
++    float d [[depth(OWN_DEPTH)]];
 +};
 +// xs: x = the clip x factor; y = 1: a 2D frame of the menus in our wide target (phase 2c, PES6_MENUS=own), each
 +// triangle placed by the anchor of its state's host tag (GSW_FOGCOL bits 24..26: 1 left side, 2 right side, 5 stretched
@@ -19362,7 +20721,7 @@ index 0000000..9687650
 +{
 +    float4 c [[color(0), index(0)]];
 +    float4 f [[color(0), index(1)]];
-+    float d [[depth(less)]];
++    float d [[depth(OWN_DEPTH)]];
 +};
 +fragment OwnDualFrag own_scened_fs(OwnMsOut in [[stage_in]], const device uint *st [[buffer(6)]], constant SkinConsts &c [[buffer(11)]],
 +                                   texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]], constant float &zdiv [[buffer(1)]],
@@ -21164,6 +22523,270 @@ index 0000000..64a1b71
 +    ++m_statOwnRuns;
 +}
 +private:
+diff --git a/ps2xRuntime/src/lib/gs/hw/gs_fast_pages.inl b/ps2xRuntime/src/lib/gs/hw/gs_fast_pages.inl
+new file mode 100644
+index 0000000..cb8e70d
+--- /dev/null
++++ b/ps2xRuntime/src/lib/gs/hw/gs_fast_pages.inl
+@@ -0,0 +1,258 @@
++// Included in FastRenderer. Only full, unaliased pages with all bits defined
++// can replace a pending write. Partial writes have to preserve their neighbours.
++// All access is under m_mutex. The upload still goes through cpuWrites/wrote,
++// the normal transfer cursor and plane ordering even when local memory is lazy.
++enum class PageReader { Clut, Copy, Host, Partial, Load, Store, Decode, Display, State, Clear, Pixel, CopyDst, Count };
++struct PageImage
++{
++    std::vector<uint8_t> source, swizzled;
++};
++struct PendingPage
++{
++    std::shared_ptr<const PageImage> image;
++    size_t off = 0;
++    bool mirrored = false; // a complete copy of this page is ordered on the Metal queue
++};
++static constexpr size_t pageBytes = 8192;
++static constexpr size_t pageCount = 512;
++std::array<PendingPage, pageCount> m_pendingPages{};
++PageSet m_deferred;
++std::shared_ptr<PageImage> m_merge;
++uint64_t m_pageMerges = 0, m_pageIdle = 0, m_pageSeeds = 0, m_pageChunks = 0, m_pagePalettes = 0;
++std::map<std::array<uint64_t, 4>, std::shared_ptr<PageImage>> m_pageCache;
++size_t m_pageBytes = 0;
++uint64_t m_pageUploads = 0, m_pageHits = 0, m_pageOverwrites = 0, m_pageChecks = 0, m_pageDiffs = 0;
++uint64_t m_pageShadows = 0, m_pageHashed = 0, m_pageFallbacks = 0;
++uint64_t m_mirrorRepeats = 0, m_mirrorBytes = 0;
++std::array<uint64_t, size_t(PageReader::Count)> m_pageReads{};
++static int mirrorReuseMode()
++{
++    static const int mode = [] {
++        const char *opt = std::getenv("PES6_TEX_MIRROR_REUSE");
++        if (!opt || !pageMode())
++            return 0;
++        return !std::strcmp(opt, "verify") ? 2 : int(!std::strcmp(opt, "1"));
++    }();
++    return mode;
++}
++static const char *pageOption()
++{
++    if (const char *opt = std::getenv("PES6_TEX_PAGES"))
++        return opt;
++    return pes6NativeGraphicsDefaults() ? "all" : "0";
++}
++static bool includePartialPages()
++{
++    static const bool enabled = [] {
++        const char *opt = pageOption();
++        return !std::strcmp(opt, "all") || !std::strcmp(opt, "check");
++    }();
++    return enabled;
++}
++static int pageMode()
++{
++    static const int mode = [] {
++        const char *opt = pageOption();
++        const char *skip = std::getenv("PS2X_GS_NO_UPLOAD");
++        if (!texNativeOn() || texDedupMode() || (skip && *skip && std::strcmp(skip, "0")))
++            return 0;
++        if (includePartialPages())
++            return !std::strcmp(opt, "check") ? 2 : 1;
++        return !std::strcmp(opt, "verify") ? 2 : int(!std::strcmp(opt, "1"));
++    }();
++    return mode;
++}
++
++const uint8_t *pageSource(size_t off) const
++{
++    if (pageMode() && m_deferred.test(off / pageBytes))
++    {
++        const auto &p = m_pendingPages[off / pageBytes];
++        return p.image->swizzled.data() + p.off + off % pageBytes;
++    }
++    return m_vramPtr + off;
++}
++
++// A pending page has no outstanding user of the old bytes: cpuWrites
++// drained it at installation, and raw GPU users come through here first.
++// Materialisation is not a new guest write and must not invalidate anything.
++void resolvePages(const PageSet &pages, PageReader reader)
++{
++    if (!pageMode())
++        return;
++    (pages & m_deferred).forEach([&](uint32_t pg) {
++        const size_t off = pg * pageBytes;
++        if (pageMode() == 1)
++            std::memcpy(m_vramPtr + off, pageSource(off), pageBytes);
++        m_pendingPages[pg] = {};
++        m_deferred.w[pg / 64] &= ~(1ull << (pg % 64));
++        ++m_pageReads[size_t(reader)];
++    });
++}
++void PrepareVramRead() override
++{
++    if (!pageMode())
++        return;
++    std::lock_guard<std::recursive_mutex> lock(m_mutex);
++    resolvePages(m_deferred, PageReader::State);
++}
++
++bool deferPages(const uint8_t *data, uint32_t size)
++{
++    if (!pageMode() || !data || !size || size % pageBytes || m_vramSize != pageCount * pageBytes ||
++        (m_hi && !(m_mirrorGpu && m_kMirror && !m_cpuHi.empty())))
++        return false;
++    const auto &c = m_cpu->TransferCommand();
++    const auto snap = m_cpu->GetTransferSnapshot();
++    const uint32_t psm = c.bitbltbuf.dpsm, bp = c.bitbltbuf.dbp, bw = c.bitbltbuf.dbw;
++    const uint32_t w = c.trxreg.rrw, h = c.trxreg.rrh;
++    if (snap.direction != 0 || snap.copiedPixels || c.trxpos.dsax || c.trxpos.dsay ||
++        (bp & 31u) || !w || w != bw * 64u || w > 2048 || !h || h > 2048 ||
++        !GSCpuBackend::SkipUploadPsm(psm) ||
++        (psm != GS_PSM_CT32 && psm != GS_PSM_CT16 && psm != GS_PSM_CT16S && psm != GS_PSM_T8 && psm != GS_PSM_T4))
++        return false;
++    const auto pe = pageExtent(psm);
++    const uint32_t first = bp / 32u;
++    const size_t count = size / pageBytes;
++    if (w % pe.w || h % pe.h || count != (w / pe.w) * (h / pe.h) ||
++        first + count > pageCount || m_transferDst.count() != count)
++        return false;
++    for (size_t i = 0; i < count; ++i)
++        if (!m_transferDst.test(first + i))
++            return false;
++
++    // The fingerprint is only a lookup accelerator. Prove byte identity
++    // before sharing. Bound both the cache and the live, evicted owners.
++    const std::array<uint64_t, 4> key{psm, w, h, dedupHash(data, size)};
++    auto it = m_pageCache.find(key);
++    std::shared_ptr<PageImage> image;
++    if (it != m_pageCache.end() && !std::memcmp(data, it->second->source.data(), size))
++    {
++        image = it->second;
++        ++m_pageHits;
++    }
++    else
++    {
++        image = std::make_shared<PageImage>();
++        image->source.assign(data, data + size);
++        image->swizzled.resize(size);
++        uint8_t *dst = image->swizzled.data();
++        for (uint32_t y = 0; y < h; ++y)
++            if (!GSMem::WriteRow(psm, &dst, 1, 0, bw, 0, y, data + size_t(y) * (size / h), w, 0))
++                return false;
++        if (it != m_pageCache.end() || m_pageBytes + 2u * size > 32u * 1024u * 1024u)
++        {
++            // Keep at most one page per pending slot after cache eviction.
++            // One outstanding page must not pin an entire evicted upload.
++            m_deferred.forEach([&](uint32_t pg) {
++                auto &owner = m_pendingPages[pg];
++                if (owner.image->source.empty())
++                    return;
++                const auto *src = pageSource(pg * pageBytes);
++                auto page = std::make_shared<PageImage>();
++                page->swizzled.assign(src, src + pageBytes);
++                owner = {page, 0};
++            });
++            m_pageCache.clear();
++            m_pageBytes = 0;
++        }
++        m_pageCache[key] = image;
++        m_pageBytes += 2u * size;
++    }
++    for (size_t i = 0; i < count; ++i)
++    {
++        m_pageOverwrites += m_deferred.test(first + i);
++        auto &owner = m_pendingPages[first + i];
++        // The source comparison above protects against hash collisions. Require the
++        // very same slice at this destination too. Resolution, eviction, restore,
++        // and even a partial merge replace the owner and clear the mirror flag.
++        const bool same = owner.mirrored && owner.image == image && owner.off == i * pageBytes;
++        owner = {image, i * pageBytes, same};
++        m_deferred.set(first + i);
++    }
++    m_pageUploads += count;
++    return true;
++}
++
++bool completeMirror(uint32_t before, uint32_t after) const
++{
++    const auto &c = m_cpu->TransferCommand();
++    return !before && after == uint32_t(c.trxreg.rrw) * c.trxreg.rrh &&
++           m_upl.w == c.trxreg.rrw && !m_upl.x0 && !m_upl.y0 &&
++           m_upl.base == c.bitbltbuf.dbp && m_upl.bw == c.bitbltbuf.dbw &&
++           m_upl.psm == c.bitbltbuf.dpsm;
++}
++
++// A prior mirror can still be queued. Keep its ordering and the draw boundary
++// even when all of the high-resolution pages already have the required bytes.
++bool mirrorResident() const
++{
++    bool same = true;
++    m_transferDst.forEach([&](uint32_t pg) { same &= m_pendingPages[pg].mirrored; });
++    return same;
++}
++
++// Partial or split transfer. Preserve neighbours in
++// host memory using the same address calculation and cursor as UploadImage.
++// The backing store stays untouched until a raw reader actually needs it.
++bool mergePages(const uint8_t *data, uint32_t size)
++{
++    if (!pageMode() || !data || !size || !m_transferDst.any() ||
++        (!includePartialPages() && !(m_transferDst & m_deferred).any()) ||
++        m_vramSize != pageCount * pageBytes || !m_vramPtr ||
++        (m_hi && !(m_mirrorGpu && m_kMirror && !m_cpuHi.empty())) ||
++        m_cpu->GetTransferSnapshot().direction != 0u)
++        return false;
++    // rectPages covers the unwrapped rectangle. The CPU uploader wraps
++    // coordinates at 2048. Never install a partial owner across that seam.
++    const auto &c = m_cpu->TransferCommand();
++    if (!c.trxreg.rrw || !c.trxreg.rrh ||
++        c.trxpos.dsax + c.trxreg.rrw > 2048u || c.trxpos.dsay + c.trxreg.rrh > 2048u ||
++        !GSCpuBackend::SkipUploadPsm(c.bitbltbuf.dpsm))
++        return false;
++    if (!m_merge)
++    {
++        m_merge = std::make_shared<PageImage>();
++        m_merge->swizzled.resize(m_vramSize);
++    }
++    m_transferDst.forEach([&](uint32_t pg) {
++        const auto off = pg * pageBytes;
++        auto *dst = m_merge->swizzled.data() + off;
++        m_pageSeeds += !m_deferred.test(pg);
++        if (dst != pageSource(off))
++            std::memcpy(dst, pageSource(off), pageBytes);
++    });
++    if (!m_cpu->PreviewUpload(m_merge->swizzled.data(), data, size))
++        return false;
++    m_transferDst.forEach([&](uint32_t pg) {
++        m_pendingPages[pg] = {m_merge, pg * pageBytes};
++        m_deferred.set(pg);
++        ++m_pageMerges;
++    });
++    return true;
++}
++void checkDeferred()
++{
++    const auto oldDiffs = m_pageDiffs;
++    m_transferDst.forEach([&](uint32_t pg) {
++        const size_t off = pg * pageBytes;
++        ++m_pageChecks;
++        if (std::memcmp(pageSource(off), m_vramPtr + off, pageBytes))
++            ++m_pageDiffs;
++    });
++    if (m_pageDiffs != oldDiffs)
++        resolvePages(m_transferDst, PageReader::Partial);
++}
++void pageReport() const
++{
++    if (!pageMode())
++        return;
++    std::fprintf(stderr, "[gs:pages] pages %llu merged %llu cache-hits %llu replaced %llu pending %zu ordinary-chunks %llu "
++                 "hash-blocks %llu shadow-pages %llu verified %llu mismatches %llu | "
++                 "clut %llu copy %llu host %llu partial %llu load %llu store %llu decode %llu display %llu state %llu clear %llu pixel %llu copy-dst %llu idle-chunks %llu seeds %llu deferred-chunks %llu palette-loads %llu\n",
++                 m_pageUploads, m_pageMerges, m_pageHits, m_pageOverwrites, m_deferred.count(), m_pageFallbacks,
++                 m_pageHashed, m_pageShadows, m_pageChecks, m_pageDiffs,
++                 m_pageReads[0], m_pageReads[1], m_pageReads[2], m_pageReads[3], m_pageReads[4],
++                 m_pageReads[5], m_pageReads[6], m_pageReads[7], m_pageReads[8],
++                 m_pageReads[9], m_pageReads[10], m_pageReads[11], m_pageIdle, m_pageSeeds, m_pageChunks, m_pagePalettes);
++}
 diff --git a/ps2xRuntime/src/lib/gs/hw/gs_hw_device.h b/ps2xRuntime/src/lib/gs/hw/gs_hw_device.h
 new file mode 100644
 index 0000000..f069b96
@@ -25175,7 +26798,7 @@ index 0000000..4655d5e
 +    return new MetalDevice(true);
 +}
 diff --git a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
-index c0507c7..e9d8dbe 100644
+index c0507c7..e0e6b07 100644
 --- a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
 +++ b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
 @@ -1,4 +1,5 @@
@@ -25192,8 +26815,19 @@ index c0507c7..e9d8dbe 100644
      if (!data || sizeBytes < 16 || !m_processFn)
          return;
  
-@@ -35,6 +37,7 @@ void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeByte
+@@ -33,8 +35,18 @@ void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeByte
+     m_queue.push_back(std::move(pkt));
+ }
  
++bool GifArbiter::tryImmediatePath2(const uint8_t *data, uint32_t sizeBytes)
++{
++    Vif1Async::sync(Vif1Async::R_ARB_SAFETY);
++    if (!m_queue.empty() || !m_processFn || !data || sizeBytes < 16u)
++        return false;
++    m_processFn(data, sizeBytes);
++    return true;
++}
++
  void GifArbiter::drain()
  {
 +    Vif1Async::sync(Vif1Async::R_ARB_SAFETY); // pes6-recomp patch (PS2X_VU1_THREAD)
@@ -25304,10 +26938,10 @@ index a8f9fa8..71603ac 100644
      {
          PixelStorageTraits<C32>::Write(PageTableC32, data, bp, bw, x, y, value);
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 37b6a4d..1cb6795 100644
+index 37b6a4d..238d415 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -2,6 +2,50 @@
+@@ -2,6 +2,61 @@
  #include "runtime/ps2_address.h"
  #include "runtime/gs/gs_frontend.h"
  #include "ps2_log.h"
@@ -25334,6 +26968,17 @@ index 37b6a4d..1cb6795 100644
 +
 +namespace
 +{
++    // PS2X_VIF1_DIRECT=1. The worker must still own its input after the EE
++    // resumes. Only remove copies inside a kick, never the DMA snapshot.
++    bool directVif1()
++    {
++        static const bool enabled = [] {
++            const char *v = std::getenv("PS2X_VIF1_DIRECT");
++            return v && v[0] == '1';
++        }();
++        return enabled;
++    }
++
 +    // pes6-recomp patch: GS local memory is page aligned (64 KiB) so a GPU backend can map it without copying.
 +    uint8_t *allocGsVram(size_t size)
 +    {
@@ -25358,7 +27003,7 @@ index 37b6a4d..1cb6795 100644
  #include <atomic>
  #include <cstring>
  #include <limits>
-@@ -9,6 +53,32 @@
+@@ -9,6 +64,32 @@
  #include <algorithm>
  #include <string>
  #include <vector>
@@ -25391,7 +27036,7 @@ index 37b6a4d..1cb6795 100644
  
  namespace
  {
-@@ -261,7 +331,7 @@ PS2Memory::~PS2Memory()
+@@ -261,7 +342,7 @@ PS2Memory::~PS2Memory()
  
      if (m_gsVRAM)
      {
@@ -25400,7 +27045,7 @@ index 37b6a4d..1cb6795 100644
          m_gsVRAM = nullptr;
      }
  
-@@ -300,7 +370,7 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -300,7 +381,7 @@ bool PS2Memory::initialize(size_t ramSize)
          delete[] m_rdram;
          delete[] m_scratchpad;
          delete[] iop_ram;
@@ -25409,7 +27054,7 @@ index 37b6a4d..1cb6795 100644
          delete[] m_vu0Code;
          delete[] m_vu0Data;
          delete[] m_vu1Code;
-@@ -331,6 +401,7 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -331,6 +412,7 @@ bool PS2Memory::initialize(size_t ramSize)
      m_path3MaskedFifo.clear();
      m_vif1PendingPath2ImageQwc = 0u;
      m_vif1PendingPath2DirectHl = false;
@@ -25417,7 +27062,7 @@ index 37b6a4d..1cb6795 100644
      resetEeTimers();
  
      try
-@@ -355,6 +426,9 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -355,6 +437,9 @@ bool PS2Memory::initialize(size_t ramSize)
  
          // Initialize I/O registers
          m_ioRegisters.clear();
@@ -25427,7 +27072,7 @@ index 37b6a4d..1cb6795 100644
  
          // Initialize GS registers
          memset(&gs_regs, 0, sizeof(gs_regs));
-@@ -367,7 +441,10 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -367,7 +452,10 @@ bool PS2Memory::initialize(size_t ramSize)
          gs_regs.display2 = gs_regs.display1;
  
          // Allocate GS VRAM (4MB)
@@ -25439,7 +27084,7 @@ index 37b6a4d..1cb6795 100644
          std::memset(m_gsVRAM, 0, PS2_GS_VRAM_SIZE);
  
          m_vu0Code = new uint8_t[PS2_VU0_CODE_SIZE];
-@@ -399,28 +476,23 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -399,28 +487,23 @@ bool PS2Memory::initialize(size_t ramSize)
      }
  }
  
@@ -25481,7 +27126,7 @@ index 37b6a4d..1cb6795 100644
          if ((timer.mode & kEeTimerModeCue) == 0u)
          {
              continue;
-@@ -480,10 +552,11 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+@@ -480,10 +563,11 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
      return interruptMask;
  }
  
@@ -25495,7 +27140,7 @@ index 37b6a4d..1cb6795 100644
      {
          if ((timer.mode & kEeTimerModeCue) == 0u)
          {
-@@ -522,6 +595,155 @@ uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
+@@ -522,6 +606,155 @@ uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
      return nearest;
  }
  
@@ -25651,7 +27296,7 @@ index 37b6a4d..1cb6795 100644
  bool PS2Memory::isScratchpad(uint32_t address) const
  {
      return ps2IsScratchpadAddress(address);
-@@ -529,11 +751,15 @@ bool PS2Memory::isScratchpad(uint32_t address) const
+@@ -529,11 +762,15 @@ bool PS2Memory::isScratchpad(uint32_t address) const
  
  uint8_t *PS2Memory::mapVuMemory(uint32_t physAddr, uint32_t size, uint32_t &offset, uint32_t &limit)
  {
@@ -25667,7 +27312,7 @@ index 37b6a4d..1cb6795 100644
      auto mapRange = [&](uint32_t base, uint32_t rangeSize, const uint8_t *ptr) -> const uint8_t *
      {
          if (!ptr || physAddr < base)
-@@ -669,6 +895,43 @@ int32_t PS2Memory::tlbProbe(uint32_t vpn) const
+@@ -669,6 +906,43 @@ int32_t PS2Memory::tlbProbe(uint32_t vpn) const
      return -1;
  }
  
@@ -25711,7 +27356,7 @@ index 37b6a4d..1cb6795 100644
  uint8_t PS2Memory::read8(uint32_t address)
  {
      const bool scratch = isScratchpad(address);
-@@ -744,6 +1007,7 @@ uint32_t PS2Memory::read32(uint32_t address)
+@@ -744,6 +1018,7 @@ uint32_t PS2Memory::read32(uint32_t address)
  
      if (isGsPrivReg(address))
      {
@@ -25719,7 +27364,7 @@ index 37b6a4d..1cb6795 100644
          uint32_t off = address & 7;
          const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
          if (regOff == kGsCsrRegOffset)
-@@ -792,6 +1056,7 @@ uint64_t PS2Memory::read64(uint32_t address)
+@@ -792,6 +1067,7 @@ uint64_t PS2Memory::read64(uint32_t address)
  
      if (isGsPrivReg(address))
      {
@@ -25727,7 +27372,7 @@ index 37b6a4d..1cb6795 100644
          const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
          if (regOff == kGsCsrRegOffset)
          {
-@@ -953,6 +1218,7 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
+@@ -953,6 +1229,7 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
  
      if (isGsPrivReg(address))
      {
@@ -25735,7 +27380,7 @@ index 37b6a4d..1cb6795 100644
          uint32_t off = address & 7;
          const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
          if (regOff == kGsCsrRegOffset)
-@@ -1013,6 +1279,7 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
+@@ -1013,6 +1290,7 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
  
      if (isGsPrivReg(address))
      {
@@ -25743,7 +27388,7 @@ index 37b6a4d..1cb6795 100644
          const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
          if (regOff == kGsCsrRegOffset)
          {
-@@ -1079,6 +1346,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+@@ -1079,6 +1357,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
      }
      if (!scratch && physAddr == 0x10005000u) // VIF1_FIFO
      {
@@ -25751,7 +27396,7 @@ index 37b6a4d..1cb6795 100644
          alignas(16) uint8_t fifoData[16];
          _mm_storeu_si128(reinterpret_cast<__m128i *>(fifoData), value);
          processVIF1Data(fifoData, sizeof(fifoData));
-@@ -1124,10 +1392,27 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+@@ -1124,10 +1403,27 @@ void PS2Memory::write128(uint32_t address, __m128i value)
  
  bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
  {
@@ -25779,7 +27424,7 @@ index 37b6a4d..1cb6795 100644
          EeTimer &timer = m_eeTimers[timerIndex];
          switch (timerOffset)
          {
-@@ -1160,6 +1445,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1160,6 +1456,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
  
      if (isGsPrivReg(address))
      {
@@ -25787,7 +27432,7 @@ index 37b6a4d..1cb6795 100644
          // NB: unreachable from write8/16/32/64 today since those all funnel IO
          // register writes through addresses in PS2_IO_BASE's range, which is
          // disjoint from PS2_GS_PRIV_REG_BASE; kept correct for direct callers.
-@@ -1198,6 +1484,21 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1198,6 +1495,21 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
          return true;
      }
  
@@ -25809,7 +27454,7 @@ index 37b6a4d..1cb6795 100644
      if (address == 0x1000E010u)
      {
          const uint32_t current = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;
-@@ -1231,6 +1532,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1231,6 +1543,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                  std::memset(&vif1_regs, 0, sizeof(vif1_regs));
                  m_vif1PendingPath2ImageQwc = 0u;
                  m_vif1PendingPath2DirectHl = false;
@@ -25817,7 +27462,7 @@ index 37b6a4d..1cb6795 100644
                  m_path3Masked = false;
                  if (wasPath3Masked)
                      flushMaskedPath3Packets();
-@@ -1311,6 +1613,43 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1311,6 +1624,43 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                  return true;
              }
  
@@ -25861,7 +27506,47 @@ index 37b6a4d..1cb6795 100644
              if ((channelBase == 0x1000A000u || channelBase == 0x10009000u || channelBase == 0x10008000u) && (m_gsVRAM || channelBase == 0x10008000u))
              {
                  auto enqueueTransfer = [&](uint32_t srcAddr, uint32_t qwCount)
-@@ -1610,8 +1949,24 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
+@@ -1346,6 +1696,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                     const bool tieEnabled = (chcr & (1u << 7)) != 0u;
+                     const int kMaxChainTags = 4096;
+                     std::vector<uint8_t> chainBuf;
++                    const bool directChain = channelBase == 0x10009000u && directVif1();
+ 
+                     auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
+                     {
+@@ -1510,11 +1861,26 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                             break;
+                         }
+ 
+-                        if (transferTagData)
+-                            appendVifTagData(currentTagAddr);
+-
+-                        if (hasPayload)
+-                            appendData(dataAddr, tagQwc);
++                        // CNT/NEXT/CALL/RET/END carry their payload right after the
++                        // tag. Join the TTE half and the payload in one append. Keep
++                        // address translation and wrapping on the split/REF path.
++                        const uint32_t bytes = uint32_t(tagQwc) * 16u;
++                        if (directChain && transferTagData && physTag <= tagMax - 16u && (!hasPayload ||
++                            ((id == 1 || id == 2 || id >= 5) && bytes <= tagMax - physTag - 16u &&
++                             !Ps2IsKseg23Address(currentTagAddr))))
++                        {
++                            chainBuf.insert(chainBuf.end(), tp + 8u, tp + 16u + bytes);
++                            static thread_local uint64_t joined = 0;
++                            if (++joined % 1000000 == 0)
++                                std::fprintf(stderr, "[vif1:direct] %llu inline tags\n", (unsigned long long)joined);
++                        }
++                        else
++                        {
++                            if (transferTagData)
++                                appendVifTagData(currentTagAddr);
++                            if (hasPayload)
++                                appendData(dataAddr, tagQwc);
++                        }
+                         if (irq && tieEnabled)
+                             endChain = true;
+                         if (endChain)
+@@ -1610,8 +1976,24 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
          return false;
      }
  
@@ -25888,7 +27573,7 @@ index 37b6a4d..1cb6795 100644
  
      const bool fromScratchpad = channelBase == kSprFromChannel;
      uint32_t scratchOffset = originalSadr;
-@@ -1623,12 +1978,20 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
+@@ -1623,12 +2005,20 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
          const uint32_t chunk = std::min(bytesLeft, scratchChunk);
          if (fromScratchpad)
          {
@@ -25912,7 +27597,7 @@ index 37b6a4d..1cb6795 100644
          }
  
          copied += chunk;
-@@ -1662,6 +2025,23 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
+@@ -1662,6 +2052,23 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
  
  void PS2Memory::processPendingTransfers()
  {
@@ -25936,7 +27621,7 @@ index 37b6a4d..1cb6795 100644
      const bool hadGif = !m_pendingGifTransfers.empty();
      uint32_t observedGifQwc = 0u;
      for (const auto &transfer : m_pendingGifTransfers)
-@@ -1686,7 +2066,7 @@ void PS2Memory::processPendingTransfers()
+@@ -1686,7 +2093,7 @@ void PS2Memory::processPendingTransfers()
          {
              m_seenGifCopy = true;
              m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
@@ -25945,7 +27630,7 @@ index 37b6a4d..1cb6795 100644
          }
          else if (p.qwc > 0)
          {
-@@ -1715,7 +2095,7 @@ void PS2Memory::processPendingTransfers()
+@@ -1715,7 +2122,7 @@ void PS2Memory::processPendingTransfers()
                          break;
                      m_seenGifCopy = true;
                      m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
@@ -25954,7 +27639,7 @@ index 37b6a4d..1cb6795 100644
                      bytesLeft -= chunk;
                      srcPhys += chunk;
                  }
-@@ -1734,7 +2114,7 @@ void PS2Memory::processPendingTransfers()
+@@ -1734,7 +2141,7 @@ void PS2Memory::processPendingTransfers()
                          break;
                      m_seenGifCopy = true;
                      m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
@@ -25963,7 +27648,7 @@ index 37b6a4d..1cb6795 100644
                      bytesLeft -= chunk;
                      srcPhys += chunk;
                  }
-@@ -1802,6 +2182,56 @@ void PS2Memory::processPendingTransfers()
+@@ -1802,6 +2209,56 @@ void PS2Memory::processPendingTransfers()
      m_pendingVif0Transfers.clear();
  
      const bool hadVif1 = !m_pendingVif1Transfers.empty();
@@ -26020,7 +27705,7 @@ index 37b6a4d..1cb6795 100644
      for (auto &p : m_pendingVif1Transfers)
      {
          if (!p.chainData.empty())
-@@ -1859,7 +2289,7 @@ void PS2Memory::processPendingTransfers()
+@@ -1859,7 +2316,7 @@ void PS2Memory::processPendingTransfers()
      }
      m_pendingVif1Transfers.clear();
  
@@ -26029,7 +27714,7 @@ index 37b6a4d..1cb6795 100644
          m_gifArbiter->drain();
  
      static constexpr uint32_t GIF_CHANNEL = 0x1000A000;
-@@ -1905,6 +2335,12 @@ void PS2Memory::processPendingTransfers()
+@@ -1905,6 +2362,12 @@ void PS2Memory::processPendingTransfers()
      }
  }
  
@@ -26042,7 +27727,24 @@ index 37b6a4d..1cb6795 100644
  void PS2Memory::queueCompletedDmacCause(uint32_t cause)
  {
      std::lock_guard<std::mutex> lock(m_completedDmacMutex);
-@@ -2003,6 +2439,7 @@ void PS2Memory::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -1958,6 +2421,16 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
+         flushMaskedPath3Packets(false);
+     }
+ 
++    if (pathId == GifPathId::Path2 && drainImmediately && m_gifArbiter && directVif1() &&
++        m_gifArbiter->tryImmediatePath2(data, sizeBytes))
++    {
++        static thread_local uint64_t packets = 0, bytes = 0;
++        bytes += sizeBytes;
++        if (++packets % 100000 == 0)
++            std::fprintf(stderr, "[vif1:direct] %llu PATH2 packets, %llu bytes borrowed\n",
++                         (unsigned long long)packets, (unsigned long long)bytes);
++        return;
++    }
+     if (m_gifArbiter)
+         m_gifArbiter->submit(pathId, data, sizeBytes, path2DirectHl);
+     else if (m_gifPacketCallback)
+@@ -2003,6 +2476,7 @@ void PS2Memory::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
  
  bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint32_t chcr)
  {
@@ -26050,7 +27752,7 @@ index 37b6a4d..1cb6795 100644
      static constexpr uint32_t GIF_CHANNEL = 0x1000A000u;
      static constexpr uint32_t D_STAT = 0x1000E010u;
      static constexpr uint32_t D_CTRL = 0x1000E000u;
-@@ -2195,6 +2632,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
+@@ -2195,6 +2669,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
  
  bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t chcr)
  {
@@ -26058,7 +27760,7 @@ index 37b6a4d..1cb6795 100644
      static constexpr uint32_t GIF_CHANNEL = 0x1000A000u;
      static constexpr uint32_t D_STAT = 0x1000E010u;
      static constexpr uint32_t D_CTRL = 0x1000E000u;
-@@ -2280,10 +2718,13 @@ int PS2Memory::pollDmaRegisters()
+@@ -2280,10 +2755,13 @@ int PS2Memory::pollDmaRegisters()
  
  uint32_t PS2Memory::readIORegister(uint32_t address)
  {
@@ -26072,7 +27774,7 @@ index 37b6a4d..1cb6795 100644
          const EeTimer &timer = m_eeTimers[timerIndex];
          switch (timerOffset)
          {
-@@ -2302,6 +2743,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+@@ -2302,6 +2780,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
  
      if (isGsPrivReg(address))
      {
@@ -26080,7 +27782,7 @@ index 37b6a4d..1cb6795 100644
          // NB: unreachable from read8/16/32/64 today, same reasoning as the write
          // path above; kept correct for direct callers.
          const uint32_t off = address & 7u;
-@@ -2347,9 +2789,24 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+@@ -2347,9 +2826,24 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
  
          // M3R and IMT mirror GIF_MODE, PSE mirrors GIF_CTRL, and M3P is the
          // effective PATH3 mask controlled by the VIF1 MSKPATH3 command.
@@ -26106,7 +27808,7 @@ index 37b6a4d..1cb6795 100644
                 (mode & 0x4u) |
                 (ctrl & 0x8u);
          return stat;
-@@ -2542,3 +2999,18 @@ void PS2Memory::clearModifiedFlag(uint32_t address, uint32_t size)
+@@ -2542,3 +3036,18 @@ void PS2Memory::clearModifiedFlag(uint32_t address, uint32_t size)
          }
      }
  }
@@ -28290,7 +29992,7 @@ index 0000000..830ece8
 +}
 +} // namespace present_post
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..02b3bea 100644
+index 45cb9d2..276bbb8 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,20 @@
@@ -28999,7 +30701,7 @@ index 45cb9d2..02b3bea 100644
  void PS2Runtime::run()
  {
      m_stopRequested.store(false, std::memory_order_relaxed);
-@@ -2357,6 +2778,331 @@ void PS2Runtime::run()
+@@ -2357,6 +2778,345 @@ void PS2Runtime::run()
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
@@ -29266,6 +30968,20 @@ index 45cb9d2..02b3bea 100644
 +            if (!headlessPresent)
 +                std::this_thread::sleep_for(std::chrono::milliseconds(5));
 +        }
++        if (headlessFinished.load(std::memory_order_acquire) && ps2xJoinHeadlessAtVblank(m_eeScheduler->currentVSyncTick()))
++        {
++            headlessThread.join();
++            // The EE can no longer enqueue work that touches the renderer.
++            const bool pending = !Vif1Async::idle();
++            Vif1Async::sync(Vif1Async::R_OTHER);
++            std::fprintf(stderr, "[headless] %sEE joined at vblank limit, VIF1 drained (pending before sync %d)\n",
++                         headlessPresent ? "presenter stopped and " : "", int(pending));
++            // Periodic mirror checks can miss the tail of the last command
++            // buffer. Only force a readback once all producers have stopped.
++            if (const char *mode = std::getenv("PES6_TEX_MIRROR_REUSE"); mode && std::strcmp(mode, "verify") == 0)
++                gs().refreshDisplaySnapshot();
++            std::exit(0);
++        }
 +        std::cerr << "[headless] leaving run loop: " << reason
 +                  << " pc=0x" << std::hex << m_debugPc.load(std::memory_order_relaxed)
 +                  << " ra=0x" << m_debugRa.load(std::memory_order_relaxed)
@@ -29331,7 +31047,7 @@ index 45cb9d2..02b3bea 100644
      // A blank image to use as a framebuffer
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
-@@ -2386,6 +3132,25 @@ void PS2Runtime::run()
+@@ -2386,6 +3146,25 @@ void PS2Runtime::run()
          gameThreadFinished.store(true, std::memory_order_release); });
  
      uint64_t tick = 0;
@@ -29357,7 +31073,7 @@ index 45cb9d2..02b3bea 100644
      while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
      {
          PS2_IF_AGRESSIVE_LOGS({
-@@ -2422,16 +3187,100 @@ void PS2Runtime::run()
+@@ -2422,16 +3201,100 @@ void PS2Runtime::run()
          });
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
@@ -29461,7 +31177,7 @@ index 45cb9d2..02b3bea 100644
          const float dstHeight = srcHeight * scale;
          const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
          const Rectangle dstRect{
-@@ -2439,12 +3288,71 @@ void PS2Runtime::run()
+@@ -2439,12 +3302,71 @@ void PS2Runtime::run()
              (screenHeight - dstHeight) * 0.5f,
              dstWidth,
              dstHeight};

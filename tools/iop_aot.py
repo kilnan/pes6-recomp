@@ -23,7 +23,7 @@ How the code is made:
   get a check point (and an entry) every CHECK_EVERY instructions;
 - import stubs, syscall, break and unknown words end a segment and go back to the interpreter.
 """
-import argparse, struct, sys
+import argparse, re, struct, sys
 from pathlib import Path
 
 R_MIPS_32, R_MIPS_26, R_MIPS_HI16, R_MIPS_LO16 = 2, 4, 5, 6
@@ -341,6 +341,21 @@ class Module:
 
         o = []
         P = o.append
+        # Handwritten worker stages share the AOT's registers, instruction
+        # budget and imports. Only this verified binary has these offsets.
+        worker = len(irx.data) == 66864 and fnv1a(irx.data) == 0x117DCD96CAD6B28F
+        entries = {0x94E8, 0x9560, 0x9574, 0x95C8, 0x96CC,
+                   0x2F80, 0x2FE8, 0x3134, 0x31F0, 0x3244, 0x3298,
+                   0x2DC4, 0x23E4, 0x2A68, 0x2490, 0x25A8,
+                   0x2480, 0x2a2c, 0x29d8, 0x2630, 0x26e0, 0x2718, 0x2708, 0x2740, 0x25d8,
+                   0x2750, 0x27a0, 0x27f4, 0x284c, 0x2888, 0x28b8, 0x28d4, 0x2918, 0x2984}
+        if worker:
+            runtime = Path(__file__).resolve().parents[1] / 'recomp/runtime'
+            service = (runtime / 'pes6_audio_service.inl').read_text()
+            service_entries = {int(pc, 16) for pc in re.findall(r'\bcase (0x[0-9a-fA-F]+):', service)}
+            assert (entries | service_entries) <= lab, (entries | service_entries) - lab
+            source = (runtime / 'pes6_audio_worker.inl').read_text()
+            P(source.replace('#include "pes6_audio_service.inl"', service))
         P(f'namespace {self.tag} {{')
         P(f'constexpr uint32_t kTextSize = 0x{irx.text_size:X}u;')
         words = ', '.join(f'0x{x:08X}u' for x in irx.words)
@@ -416,6 +431,18 @@ int verify(const uint8_t *ram)
         P('    uint64_t n = 0;')
         P('    uint32_t pc = c->pc;')
         P('    bool stop = false;')
+        if worker:
+            P('    static const bool service = pes6_audio::serviceEnabled();')
+            P('    static const bool native = service || pes6_audio::enabled();')
+            # One entry per basic block. Keep one copy of the large service dispatch.
+            P('    auto stage = [&](unsigned off) __attribute__((noinline)) {')
+            P('        static pes6_audio::Counters stats;')
+            P('        pes6_audio::Worker w{c, B, n, r1, r2, r3, r4, r5, r6, r7, r8, r9, r16, r17, r18, r19, r21, r22, r29, r31, hi, lo, stats};')
+            P('        const unsigned next = service ? w.service(off, r20, r23, r30) : w.step(off);')
+            P('        if (service && !next) ++stats.declined;')
+            P('        if (next) pc = B + next;')
+            P('        return next != 0;')
+            P('    };')
         P('dispatch:')
         P('    switch (pc - B)')
         P('    {')
@@ -435,6 +462,10 @@ int verify(const uint8_t *ram)
                 P(f'    // gap')
             if a in lab:
                 P(f'L_{a:X}: if (n + {self.seglen[a]}u > maxN) {{ pc = B + 0x{a:X}u; goto out; }}')
+                if worker and a in entries:
+                    P(f'    if (native && stage(0x{a:X}u)) goto dispatch;')
+                elif worker and a in service_entries:
+                    P(f'    if (service && stage(0x{a:X}u)) goto dispatch;')
             if ins.kind == 'stop':
                 P(f'    pc = B + 0x{a:X}u; goto out; // {ins.w:08X}: interpreter')
                 prev_end = None

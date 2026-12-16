@@ -1,7 +1,7 @@
 # PES6: how a player's animation (motion) is chosen — a reading map
 
 Static reading of `work/dis/main.dis` and `work/dis/game.dis` (the `17_game` overlay), plus `docs/function_names.tsv`,
-`docs/rewrite_catalog.tsv`, `docs/GAME_PLAYERS.md` and the rewritten sources under `recomp/game/`. Nothing was run.
+`docs/rewrite_catalog.tsv`, `docs/GAME_PLAYERS.md` and the rewritten sources under `recomp/game/`. The original survey was static. The checks in §6 used the two match pads.
 Marks: **F** = read in the code, **I** = inferred from code and names, **?** = guess.
 
 Method for the counts: every `jal 0x<target>` in the two disassemblies was found; the containing function is the nearest
@@ -15,12 +15,12 @@ literals, I for the rest).
 ```
 pad / AI  --(button word +0xB0/+0xB4, aim +0x6C/+0x70, requested speed/heading)-->  per-player state (info = 0x58E5B0 + 0x240*id)
 0xACFAB0 (action state machine)  ->  handler of the action class info+0x16  (95 classes, GAME_PLAYERS.md section 8)
-    each handler / its helper decides WHICH motion, by literal ids inside compare chains:
-         0x209A00(info, id, startFrame)            "request": writes +0x30 id, +0x38 frame, +0x04 descriptor   [F]
-         0x207390(info, mode)                      "commit": makes the request the live clip (blend length mode) [F]
-         0x2084C0 / 0x208610 (info)                switch to the descriptor's follow-up motion               [F]
-         0x208970 / 0x208750 (info, id, mirror)    locomotion switch that remaps the frame between related clips [F]
-         0x2075B0 / 0x207780 (info, id, frame, f)  direct start (used mostly by scenes, B4xxxx-BBxxxx)       [I]
+    each handler / its helper picks a clip for the motion record M = *(info+4)
+         0x209A00(M, id, startFrame)               "request": writes +0x30 id, +0x38 frame, +0x04 descriptor   [F]
+         0x207390(M, mode)                         "commit": makes the request the live clip (blend length mode) [F]
+         0x2084C0 / 0x208610 (M)                   switch to the descriptor's follow-up motion               [F]
+         0x208970 / 0x208750 (M, id, mirror)       locomotion switch that remaps the frame between related clips [F]
+         0x2075B0 / 0x207780 (M, id, frame, f)     direct start (used mostly by scenes, B4xxxx-BBxxxx)       [I]
 every tick afterwards: 0x937180 / 0x930240 (ApplyActionMotion / ApplyMotionMovement) read the clip's per-frame
     keys (0x208330) and turn them into position / heading / speed; 0x207D10 / 0x207D80 / 0x2079F0 ask "is the clip done?".
 ```
@@ -94,13 +94,13 @@ All sizes from the function boundaries above (bytes; ~4 bytes per instruction).
 
 | Function | Size | Reads (F unless marked) | Shape of the choice | Status |
 |---|---|---|---|---|
-| `0xAF8870 Pes6Player_UpdateRunningMotion` | 9968 B, 215 calls | motion id `+0x30`, frame, requested heading, `0x9B30B0` coarse angle (29 calls), speed `+0x20`, mirror `+0x2D` | **Angle bands + speed bands, literal ids.** Run clips 103-110 (eight literals, e.g. 108, 107, 103, 110, 104, 105, 109, 106 chosen at different thresholds), turns 182/191/199/367, 692, 554; continuing a turn through `0xAFF630`, speed via `0xAFB7C0`; frame remap via `0x208970`. No table. | **rewritten [V]** (`game_runmotion.cpp`, group rmx; identical in both matches, 396/396 windowed). Steering at most 2.8° per tick, speed cap 6400 − 12 × agility lowered near an opponent; ≥135° reversal or slow turn, <28° continue, otherwise the clip decides |
-| `0xAFF630 ContinueTurnMotion` | 4928 B | `+0x30`, frame, `+0x41/+0x42` countdown | Dispatch on the current id (194-197, 0x2BA...), finishes the turn, calls 0x2084C0 / 0x208610 for follow-ups. | no |
-| `0xAF71E0 SelectRunningTransition` | 3376 B | phase via `0x207920`, speed, heading difference, player attributes (`+0x1C/+0x20/+0x3F/+0x42`) | Picks the next run / turn clip at the end of a step; uses 0x208750. | no |
-| `0xA99F00 UpdateLocomotionMotion` | 4608 B | `+0x30`, `0x5926DE/E0` (tick table, section 4), heading | Compare chain on the current id (188/189/191/276/423/692...), `0x937180`, `0xAF8870`. 14 of its 26 request sites pass id 0 (I: "clear, let the next step choose"). | no |
+| `0xAF8870 Pes6Player_UpdateRunningMotion` | 9968 B, 215 calls | motion id `+0x30`, frame, requested heading, `0x9B30B0` coarse angle (29 calls), speed `+0x20`, mirror `+0x2D` | **Angle bands + speed bands, literal ids.** Run clips 103-110 (eight literals, e.g. 108, 107, 103, 110, 104, 105, 109, 106 chosen at different thresholds), turns 182/191/199/367, 692, 554; continuing a turn through `0xAFF630`, speed via `0xAFB7C0`; frame remap via `0x208970`. No table. | **rewritten [V]** (`game_decide_run.cpp` with `game_runmotion.cpp`, group rmx, identical in both matches, 404/404 windowed). Steering at most 2.8° per tick, speed cap 6400 − 12 × agility lowered near an opponent; ≥135° reversal or slow turn, <28° continue, otherwise the clip decides |
+| `0xAFF630 ContinueTurnMotion` | 4928 B | `+0x30`, frame, `+0x41` turn state and `+0x42` previous heading | Dispatch on the current id (184–189, 192, 695, 697, 698 and others), finishes the turn, calls 0x2084C0 / 0x208610 for follow-ups. | turntick, clip 276 has a guest tail |
+| `0xAF71E0 SelectRunningTransition` | 3376 B | phase via `0x207920`, speed, heading difference, player attributes (`+0x1C/+0x20/+0x3F/+0x42`) | Picks the next run / turn clip at the end of a step; uses 0x208750. | runstep |
+| `0xA99F00 UpdateLocomotionMotion` | 4608 B | `+0x30`, `0x5926DE/E0` (tick table, section 4), heading | Compare chain on the current id (188/189/191/276/423/692...), `0x937180`, `0xAF8870`. 14 of its 26 request sites pass id 0 (I: "clear, let the next step choose"). | locotick, partial |
 | `0x97DF20 FreeMovement` (class 7) | 21008 B, 386 calls | aim `+0x6C/+0x70` via `0x9B3480`, substates, ball state `0x591E4C`, `0x591F24` | Substate machine (32/33/40, 0x97CD90 exits); ids 1,2,4,6,36,182,191,447,692,704. Calls `0x97A6D0`, `0x979270`, `0x97BD60`, `0xA99360`. | **active** |
-| `0x97A6D0` / `0x979270` / `0x97BD60` | 5088 / 5216 / 1840 B | `+0x16`, `+0x30`, flow state `0x9E1C90`, `0xBF6280` | "Next motion" chains for class 7 and the restart flow (return to idle 447 / 1161 / 0). `0x979270` is called from 28 sites (also from the match flow at `0x9801xx`, `0x9F29CC`). | no |
-| `0xAFE670` | 4032 B, 74 calls | `0x9B30B0`, `0xB046A0`, random roll | Angle bands over ids 183/187/188/189/192/288/289/295/303/422/699/700 (backward and side movement). Only 2 callers (`0xA0B43C`, `0xB004F8`). | no |
+| `0x97A6D0` / `0x979270` / `0x97BD60` | 5088 / 5216 / 1840 B | `+0x16`, `+0x30`, flow state `0x9E1C90`, `0xBF6280` | "Next motion" chains for class 7 and the restart flow (return to idle 447 / 1161 / 0). `0x979270` is called from 28 sites (also from the match flow at `0x9801xx`, `0x9F29CC`). | stopaim and stoprun (partial), startstride |
+| `0xAFE670` | 4032 B, 74 calls | `0x9B30B0`, `0xB046A0`, random roll | Angle bands over ids 183/187/188/189/192/288/289/295/303/422/699/700 (backward and side movement). Only 2 callers (`0xA0B43C`, `0xB004F8`). | ballturn |
 | `0xAA4A30`, `0xAA6970`, `0xAA5D60`, `0xAA7B70`, `0xAA74B0`, `0xAA8B90` | ~1.2-4.8 KB | `0x9B3070`, `0x930240` | Positioning steps / keeper movement: ids 702/703/747/748/908/909/913/914/711. `0xC20600` dispatches keeper movement through the nine-entry table `0xCB3700` (F, TSV). | partly named, no |
 | `0xAC5020 turn_with_ball` | 15648 B | eight-way heading `0x99DFF0` (table `0xCAA2E0`), `0xA97770` | Eight directions x state, ids 24/38/39/42/50/51/554/558/706. | no |
 | `0xABA120 Dribble` | 43728 B | everything about the carrier | Huge state machine, 966 calls; the motion part is ids 50/111/408/478 plus `0x209540`/`0x208610`. | **active** |
@@ -159,11 +159,11 @@ guest) and needs no render.
    `0x208610`, `0x208750`, `0x208970`, `0x209540`, `0x2075B0`, `0x207780`, `0x209820`. 0x207390 is already done.
    After this the rewritten callers could call native helpers instead of the PES6_CALL thunk (581 + 357 test sites,
    1356 request sites, 788 commit sites) and the descriptor / bank layout above can be confirmed (the unknown `+0x14/+0x18`).
-2. **Locomotion chooser, the highest value per byte**: `0xAF8870` (10 KB) with its unnamed callees `0xAFF630`,
+2. **Locomotion chooser, the highest value per byte**: `0xAF8870` (10 KB) with its callees `0xAFF630`,
    `0xAF71E0`, `0xA0B8A0`, `0xA0C8D0` and its siblings `0xA99F00`, `0xAFE670`, `0xAB4A60`, `0xAA4A30`. These read the
    same few inputs and write literal ids; one run / turn table would describe them all. Record the (id, speed, angle)
    triples at the 28 sites of 0xAF8870 to turn the angle-band chain into a table.
-3. **Class 7 (`0x97DF20`, already rewritten) and its unnamed callees**: `0x97A6D0`, `0x979270`, `0x97BD60`, `0x97CD90`,
+3. **Class 7 (`0x97DF20`, already rewritten) and its callees**: `0x97A6D0`, `0x979270`, `0x97BD60`, `0x97CD90`,
    `0x97CC00`, `0x97C490`, `0x97CF20`. Finishes the free-movement part end to end (what a player does without the ball).
 4. **With-ball motion**: `0xAC5020` (eight-way turn), then `0xA8C2B0` + `0xA22C50` + `0xB0B6B0` (candidate kick / pass
    motions tested against the animated contact point: this is the one place where the choice is a search, not a chain),
@@ -181,3 +181,174 @@ guest) and needs no render.
 Open questions: what `a1 = 0` means in the 14 request sites of 0xA99F00 (? sentinel); whether the first argument of
 0x207390 is a blend length or a mode (I: blend length, literals 2-20); how `desc+4 > 10000` encodes the variant (?); and
 the actual semantic of the 1434+ ids (? scene / referee / ceremony banks).
+
+## 6. Running and stopping (15/12)
+
+[F] In `game_locomotion.cpp`, P is the match player (stride 0x240), M = *(P+4) the live motion,
+D = *(M+4) its descriptor. An offset on M does not address the player. M+0x2D mirrors the step,
+M+0x30 is the clip and M+0x38 the floating frame. P+0x1C and +0x20 hold current and requested
+speed. P+0x26 is facing, +0x28 travel, +0x34 the running target, +0x36 the turn goal and +0x38
+the angular step. P+0x3F locks the transition, +0x41 tracks its state and +0x42 caches a heading.
+`0x9B3070` measures a gap in 65536 units per turn and `0x9B30B0` in 256.
+
+| Entry | Decision observed in the code [F] |
+|---|---|
+| `AFE670` | Compare the ball bearing (P+0x10C) to travel. Up to 6144 units (33.75°) use the aligned family. From 24576 (135°) test reversal. In between, facing within 8192 of travel and a coarse aim change of at least 60 allow a side step. |
+| `AFF630` | Brake, pivot or finish the current clip. When free to turn, compare aim to P+0x42. The usual minimum is 56 coarse units plus one per 72 speed units below 4352. Clips 1 and 2 can use 80, the restriction test 112. Clip 276 resumes at `AFFE78` after the trajectory bearing. |
+| `AF71E0` | Preserve phase or switch feet. For 182/198 the speed thresholds include 5120 and 5376 less 12 times P+0x5C. A changed clip can start the lock from the tick table. |
+| `A99F00` | Update the live clip, heading and transition. Specialised turns and descriptor searches resume at their guest call returns. |
+| `AFCBF0` | Compare both players' travel, approach angles, P+0x114 ball ranges and masked squad ratings (+0x6C). A combined speed above 8192 opens the head-on test. After the early exits the guest chooses the reaction from `AFD060`, including 766/368 at frame 4 and 919 at 8 or 14. |
+| `AF3230` | Existing class 12 standing tackle in `game_class12.cpp`. Its frame and substate dispatch is separate from the two-player approach test. |
+| `97A6D0`, `979270` | Directed and ordinary stops use 1161 for selected flow 10, 12 and 14 states, otherwise 447 for class 7 or 0. The directed stop also uses 447 for an inactive player. Specialised directed cases resume at `97A844`. The ordinary stop rotates 188/191/192/910 by the signed step. Clip 708 coasts in three bands ending at frames 6 and 19. Both stops keep some guest follow-ups. |
+| `97BD60` | Select a standing start, jog, pivot or running change using the requested speed at P+0x90, agility at +0x5C and the heading error. |
+| `B2AD40` | D+0x1A gives an offset to a pair of halfwords per frame if nonzero and bit 0 of D+0x0D is set. Otherwise `208330` gives byte pairs indexed by (frame+1)/2. After `BAC710`, 297 straight cases and 236 fixed turns share the speed and `B341F0` movement step. One id exits directly. The remaining 135 event-dependent cases resume at `B2ADE4`. |
+
+[I] The three stop destinations look like a special pose, a standing idle and a neutral reset.
+A literal zero request alone does not establish what is visible on the next frame.
+
+## 7. Sampling movement from a clip (`0x936BC0`)
+
+[F] `game_motion_keys.cpp` reads the packed angle and speed keys returned by `0x208330`.
+It truncates M+0x38 to a frame index and uses the even frame of the pair as the byte offset.
+When an odd frame has a following key, it takes half of the angular gap in active steering
+modes and averages the two scaled speeds. A zero first speed byte selects a zero sample.
+
+[F] Steering mode 255 turns P+0x26 toward an angle relative to travel with a maximum step of
+3072 turn units. Mode 128 applies the key angle less the requested turn step to P+0x28.
+Other nonzero modes set travel relative to facing. M+0x2D reverses the angular adjustment
+in the applicable mode. All three paths copy travel to P+0x42.
+
+[F] The speed sample is scaled by P+0x20, optionally blended with P+0x1C, and then applied
+directly or approached by at most one tick's step. The motion bank and descriptor window
+select that rule. A zero speed byte and an upward limited step each take a backward branch
+with an EE checkpoint. Both checkpoints are preserved in the rewrite.
+
+## 8. Clip clock, contact keys and body orientation (15/12)
+
+[F] `27AA10` gates the actor task and changes its final parameters for playback.
+`270530` copies the aligned position at `P+E0` or requests the slot's recorded
+position. `209830` keeps the descriptor at `M+04` in sync with `M+30`, advances
+the blend at `M+48` using `M+4C` and advances or holds the clip clock. `2AE670`
+converts frame durations using the motion bank step. The unit step preserves
+the input register's high word.
+
+[F] `93CD10` writes five bits of descriptor metadata and returns a pointer to a
+contact key. A nonempty interval at descriptor offsets `10/12` changes the frame
+index to an offset inside the interval. Below clip 1482 there are 599 explicit
+ID matches. Of those, 498 index `C9F3C0` and step by six bytes per key. The
+others include fixed addresses, held frames and three-key windows. Higher
+IDs use the current bank via `BC03A0`. The keys stay in guest memory.
+
+[F] `97C490` compares the requested direction with travel (`P+28`) using 256
+units per turn. Its jogging paths brake at an error of 81 or more. At smaller
+errors they turn the body (`P+26`) independently of travel. Sideways clips
+offset facing by a quarter turn according to `M+2D`, backwards clips by half
+a turn. The slow forward clip copies travel to `P+42` after `930240`. The
+other longitudinal clips copy it before the call. See REWRITE §51 for checks.
+
+[F] `99F490` alternates even and odd actor slots when detecting footsteps.
+The next pass stores the ball and all 23 actor positions for displacement
+tests. Some clip types use foot bones 12 and 13, selected by the mirror bit.
+The two original effect emitters remain at `186430` and `186470`.
+
+## 9. Replay poses and locomotion transitions (15/12)
+
+[F] In `game_play_decisions.cpp`, `93FE50` reads two replay samples,
+handles skipped samples and mirroring, and chooses linked or independent
+poses. A sample carries an 11-bit motion ID and a signed yaw. For a linked
+transition, `940600` reconstructs the earlier pose, walks the intermediate
+keys and uses `131B90` to blend forward. The foot projection keeps the
+vector accumulator before the final term when computing the root correction.
+
+[F] `131B90` prepares both linked lists of bone transforms, calls `12B770`
+for rotation and selects translation per node. The selective path retains
+the first translation on tagged nodes. Blending can therefore appear both
+directly under the player and inside a reconstructed transition.
+
+[F] `A0FC40` tests whether a locomotion change is possible. Clips 192
+and 699 reject it immediately. Clips 17–19 and 36 check the body and ball
+directions before applying a speed-dependent allowance. For 706–708 the
+clip-end test can cause a restart via `209A00` and `207390`. The two
+replay managers first ran beyond the normal short window. See REWRITE §52.
+
+## 10. Action movement and stopping (15/12, Track A round 5)
+
+[F] `game_control.cpp` uses byte offsets in decimal below. `1A5F20`
+resolves a loaded bank in a table with 24-byte entries. `207BE0` reads
+the actor's signed key at +52 and float frame at +56. The entry sentinel
+is 32767. Descriptor bytes +1/+2 give start and end in pairs of frames.
+Playback wraps only if start is below end. `130970` advances the two
+translation streams at `3FB788` and `3FB78C` by 12 bytes and stores XYZ
+at +160 and +176, preserving padding and the original float bits.
+
+[F] `937180` uses clip id at actor +48 and compares the truncated frame
+to twice the halfword at descriptor +8. The 373 explicit entries include
+159 special cases that decline before changing guest state. Common rules
+distinguish turning, stepping, holding until a key and waiting for clip
+end. Separate call sites matter even when they all invoke `930240`.
+Clip 934 can resume in EE after its first test. Out-of-range ids (1434
+and above) call `93C1C0`.
+
+[F] `A11DD0` selects and mirrors turns 897–899. `97CD90` resets the
+movement class after boundary correction. The twenty exits previously
+delegated by `979270` now finish in `finishFreeRun`. Clip 706 waits for
+frame 24. Other exits can wait on `207D10`, request a clip with `209A00`
+and commit it with `207390`. A timed restart selects substate 4 or 5
+and derives the delay at player +98 from the level at +513. A scheduler
+stop still resumes at the matching EE checkpoint.
+
+[F] `2794B0` computes a local angle from two bone transforms. `27D0B0`
+uses a pose matrix or a 272-byte auxiliary node to compute a world
+position. `B13270` checks height, projected ball samples and the nearest
+opponent before the trap search at `B135F0`. `B0B6B0` computes contact
+geometry, speed and bearing before the motion-specific limits at
+`B0B8F8`. `27DA80` filters contacts by distance, frame, last touch and
+action, then hands the response to the solver at `27DE7C`. See REWRITE §53.
+
+## 11. Pose, targeting and running turns (Track A round 6)
+
+[F] `A09690` selects the player's body direction or a clip-specific
+bone direction. Some turns apply a mirrored 5/16-turn offset.
+`A0B8A0` checks alignment for turn animations. `279770` resolves the
+look target, with a special case for id 31 and a fallback to the
+ball. `27AAB0` propagates pose offsets across 23 actors. `207920`
+reports progress between keys in ten-thousandths. `207EE0` interpolates
+packed XYZ samples on odd frames before the last key and transforms
+the local displacement into world coordinates.
+
+[F] `AB4A60` switches within pairs 43/45, 194/195 and 196/197.
+A switch can keep the current key or transfer the relative phase.
+At `AB4EA8` the update of +40 and +66 from heading +38 is shared
+even when the turn itself is skipped. Subsequent angle comparisons
+can select a different speed limit. The steeper speed reduction
+uses integer multiplication by 95 and division by 100.
+
+[F] `A99F00` still calls the same helpers at guest call boundaries.
+The twelve labels previously handed to the overlay now have C++ paths.
+`game_match_choices.cpp` handles seven of them, including the reversal
+search. `game_locomotion_finish.cpp` handles the pivot, side step,
+spin and ball tracking cases and reuses the existing choice routine.
+A scheduled stop can still resume translated code. See REWRITE §54.
+
+## 12. Positioning steps and contact bearings (Track A round 7)
+
+[F] `AA5D60` uses +60 as the step state, +52 as the target and +56
+as the turn increment. It checks the current clip before continuing
+a step. States 128 and 130 both use clip 908. In state 130, reaching
+the target or changing the turn direction takes the player back to
+128. The new target is still stored in the delay slot at `AA5F94`.
+A stop at the preceding back edge must leave this write pending.
+
+[F] `B04740` tests motion 802 against the predicted ball position.
+It can refine the bearing with `9F4E50`, then recompute the contact
+point. It rejects a required speed above 6400. A successful start
+sets class 14 and substate 48. `B13270` preserves a raw bearing at
+stack +670 and adjusts the bearing at +704 before the trap search.
+`208310` reads a motion pointer from the current resource at
+`+6028 + 4 × id`. `131B60` divides the time by the global scale
+at `gp − 23508` using the guest floating-point division.
+
+[F] `2871C0` selects the live or replay ball position. The live path
+rereads the ball pointer for each axis. `BCBFA0` dispatches the
+highlight sequence through the live table and can scan 23 actors.
+Unknown table destinations retain the overlay path. See REWRITE §55.

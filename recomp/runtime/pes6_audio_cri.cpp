@@ -25,6 +25,9 @@
 // emulated path, imitated at the start of each ExecServer: the EE's settings reach the mixer <delay> exchanges later,
 // the EE sees the consumption at once (0) or as of the last exchange (1); tuned on the commentary (§9.3).
 //
+// PES6_AUDIO_CRI_SYNC=guest keeps the 3:0 mixer, delays music refill credit by one exchange and exposes guest ADXF
+// completion on guest ticks. The file probe wraps these hooks. No host clock or clip identifiers are used.
+//
 // PES6_AUDIO_CLIPS=1 (either path): [pes6:clip] lines with the vblank of every ADXT_StartAfs, ADXT_Stop and change
 // of a talk's state (ADX_TALK.stat: 0 stop, 1 decinfo, 2 prep, 3 playing, 4 decend, 5 playend), scanned at each
 // ADXRNA_ExecServer.
@@ -91,6 +94,7 @@ namespace pes6
             int16_t buf[2][kCap] = {};
             int rd[2] = {0, 0}, n[2] = {0, 0};
             uint64_t pulled[2] = {0, 0}, consumed[2] = {0, 0}, consumedSeen[2] = {0, 0};
+            uint64_t refillCredit[2] = {};
             int32_t up[2] = {0, 0}; // last 24 kHz sample of each channel (the 24 -> 48 kHz step)
             // the level the EE sees (GetNumData): with a report lag, the consumption as of the last exchange
             bool dropping = false; // stopped: the EE counts the renderer as empty until the IOP side has dropped its data
@@ -109,6 +113,7 @@ namespace pes6
         std::vector<int16_t> g_fifo; // interleaved L/R
         size_t g_fifoRd = 0;
         int g_lead = 512;
+        bool g_guestSync = false;
         int g_delay = 3;     // exchanges before a setting reaches the mixer (PES6_AUDIO_CRI_SYNC=<delay>:<lag>)
         int g_reportLag = 0; // 1: the EE sees the consumption as of the last exchange, 0: at once
         uint64_t g_execs = 0;
@@ -297,6 +302,12 @@ namespace pes6
             {
                 if (r.sjo[ch] == 0u || rd32(r.sjo[ch]) != kSjrbfVtbl)
                     return;
+                // On this ELF the first stereo RNA (slot 2, talk 1) feeds
+                // music. Its refill uses the previous DTX receipt. The crowd
+                // and speech keep their current credit. Do not delay the
+                // actual mixer or the levels returned by GetNumData.
+                if (g_guestSync && &r == &g_rna[2] && nch == 2 && !r.dropping)
+                    n = std::min(n, kCap - int(r.pulled[ch] - r.refillCredit[ch]));
                 n = std::min({n, kCap - r.level(ch), kCap - r.n[ch], sjData(r.sjo[ch]) / 2});
             }
             if (n <= 0)
@@ -338,6 +349,68 @@ namespace pes6
             r.iop = p;
             for (int ch = 0; ch < 2; ++ch)
                 r.consumedSeen[ch] = r.consumed[ch];
+        }
+
+        // PS2RNA_Init and its initial DTX handshake are absent in native mode.
+        // Model the cold pass once. An ADXF request takes one pass per 512
+        // sectors, then a completion pass. This is a lower bound for polling
+        // the guest service. Actual CD contention can still finish later.
+        constexpr uint32_t kAdxfPool = 0x378198, kAdxfSize = 0x44, kAdxfHandles = 16;
+        uint64_t g_adxfDue[kAdxfHandles] = {};
+        bool g_cold = true;
+        PS2Runtime::RecompiledFunction g_origRead, g_origStat, g_origClose;
+
+        uint64_t *adxfDeadline(uint32_t handle)
+        {
+            const uint32_t off = handle - kAdxfPool;
+            return off < kAdxfHandles * kAdxfSize && off % kAdxfSize == 0 ? &g_adxfDue[off / kAdxfSize] : nullptr;
+        }
+        void adxfRead(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+        {
+            const uint32_t h = GPR_U32(c, 4), ra = GPR_U32(c, 31), sp = GPR_U32(c, 29);
+            auto *due = adxfDeadline(h);
+            const int32_t count = GPR_S32(c, 5);
+            const bool cold = g_cold;
+            bool armed = false;
+            if (due && count > 0 && ram[h + 1] != 2)
+            {
+                const uint32_t pos = rd32(h + 0x14), end = rd32(h + 0x0C);
+                if (pos < end)
+                {
+                    // Arm on entry. The EE can be preempted inside ReadNw.
+                    const uint64_t sectors = std::min(uint32_t(count), end - pos);
+                    *due = vb() + 1 + (sectors + 511) / 512 + cold;
+                    g_cold = false;
+                    armed = true;
+                }
+            }
+            g_origRead(ram, c, rt);
+            if (armed && c->pc == ra && GPR_U32(c, 29) == sp && GPR_S32(c, 2) <= 0)
+            {
+                *due = 0;
+                g_cold = cold;
+            }
+        }
+        void adxfStat(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+        {
+            const uint32_t h = GPR_U32(c, 4), ra = GPR_U32(c, 31), sp = GPR_U32(c, 29);
+            g_origStat(ram, c, rt);
+            if (c->pc != ra || GPR_U32(c, 29) != sp)
+                return;
+            auto *due = adxfDeadline(h);
+            if (!due || !*due)
+                return;
+            const int32_t status = GPR_S32(c, 2);
+            if (status == 3 && vb() < *due)
+                SET_GPR_U64(c, 2, 2);
+            else if (status != 2)
+                *due = 0;
+        }
+        void adxfClose(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+        {
+            if (auto *due = adxfDeadline(GPR_U32(c, 4)))
+                *due = 0;
+            g_origClose(ram, c, rt);
         }
 
         // ---------------------------------------------------------------- the clip log
@@ -486,6 +559,9 @@ namespace pes6
                     {
                         exchange(r);
                         pull(r);
+                        if (g_guestSync)
+                            for (int ch = 0; ch < 2; ++ch)
+                                r.refillCredit[ch] = r.consumed[ch];
                     }
             }
             if (!g_spu2) // no SPU2 output to pace us: consume 960 frames per vblank (50 Hz)
@@ -621,7 +697,19 @@ namespace pes6
             runtime.replaceFunction(h.addr, h.fn);
         if (const char *l = std::getenv("PES6_AUDIO_CRI_LEAD"))
             g_lead = std::clamp(std::atoi(l), 0, 1 << 15);
-        if (const char *y = std::getenv("PES6_AUDIO_CRI_SYNC"))
+        const char *y = std::getenv("PES6_AUDIO_CRI_SYNC");
+        g_guestSync = y && std::strcmp(y, "guest") == 0;
+        if (g_guestSync)
+        {
+            g_origRead = runtime.lookupFunction(0x0015D668u);
+            g_origStat = runtime.lookupFunction(0x0015DE78u);
+            g_origClose = runtime.lookupFunction(0x0015D0B8u);
+            runtime.replaceFunction(0x0015D668u, adxfRead);
+            runtime.replaceFunction(0x0015DE78u, adxfStat);
+            runtime.replaceFunction(0x0015D0B8u, adxfClose);
+            std::fprintf(stderr, "[pes6:cri] guest ADXF deadlines and music refill credit enabled\n");
+        }
+        else if (y)
         {
             char *end = nullptr;
             g_delay = std::clamp((int)std::strtol(y, &end, 10), 1, 4);

@@ -15,6 +15,7 @@
 
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/gs/gs_fast_renderer.h"
 #include "runtime/gs/gs_types.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_native_hooks.h"
@@ -406,12 +407,12 @@ namespace pes6::native
         // the part's packet is [begin, end) of the scratchpad; when 0x1435B0 flushed the scratchpad into the ring (end back
         // at 0x70000000), its end is found from the ring pointer the flush moved: *(old 0x3E97F8) = ring start s1,
         // *0x3E97F8 = ((s1 + size) | 0x20000000) + 4
-        void censusEnd(uint8_t *rdram, const CPart &cp, uint32_t begin, uint32_t end)
+        void censusEnd(uint8_t *rdram, const CPart &cp, uint32_t begin, uint32_t end, bool directPart = false)
         {
             uint64_t pkt[PCount] = {};
             bool ok = true;
             uint32_t limit = end;
-            if (!(end > begin && end - begin < 0x4000u))
+            if (!(directPart && end == begin) && !(end > begin && end - begin < 0x4000u))
             {
                 uint32_t now = 0, s1 = 0;
                 std::memcpy(&now, rdram + 0x003E97F8u, 4);
@@ -674,11 +675,32 @@ namespace pes6::native
         std::map<std::pair<uint32_t, uint32_t>, PendingPart> g_pendingParts;
         PS2Runtime::RecompiledFunction s_partReturns[3];
 
+#include "pes6_native_draw.inl"
+#include "pes6_native_exact.inl"
+#include "pes6_native_cache.inl"
+
+        struct ExactTemplate
+        {
+            uint32_t address;
+            uint64_t id;
+        };
+        std::map<uint32_t, ExactTemplate> g_exactTemplates;
+
         void finishPart(uint8_t *rdram, R5900Context *ctx, uint32_t seq, uint32_t begin, bool native)
         {
             const uint32_t end = GPR_U32(ctx, 2);
             if (native)
-                objectFinish(seq, rdram, begin, end);
+            {
+                if (g_drawMode == DrawMode::Exact && g_exactTemplates.count(seq))
+                {
+                    const auto entry = g_exactTemplates.extract(seq);
+                    const auto &t = entry.mapped();
+                    objectFinishDirect(seq, getMemPtr(rdram, t.address), t.id, {});
+                    ++g_drawStats.completed;
+                }
+                else
+                    objectFinish(seq, rdram, begin, end);
+            }
             putTag(rdram, end, kTagEnd, seq);
             SET_GPR_U32(ctx, 2, end + 16u);
         }
@@ -692,9 +714,21 @@ namespace pes6::native
         template <unsigned Caller>
         void resumePartCaller(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         {
+            if (g_drawMode != DrawMode::Off)
+            {
+                const ReturnSite site{kPartReturns[Caller], GPR_U32(ctx, 29)};
+                if (g_directParts.count(site))
+                {
+                    ++g_drawStats.resumed;
+                    if (!runDirectPart(rdram, ctx, rt, site))
+                        return;
+                }
+            }
             auto pending = g_pendingParts.find({kPartReturns[Caller], GPR_U32(ctx, 29)});
             if (pending != g_pendingParts.end())
             {
+                if (g_drawMode == DrawMode::Exact)
+                    ++g_drawStats.resumed;
                 const PendingPart part = pending->second;
                 g_pendingParts.erase(pending);
                 if (g_censusEvery)
@@ -819,6 +853,25 @@ namespace pes6::native
             const uint32_t begin = cursor + 16u;
             const bool knownCaller = ra == kPartReturns[0] || ra == kPartReturns[1] || ra == kPartReturns[2];
             uint8_t *record = native && noPacketOn() && !g_nativeVerify && knownCaller ? getMemPtr(rdram, part) : nullptr;
+            if (record && g_drawMode != DrawMode::Off)
+            {
+                DirectPart d{};
+                d.seq = seq;
+                d.begin = d.end = begin;
+                d.census = cpart;
+                const ReturnSite site{ra, sp};
+                if (!planDirectPart(d, rdram, ctx, part, g_partA3))
+                    ++g_drawStats.rejected;
+                else if (g_drawMode == DrawMode::Exact)
+                    g_exactTemplates.emplace(seq, ExactTemplate{d.material, (uint64_t(d.palette) << 32) | d.texture});
+                else if (g_directParts.emplace(site, d).second)
+                {
+                    runDirectPart(rdram, ctx, rt, site);
+                    return;
+                }
+                else
+                    ++g_drawStats.rejected;
+            }
             uint32_t removedQwc = 0;
             if (record)
             {
@@ -851,7 +904,10 @@ namespace pes6::native
                     // 0x1435B0 emits a zero-QWC vertex REF and skips the morph and bone REFs.
                     // Restore the record before the dispatcher resumes the guest, including on unwind.
                     NoPacketGeometry masked(record);
-                    s_part(rdram, ctx, rt);
+                    if (g_drawMode == DrawMode::Exact && g_exactTemplates.count(seq))
+                        exactPart(rdram, ctx, rt);
+                    else
+                        s_part(rdram, ctx, rt);
                 }
                 catch (const EeDispatcherTransfer &)
                 {
@@ -987,6 +1043,30 @@ namespace pes6::native
             std::atexit(noPacketReport);
             if (!g_nativeVerify)
             {
+                const char *v = std::getenv("PES6_NATIVE_DRAW");
+                if (!v && objects && gpuTransformOn() && pes6NativeGraphicsDefaults())
+                    v = "exact";
+                if (v)
+                {
+                    if (std::strcmp(v, "1") == 0)
+                        g_drawMode = DrawMode::Material;
+                    else if (std::strcmp(v, "textures") == 0)
+                        g_drawMode = DrawMode::Textures;
+                    else if (std::strcmp(v, "exact") == 0)
+                    {
+                        g_drawMode = DrawMode::Exact;
+                        s_material = runtime.lookupFunction(0x143EA0);
+                        runtime.replaceFunction(0x143EA0, exactMaterial);
+                        if (const char *lru = std::getenv("PES6_TEX_LRU"); lru && std::strcmp(lru, "1") == 0)
+                            textureCache::install(runtime);
+                        std::atexit([] {
+                            std::fprintf(stderr, "[native:exact] %llu materials, %llu special tails, %zu templates pending\n",
+                                         g_exactMaterials, g_exactTails, g_exactTemplates.size());
+                        });
+                    }
+                    if (g_drawMode != DrawMode::Off)
+                        std::atexit(reportDirectParts);
+                }
                 for (unsigned i = 0; i < 3; ++i)
                     s_partReturns[i] = runtime.lookupFunction(kPartReturns[i]);
                 runtime.replaceFunction(kPartReturns[0], resumePartCaller<0>);

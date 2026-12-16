@@ -12,9 +12,9 @@ Stato:
 - **interno**: impostata dal programma o dagli script, non a mano;
 - **da rimuovere**: superata o morta, da togliere alla prossima occasione con una verifica.
 
-Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
+Totale 470: utente 103, prova 106, diagnostica 238, interno 12, da rimuovere 11.
 
-## utente (102)
+## utente (103)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -76,12 +76,12 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PES6_MENUS_FILTER` | smooth (con PES6_MENUS=own) | `=smooth`: le texture degli sprite dei menu filtrate (bicubico su colori premoltiplicati) dentro i texel del proprio quad, niente bordi presi dai vicini dell'atlante; `=game`: il campionatore del gioco (docs/GAME_MENUS.md §10). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_MENUS_MIXED` | wide (con PES6_MENUS=own) | `=wide`: nelle immagini con il 3D (Edit col giocatore) il 2D dei menu disegnato nel nostro target segue le ancore come nelle immagini 2D (sfondo su tutto il 16:9); `=off`: come prima, 4:3 al centro (docs/GAME_MENUS.md §10). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_MENUS_TEXT` | crisp (con PES6_MENUS=own) | `=crisp`: i glifi dei testi (pagine dei font a 16 colori) ingranditi nitidi alla risoluzione d'uscita dalla bitmap del gioco (corpo e contorno tagliati a metà della loro altezza locale), stesse posizioni; `=game`: l'atlante del gioco ingrandito (docs/GAME_MENUS.md §10). | `rt/gs/hw/gs_fast_metal.mm` |
-| `PES6_NATIVE` | spento (app: all) | Rendering nativo di palla, ombre, giocatori, stadio (lista o `all`); `off` = tutto emulato. | `recomp/runtime/pes6_native_objects.cpp` (+3) |
-| `PES6_NATIVE_GPU` | spento | Disegno diretto su GPU degli oggetti nativi: `1` oggetti nativi, `all` anche i triangoli emulati. | `rt/gs/hw/gs_fast_metal.mm` (+4) |
+| `PES6_NATIVE` | spento (app: all) | Rendering nativo di palla, ombre, giocatori, stadio (lista o `all`); `off` = tutto emulato. | `ps2xRuntime/include/runtime/gs/gs_fast_renderer.h` (+4) |
+| `PES6_NATIVE_GPU` | spento | Disegno diretto su GPU degli oggetti nativi: `1` oggetti nativi, `all` anche i triangoli emulati. | `ps2xRuntime/include/runtime/gs/gs_fast_renderer.h` (+5) |
 | `PES6_NEURAL_SIZE` | medium | Modello del filtro neurale x2: `small`, `medium`, `large` (launcher e play.sh scelgono il file). | `recomp/app/launcher.sh` (+2) |
 | `PES6_OT_MAXH` | 1440 | Righe massime della scena col nostro target (es. `1080`). | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
 | `PES6_OT_MSAA` | 4 | Campioni MSAA della scena nostra: `2` costa circa metà. | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
-| `PES6_OWN_TARGET` | spento | Partita disegnata direttamente alla risoluzione della finestra (max 1440 righe) con antialiasing. | `rt/gs/hw/gs_fast_own_class.inl` (+2) |
+| `PES6_OWN_TARGET` | spento | Partita disegnata direttamente alla risoluzione della finestra (max 1440 righe) con antialiasing. | `ps2xRuntime/include/runtime/gs/gs_fast_renderer.h` (+3) |
 | `PES6_PERF` | acceso | play.sh: `=0` spegne il tracciamento prestazioni (stats nel log e perf_monitor.py). | `recomp/play.sh` |
 | `PES6_PLAY_MOVIES` | spento | `=1` prova a riprodurre i filmati (di default sono saltati). | `recomp/runtime/pes6_hle.cpp` (+2) |
 | `PES6_PRESENT_FRAME` | spento | Mostra direttamente l'immagine a 32 bit della partita, senza buffer a 16 bit e filtro antisfarfallio. | `rt/gs/gs_frontend.cpp` (+1) |
@@ -94,7 +94,7 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PES6_STEREO_DEPTH` | 2 | Con PES6_STEREO: distanza fra le due viste all'infinito, in % della larghezza dell'immagine (la profondità percepita, uguale con ogni camera). | `recomp/runtime/pes6_camera.cpp` (+1) |
 | `PES6_TEX_REPLACE` | spento | `=<dir>`: texture pack, <hash>.png in quella cartella sostituisce la texture del gioco. | `rt/gs/hw/gs_fast_own_class.inl` (+1) |
 | `PES6_VSYNC` | 1 | Windows: la finestra si sincronizza col monitor (V-Sync); 0 = timer a 60 Hz come prima | `rt/ps2_runtime.cpp` |
-| `PES6_WIDE` | spento | Partita larga (16:9 o PES6_WIDE_ASPECT; richiede PES6_OWN_TARGET): dal 30/11 la vista larga la fa la proiezione del gioco (PES6_WIDE_SOURCE). | `rt/gs/hw/gs_fast_own_class.inl` (+2) |
+| `PES6_WIDE` | spento | Partita larga (16:9 o PES6_WIDE_ASPECT; richiede PES6_OWN_TARGET): dal 30/11 la vista larga la fa la proiezione del gioco (PES6_WIDE_SOURCE). | `ps2xRuntime/include/runtime/gs/gs_fast_renderer.h` (+3) |
 | `PES6_WIDE_ASPECT` | 16:9 | Formato della partita larga: `16:9` (default), `16:10`, `auto`, `<w>:<h>` o un rapporto. | `rt/gs/hw/gs_fast_metal.mm` (+2) |
 | `PS2X_AA` | off | Antialiasing della presentazione: `off` o `fxaa` (F2 in gioco). | `rt/ps2_present_post.inl` (+1) |
 | `PS2X_ASPECT_43` | spento (app: 1) | Mostra il frame in 4:3 (aspetto TV della PS2) invece che a pixel quadrati. | `rt/ps2_runtime.cpp` (+3) |
@@ -102,10 +102,11 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PS2X_AUDIO_LATENCY_MS` | 100 ms | Buffer audio in ms (20..1000). | `recomp/runtime/pes6_audio.cpp` (+2) |
 | `PS2X_AUDIO_VOLUME` | 1 | Volume del gioco da 0 a 1. | `recomp/runtime/pes6_audio.cpp` (+3) |
 | `PS2X_DEINTERLACE` | off | `off` (frame progressivo intero), `bob`, `adaptive`, `blend`, `double` (vecchi modi a semiquadri). | `rt/gs/gs_cpu_backend.cpp` (+2) |
+| `PS2X_EE_CONTINUATIONS` | acceso | In app e headless, riprende le syscall EE riconosciute al JR successivo e rinvia i callback al dispatcher senza eccezioni C++. I casi non coperti mantengono le eccezioni. `=0` ripristina il percorso precedente (PORT_STATUS §7.31). | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_FRAMESKIP` | spento | `1` o `2`: salta al massimo tanti fotogrammi di fila quando la grafica è in ritardo. | `rt/gs/gs_frontend.cpp` (+1) |
 | `PS2X_GS_BACKEND` | software (app: metal) | Renderer GS: `metal`/`hw` su GPU, altro = renderer software. | `rt/gs/gs_frontend.cpp` (+3) |
 | `PS2X_GS_BANDS` | 1 (app: 3) | Thread di rasterizzazione del renderer software con PS2X_GS_THREAD. | `rt/gs/gs_frontend.cpp` (+2) |
-| `PS2X_GS_SCALE` | 1 | Risoluzione interna N volte quella del GS (2..8; 2 il massimo per la partita su M3). | `rt/gs/hw/gs_hw_renderer.cpp` (+3) |
+| `PS2X_GS_SCALE` | 1 | Risoluzione interna N volte quella del GS (2..8; 2 il massimo per la partita su M3). | `ps2xRuntime/include/runtime/gs/gs_fast_renderer.h` (+4) |
 | `PS2X_GS_THREAD` | spento (app: 1) | Renderer software su un thread a parte (vale solo per il renderer software). | `rt/gs/gs_frontend.cpp` (+3) |
 | `PS2X_KEYMAP` | standard (app: pes) | `pes`: Z/X/A/S = Croce/Cerchio/Quadrato/Triangolo, Q/W = L1/R1. | `rt/ps2_pad.cpp` (+3) |
 | `PS2X_MC_ROOT` | <cartella ELF>/mc0 (app: Application Support) | Cartella della memory card 1 (la 2 è la sorella mc1). | `rt/Kernel/Stubs/MemoryCard.cpp` (+6) |
@@ -121,7 +122,7 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PS2X_VU1_THREAD` | spento (app: 1) | VIF1/VU1/GS su un secondo thread (risultato identico). | `rt/ps2_vif1_async.cpp` (+3) |
 | `PS2X_WAV_OUT` | spento | `=<file>`: registra anche in WAV quello che il gioco suona. | `recomp/runtime/pes6_audio.cpp` (+1) |
 
-## prova (94)
+## prova (106)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -131,8 +132,10 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PES6_AI_TUNE` | spento | Con PES6_REWRITE=aipos (o all): i punti di taratura del posizionamento senza palla e della formazione dell'AI del gioco (recomp/game/ai_positioning.h, docs/GAME_AI.md §7.6): `push=` quanto avanti rispetto alla formazione (2304), `pull=` % per livello di squadra (8), `margin=` aggiunto alla distanza dalla linea avversaria in tutte le fasi, `maxdepth=` (11769), `near=` il raggio attorno al punto di riferimento della squadra (4096), `slide=` quante caselle della griglia la formazione sale con la palla (40), `width=` quanto ogni giocatore scivola verso il lato della palla (2048); `log=N` stampa i primi N punti calcolati ([aipos]). Senza = l'originale bit per bit. | `recomp/game/ai_positioning.cpp` |
 | `PES6_AUDIO_CRI` | emulato | Fase 3b: `=native` il renderer CRI lo facciamo noi sull'EE (funzioni ADXRNA_*): CRI_ADXI.IRX non si carica, il mixaggio PSM e il raddoppio 24→48 kHz sono nostri e consumano in tempo guest dentro l'uscita SPU2 (docs/IOP_AUDIO.md §9). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_LEAD` | 512 | Con PES6_AUDIO_CRI=native: quanti campioni a 48 kHz mescolare in anticipo sull'uscita (come la coda AutoDMA della SPU2). | `recomp/runtime/pes6_audio_cri.cpp` |
-| `PES6_AUDIO_CRI_SYNC` | 3:0 | Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. | `recomp/runtime/pes6_audio_cri.cpp` |
+| `PES6_AUDIO_CRI_SYNC` | 3:0 | Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. `guest` mantiene 3:0, restituisce lo spazio della musica allo scambio successivo e applica scadenze guest allo stato delle letture ADXF. | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_VOL` | 0x7fff:0x7ffe | Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata). | `recomp/runtime/pes6_audio_cri.cpp` |
+| `PES6_AUDIO_RPC` | spento | `=1` servizio nativo dei comandi AUDIO.IRX (RPC 0x770). Condivide risposta e coda con il worker IOP. Conta i ritorni al modulo. | `ps2xIOP/src/emulator/iop_emulator.cpp` |
+| `PES6_AUDIO_WORKER` | spento | `1` usa le fasi native per upload, scelta voci e KDT1. `service` aggiunge le transazioni delle banche, le letture ENVX, la scansione a budget ridotto e gli eventi di nota. Rigenerare PES6_IOP_AUDIO_AOT. Restano gli import, LIBSD e le riprese AOT. | `recomp/runtime/pes6_audio_worker.inl` |
 | `PES6_CAM_EYE_OFFSET` | 0 | Con player3rd/player1st: sposta l'occhio lungo l'asse x della camera, unità del gioco (lo spostamento per occhio della stereo futura, GAME_CAMERA.md §8.6). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_FULLCLIP` | acceso | Con player3rd/player1st: tutti gli oggetti dello stadio e del prato col kernel di clipping completo 0x140 (byte 0x4FDFBD all'ingresso di 0x182620): niente spicchi neri di prato sotto l'occhio; `=0` come il gioco (0xD0 per gli oggetti senza il flag, docs/GAME_CAMERA.md §8.4). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_MENU_FILE` | <cartella della memory card>/../pes6_camera.txt | File in cui resta la scelta del menu camera (`mode=game|superwide|player3rd|player1st`, più `superwide=0|1` per i binari vecchi); senza PS2X_MC_ROOT né questo nessun file (la scelta vale fino all'uscita). | `recomp/runtime/pes6_camera.cpp` |
@@ -142,6 +145,7 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PES6_DISPLAY_FILL` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | `=0`: la copia al display torna a essere disegnata dal GS (un frame vuoto) invece di ricevere la nostra immagine; con 0 il fermo immagine dopo l'ingresso è nero (docs/GS_OFF.md §4). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_FILE_SERVICE` | spento | `shadow`: ogni lettura ADXF completata viene riletta dal backend nativo (immagine del disco, tabelle AFS) e confrontata byte per byte con la RAM dell'EE, senza cambiare lo stato del gioco; `native`: le letture ADXF dei file noti le serve l'host, con la stessa coda del disco della CRI (uno slot per passaggio del server, ceduto agli stream audio), senza ADXSTM (docs/FILE_SERVICE_PLAN.md). | `recomp/runtime/pes6_fileservice.cpp` |
 | `PES6_FILE_SERVICE_STREAMS` | spento | Con PES6_FILE_SERVICE=native: anche le letture del disco degli stream ADXT (musica, folla, telecronaca) le fa l'host, allo stesso passaggio del server file (slot del disco virtuale, copia alla fase 8, completamento al passaggio dopo); ADXSTM e l'anello SJ restano quelli del gioco (docs/FILE_SERVICE_PLAN.md). | `recomp/runtime/pes6_fileservice.cpp` |
+| `PES6_FRAME_WAIT` | spento | `=1` raggruppa i giri di attesa del vblank (0x13E608/628/658) fino al prossimo checkpoint lento, anche in tempo reale. Conserva i controlli dell’orologio host. PES6_SPIN_SKIP ha precedenza. Contatori [pes6:wait]. | `recomp/runtime/pes6_pacing.cpp` |
 | `PES6_GS_NORASTER` | acceso (con PES6_OWN_TARGET e PES6_WIDE) | Fase 2e: mentre l'immagine più recente viene dal nostro target, il GS emulato non rasterizza la copia al display, il secondo disegno dei frame 2D (menu) né i draw a solo alfa; caricamenti, CLUT e trasferimenti restano; una lettura di pagine non disegnate (righe [gs:stale]) fa disegnare al GS le immagini dopo. `=0`: il GS li disegna come prima (docs/GS_OFF.md). | `rt/gs/hw/gs_fast_own_class.inl` |
 | `PES6_HARNESS_BUILD` | work/harness-build | play.sh: cartella di build dell'harness da usare (es. una build di prova). | `recomp/play.sh` |
 | `PES6_HUD_ZALL` | spento | Anche i draw della fase HUD testati contro la Z della scena vanno nell'HUD finale. | `rt/gs/hw/gs_fast_metal.mm` |
@@ -150,7 +154,7 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PES6_INTERP_LAG` | acceso | `=0` (confronto): sempre il tick più nuovo così com'è, senza un tick di ritardo per interpolare. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_INTERP_MATCH` | per ancora | `=order` (confronto): abbina le parti tra tick per ordine di disegno, come la prima versione. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_IOP_AUDIO_AOT` | spento | Fase 3, passo 4: `=1` (o il percorso della dylib) esegue AUDIO.IRX e LIBSD.IRX ricompilati staticamente (tools/iop_aot.sh, work/iopaot/iop_aot.dylib) invece di interpretarli; stessi tempi e stessi risultati dell'interprete (docs/IOP_AUDIO.md §11). | `recomp/runtime/pes6_iopmods.cpp` (+1) |
-| `PES6_IOP_MODULES` | tutti | Fase 3a: `=min` non carica i moduli IOP che nessuno usa (SIO2MAN, MTAPMAN, PADMAN, MCMAN, MCSERV, USBD, USBKEYBD, CDVDSTM, DEV9, AVE*) e risponde «nessuna tastiera USB» lato EE (docs/IOP_AUDIO.md §9). | `recomp/runtime/pes6_iopmods.cpp` |
+| `PES6_IOP_MODULES` | tutti | Fase 3a. `=min` evita il caricamento di 13 moduli IOP (SIO2MAN, MTAPMAN, PADMAN, MCMAN, MCSERV, USBD, USBKEYBD, CDVDSTM, DEV9, AVE*) e risponde «nessuna tastiera USB» lato EE (docs/IOP_AUDIO.md §9). `=min+usb` conserva USBD, USBKEYBD e le RPC della tastiera per mantenere i tempi della telecronaca (§14.4). | `recomp/runtime/pes6_iopmods.cpp` |
 | `PES6_LEAN_EARLYZ` | acceso | `=0` spegne il test Z anticipato nello shader lean. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_LINES` | acceso | `=0`: linee e punti non texturizzati (pioggia) non diventano triangoli lean nel nostro target. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_LEAN_SPRITE_SHIFT` | -0.5 | Spostamento delle coordinate texture degli sprite lean (in texel). | `rt/gs/hw/gs_fast_metal.mm` |
@@ -161,6 +165,7 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PES6_MODAI_SHOOT` | 9000 | Con PES6_MODAI: distanza di tiro in unità del gioco (9.000 ≈ 35 m). | `recomp/game/mod_ai.cpp` |
 | `PES6_MOVIES` | spento | `=mac` (prototipo, fase 2d): il filmato introduttivo decodificato dal Mac (AVFoundation) e mostrato dal presentatore in 16:9, con il suo audio sullo stesso orologio; il gioco aspetta, un tasto lo salta, poi il ritmo riparte senza rincorsa (docs/GAME_MOVIES.md). | `recomp/runtime/pes6_movies.cpp` |
 | `PES6_MOVIE_CACHE` | ~/Library/Caches/PES6 Recomp | Con PES6_MOVIES=mac: cartella dove si copia una volta il filmato dall'immagine del disco. | `recomp/runtime/pes6_movies.cpp` |
+| `PES6_NATIVE_DRAW` | `exact` con GPU completa ×2 (§7.32) | Con NOPACKET e senza verifica, `exact` legge il materiale dal modello conservando scritture EE e scadenze. Default solo con renderer fast, NATIVE, SKIN e GPU su `all`, target proprio wide ×2. `0` ripristina i materiali del gioco. `1` usa il pacchetto compatto, `textures` sposta anche gli upload fuori dal VIF. | `recomp/runtime/pes6_native.cpp` |
 | `PES6_NATIVE_NOPACKET` | acceso (con PES6_NATIVE_SKIN e PES6_NATIVE_GPU) | Fase 3 (PORT_STATUS.md §7, lavoro 3): le parti disegnate dal layer nativo lasciano fuori dal pacchetto VU1 i dati di vertici, morph e ossa (il REF dei vertici porta 0 QWC); materiale, texture e controllo VU vengono ancora dal gioco. Immagini identiche. `=0`: pacchetti completi come prima; `=1`: acceso anche senza la trasformazione sul GPU. | `recomp/runtime/pes6_native.cpp` |
 | `PES6_NATIVE_STRIP` | acceso | `=0`: col renderer fast manda tutto il pacchetto GIF invece della strip diretta al GS. | `recomp/runtime/pes6_native_objects.cpp` |
 | `PES6_NATIVE_UNPACK_CACHE` | acceso | `=0` spegne la cache degli unpack dei blocchi di vertici del layer nativo. | `recomp/runtime/pes6_native_objects.cpp` |
@@ -170,6 +175,7 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PES6_OT_NOFADE` | spento | Niente dissolvenza di 0,4 s quando si passa dall'immagine GS al nostro target in 16:9. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_OT_NOLEAD` | spento | I draw GS che aprono il frame (clear, sfondi) non entrano nella prima run del nostro target. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_OT_NOTRAIL` | spento | Spegne il trattamento dei draw lean in coda dopo l'HUD nel nostro target. | `rt/gs/hw/gs_fast_metal.mm` |
+| `PES6_OT_STRICT_DEPTH` | spento | `=1` usa depth(any) nei passaggi MSAA della scena. Evita il rigetto anticipato quando lo Z del centro supera quello del campione. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_PAD_NATIVE` | spento | Il livello pad del gioco (0x155510, 0x1551D0, 0x155680) legge direttamente i controller dell'host (e PS2X_PAD_SCRIPT): niente libpad emulato né la sua negoziazione dei modi. Pista libera: stessi input, tempi EE/IOP diversi (docs/PAD.md). | `recomp/runtime/pes6_pad.cpp` |
 | `PES6_PRESENT_FORCE` | spento | `=snapshot`: in bassa latenza mostra sempre lo snapshot invece dell'immagine appena composta. | `rt/gs/hw/gs_fast_interp.inl` |
 | `PES6_REWRITE` | spento | Fase 4 (docs/REWRITE.md): le funzioni del gioco riscritte a mano in C++ (recomp/game) girano al posto di quelle ricompilate: `all`, un gruppo (`camera`; `aiclassic` = la variante "AI classica, decifrata": tutti i gruppi leggibili dell'AI, aipos + aiteam + aidec + aibhv, docs/GAME_AI.md) o indirizzi esadecimali separati da virgole; stato e tempo emulato identici (port_check). | `recomp/game/unit_test.cpp` (+1) |
@@ -180,9 +186,13 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PES6_STEREO_IPD` | spento | Con PES6_STEREO: distanza vera fra gli occhi in metri al posto di PES6_STEREO_DEPTH (ortostereo, per un visore il cui campo visivo è quello della camera). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_STEREO_MAXDISP` | 0,0125 | Con PES6_STEREO: spostamento massimo di ciascun occhio, frazione della larghezza (0,0125 = 2,5% fra gli occhi): limita quanto escono le cose vicine. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_TEX_DEDUP` | spento | `=1` evita la scrittura CPU degli upload identici con pagine intatte. Mantiene l'ordine degli upload, l'invalidazione delle texture e le copie GPU per i piani ×N. `=verify` esegue le scritture e confronta le pagine (righe [gs:dedup]). | `rt/gs/hw/gs_fast_metal.mm` |
+| `PES6_TEX_LRU` | spento | `=1` con PES6_NATIVE_DRAW=exact cerca e promuove immagini e palette nelle liste del gioco, combina TEX0, legge i mipmap e prepara i trasferimenti IMAGE/REF in C++. Conserva i punti di sospensione EE e gli allocatori del gioco. Contatori [native:lru]. | `recomp/runtime/pes6_native.cpp` |
+| `PES6_TEX_MIRROR_REUSE` | spento | `=1` evita la copia Metal sui piani ×N per upload completi se ogni pagina di PES6_TEX_PAGES conserva la stessa immagine già copiata. `=verify` confronta ogni piano nello stesso punto della coda Metal e corregge le parole diverse. Con PS2X_EXIT_AT_VB headless riporta anche il totale a coda svuotata ([gs:mirror] drained). | `rt/ps2_runtime.cpp` (+1) |
 | `PES6_TEX_NATIVE` | acceso | Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove. `=0`: come prima (docs/GS_OFF.md §9). | `rt/gs/hw/gs_fast_metal.mm` |
+| `PES6_TEX_PAGES` | `all` con GPU completa ×2 (§7.32) | Stessa configurazione predefinita di PES6_NATIVE_DRAW, selezione indipendente. Richiede texture native, deduplica spenta e upload abilitati. A ×N serve il mirroring GPU. `0` ripristina gli upload ordinari, `1` differisce le pagine complete, `all` include quelle parziali e legge le palette dalla cache. `verify` e `check` verificano i due percorsi anche in VRAM. | `rt/gs/hw/gs_fast_pages.inl` |
 | `PES6_WIDE_CULL` | acceso | `=0`: nessun allargamento del culling oltre l'immagine (via vecchia: culling 4:3; alla fonte: senza margine). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_CULL_MARGIN` | 0.15 | Margine di culling oltre i lati dell'immagine larga (frazione di mezza larghezza). | `recomp/runtime/pes6_camera.cpp` |
+| `PES6_WIDE_CULL_RESUME` | spento | `=1` applica la proiezione e il margine del campo visivo al ritorno di 0x12A110 e 0x142B80 anche se la funzione riprende dopo una sospensione EE. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_WIDE_FULLFLAT` | acceso | `=0`: i draw piatti a tutto schermo (dissolvenze, lampi) non vengono allargati al 16:9 (solo con PES6_WIDE_SOURCE=0). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_WIDE_FULLTEX` | spento | Allarga al 16:9 anche i draw texturizzati a tutto schermo (solo con PES6_WIDE_SOURCE=0; alla fonte coprono già tutto). | `rt/gs/hw/gs_fast_metal.mm` |
 | `PES6_WIDE_PLAYERS` | acceso | `=0`: il pre-test di visibilità dei giocatori resta in 4:3 (solo con PES6_WIDE_SOURCE=0). | `recomp/runtime/pes6_camera.cpp` |
@@ -202,7 +212,7 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PS2X_GS_FAST_UPLOAD_MIRROR` | acceso | `=0` spegne la copia sulla GPU degli upload nei piani ad alta risoluzione. | `rt/gs/hw/gs_fast_metal.mm` |
 | `PS2X_GS_FILL_RULE` | spento | `=top-left`: regola di riempimento top-left, niente pixel doppi sui bordi condivisi. | `ps2xRuntime/include/runtime/gs/gs_fill_rule.h` |
 | `PS2X_GS_HIRES_PRESENT` | gpu | `=cpu` vecchia presentazione ad alta risoluzione; `=check` entrambe, confrontate nel log. | `rt/gs/hw/gs_hw_renderer.cpp` |
-| `PS2X_GS_HI_LAZY` | acceso | Pubblica una vista dell'immagine ×N asincrona. Copia per chi la legge o prima di riusare il buffer se la vista è ancora la più recente. `=0` copia a ogni presentazione. | `rt/gs/hw/gs_hw_renderer.cpp` |
+| `PS2X_GS_HI_LAZY` | acceso | Pubblica una vista della composizione asincrona ×N. Copia per chi la legge o prima del riuso se ancora corrente. `sync` estende la vista alla composizione sincrona su due buffer. `0` copia a ogni presentazione. | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_GS_METAL_FULLRT` | spento | Ogni passata copre tutta l'area 2048x2048 come nella sessione 35. | `rt/gs/hw/gs_metal_device.mm` |
 | `PS2X_GS_METAL_INFLIGHT` | 3 | Command buffer Metal in volo (1..64). | `rt/gs/hw/gs_metal_device.mm` |
 | `PS2X_GS_METAL_INPASS_BARRIER` | spento | Esperimento: barriere dentro la passata invece di dividerla (sbagliato su GPU Apple). | `rt/gs/hw/gs_metal_device.mm` |
@@ -213,14 +223,17 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PS2X_GS_TEX_FILTER` | spento | `=force-bilinear`: forza il filtro bilineare sulle texture (F3 in gioco). | `rt/gs/hw/gs_hw_renderer.cpp` |
 | `PS2X_GS_UPLOAD_ROWS` | acceso | Upload nella VRAM emulata a righe intere (l'indirizzo della pagina una volta per pagina): stessi valori agli stessi indirizzi. `=0`: pixel per pixel come prima. | `rt/gs/gs_cpu_backend.cpp` |
 | `PS2X_GS_UPLOAD_SLOW` | spento | Torna al vecchio ciclo di upload del renderer CPU. | `rt/gs/gs_cpu_backend.cpp` |
+| `PS2X_GUEST_DEADLINES` | spento | `=1` ordina gli eventi per ciclo guest, recupera gli sforamenti IOP e ritarda il completamento CD di 128 cicli IOP. Attende l’host solo al vblank. Disabilita i salti di REALTIME. | `rt/Kernel/EeScheduler.cpp` (+1) |
 | `PS2X_IOP_EAGER_CYCLES` | spento | Torna a passare i cicli all'IOP a ogni checkpoint (vecchio percorso). | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_IOP_STARVATION_RELIEF` | spento | Un thread IOP pronto senza CPU per 300k cicli ottiene un quanto anche contro priorità più alte. | `ps2xIOP/src/emulator/core/iop_kernel.cpp` |
+| `PS2X_MAC_VBLANK` | spento | `=1` avanza fino al vblank scaduto sul clock monotono del Mac rispettando prima timer e scadenze guest. Richiede `PS2X_GUEST_DEADLINES=1`, senza DETERMINISTIC o UNPACED. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_NEURAL_UNITS` | ane | Unità Core ML per il filtro neurale: `ane`, `all`, `gpu`, `cpu`. | `rt/ps2_neural.mm` |
 | `PS2X_PRESENT_SYNC` | spento | `=1` torna alla presentazione sincrona (aspetta la GPU). | `rt/gs/hw/gs_hw_renderer.cpp` (+1) |
 | `PS2X_SPU2` | fast | Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12). | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_NOREVERB` | spento | Spegne il riverbero della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
+| `PS2X_VIF1_DIRECT` | spento | Unisce tag e dati contigui nelle catene DMA VIF1. Invia subito i pacchetti PATH2 se l’arbitro GIF è vuoto. Mantiene la copia DMA del worker. | `rt/ps2_memory.cpp` |
 
-## diagnostica (235)
+## diagnostica (238)
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
@@ -239,6 +252,7 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PES6_ATTRIB_VBLANKS` | 250 | Con PES6_ATTRIB: quanti vblank registrare. | `recomp/runtime/pes6_native.cpp` |
 | `PES6_AUDIO_CLIPS` | spento | Fase 3: righe [pes6:clip] con il vblank di ogni ADXT_StartAfs, ADXT_Stop e cambio di stato dei quattro talk ADX (musica, folla, telecronaca); con il renderer CRI emulato o nostro (docs/IOP_AUDIO.md §8). | `recomp/runtime/pes6_audio_cri.cpp` |
 | `PES6_AUDIO_CRI_DUMP` | spento | Con PES6_AUDIO_CRI=native: `=<file>` il nostro flusso CRI a 48 kHz nel formato dell'AutoDMA (256 campioni sinistri e 256 destri), da confrontare con PS2X_SPU2_ADMA_DUMP della via emulata (tools/audio_compare.py stream). | `recomp/runtime/pes6_audio_cri.cpp` |
+| `PES6_AUDIO_RPC_TRACE` | spento | `=1` per ogni RPC 0x770 scrive gli hash di richiesta, risposta e coda, più il numero progressivo. | `ps2xIOP/src/emulator/services/iop_rpc.cpp` |
 | `PES6_CAM_GAMETYPE` | spento | `=0..12`: forza il tipo di camera del gioco (0x592743) a ogni immagine della camera del menu, anche quelli bloccati (12 = Player, la camera che insegue il giocatore, GAME_CAMERA.md §8.1). | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_LOG` | spento | Con le nostre camere: una riga [pes6:matchcam] a ogni cambio di stato della camera (camera del menu sì/no, ferma, stato 0x592730, sotto-stato 0x592742, tipo 0x592743, quarto 0x59274A) e, con player3rd/player1st, una riga [pes6:closecam] ogni 250 immagini (giocatore seguito, occhio, bersaglio); `=2` anche i cursori dei pad e occhio/bersaglio del modulo a ogni immagine; `=3` [pes6:closecam] ogni 25 immagini. | `recomp/runtime/pes6_camera.cpp` |
 | `PES6_CAM_STICK_LOG` | spento | In prima persona: righe [pes6:stick] (pad virtuale, levette grezze, direzione del corpo +0x26/+0x28, corpo, vista, riferimento) a ogni cambio dei comandi; `=2` anche ogni 10 vblank. | `recomp/runtime/pes6_camera.cpp` |
@@ -356,7 +370,7 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PS2X_DETERMINISTIC` | spento | Modalità deterministica per run ripetibili (test A/B, hash di stato). | `rt/Kernel/ps2_deterministic.h` |
 | `PS2X_EE_FAST_CHECK` | spento | Verifica: confronta a ogni chiamata il percorso veloce dei checkpoint EE con un modello del vecchio. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_EE_TIMER_CHECK` | spento | Verifica: copia ombra dei timer EE aggiornata a ogni chiamata e confrontata. | `rt/ps2_memory.cpp` (+1) |
-| `PS2X_EXIT_AT_VB` | spento | `=<vblank>`: termina la run a quel vblank (stesso tempo di gioco nelle run A/B). | `rt/Kernel/EeScheduler.cpp` |
+| `PS2X_EXIT_AT_VB` | spento | `=<vblank>`: termina la run a quel vblank (stesso tempo di gioco nelle run A/B). In headless attende il thread EE e la fine dei lavori VIF1 prima dei distruttori, anche senza presentazione. | `rt/Kernel/ps2_deterministic.h` (+1) |
 | `PS2X_FRAMESKIP_LOG` | spento | Logga le decisioni del salto fotogrammi. | `rt/gs/gs_frontend.cpp` |
 | `PS2X_FRAME_END_LOG` | spento | Una riga di log per ogni fine frame del gioco. | `rt/gs/gs_frontend.cpp` |
 | `PS2X_GS_DISPLOG` | spento | Logga i registri di display a ogni cambio. | `rt/gs/gs_frontend.cpp` |
@@ -374,7 +388,7 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PS2X_GS_KICKSTATS` | spento | Conta i kick di vertici (disegno o ADC) per tipo di primitiva. | `rt/gs/gs_frontend.cpp` |
 | `PS2X_GS_METAL_EXP` | spento | Solo misura (immagine sbagliata): `noop` shader vuoto, `cover` fermo dopo la copertura. | `rt/gs/hw/gs_metal_device.mm` |
 | `PS2X_GS_METAL_TIMING` | spento | Tempi per command buffer (coda, GPU, completamento, attese) ogni 2 s. | `rt/gs/hw/gs_metal_device.mm` |
-| `PS2X_GS_NO_UPLOAD` | spento | I trasferimenti host→GS avanzano senza scrivere pixel nella memoria locale; con PS2X_VU1_OFF stato del gioco identico (docs/SPEED.md §3). | `rt/gs/gs_cpu_backend.cpp` |
+| `PS2X_GS_NO_UPLOAD` | spento | I trasferimenti host→GS avanzano senza scrivere pixel nella memoria locale; con PS2X_VU1_OFF stato del gioco identico (docs/SPEED.md §3). | `rt/gs/gs_cpu_backend.cpp` (+1) |
 | `PS2X_GS_OPSTATS` | spento (play.sh: fps) | Statistiche del GS (immagini/s, primitive); `fps` solo frame e primitive senza costo. | `rt/gs/gs_frontend.cpp` (+2) |
 | `PS2X_GS_PASSLOG` | spento | `=<ogni>`: logga le primitive grandi verso FBP 0 in un frame ogni n (epoca schermo nero). | `rt/ps2_memory.cpp` (+2) |
 | `PS2X_GS_READBACK_ZERO` | spento | Ogni rilettura di immagini dal GS (VIF1 GS→EE) dà zeri: in entrambe le run di un confronto tra profili (con e senza VU1) il gioco calcola dagli stessi dati e la RAM si confronta intera (XCMP=1 di tools/rewrite_run.sh, docs/SPEED.md §3). | `rt/ps2_memory.cpp` |
@@ -398,7 +412,7 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PS2X_HEADLESS_FRAME_FROM` | 0 | Con PS2X_HEADLESS_FRAME_DIR: primo vblank della finestra di cattura. | `rt/ps2_runtime.cpp` |
 | `PS2X_HEADLESS_FRAME_ON_CHANGE` | spento | Con PS2X_HEADLESS_FRAME_DIR: salva anche quando l'immagine cambia di più del 2%. | `rt/ps2_runtime.cpp` |
 | `PS2X_HEADLESS_FRAME_TO` | nessun limite | Con PS2X_HEADLESS_FRAME_DIR: ultimo vblank della finestra di cattura. | `rt/ps2_runtime.cpp` |
-| `PS2X_HEADLESS_PRESENT` | spento | In headless fa la presentazione come la finestra, per misurarne il costo. | `rt/ps2_runtime.cpp` |
+| `PS2X_HEADLESS_PRESENT` | spento | In headless fa la presentazione come la finestra, per misurarne il costo. Con `PS2X_EXIT_AT_VB` conclude la presentazione, attende il thread EE e svuota la coda VIF1 prima dei distruttori. `=join` resta equivalente a `=1`. | `rt/ps2_runtime.cpp` |
 | `PS2X_HEADLESS_RAMDUMP` | spento | `=<file>`: a fine run headless scrive la RAM EE. | `rt/ps2_runtime.cpp` |
 | `PS2X_HEADLESS_VRAM` | spento | In headless logga se c'è qualcosa nella memoria GS e dove legge il display. | `rt/ps2_runtime.cpp` |
 | `PS2X_IOP_AOT_CHECK` | spento | Con PES6_IOP_AUDIO_AOT: ricontrolla ogni 4096 chiamate che il testo del modulo nella RAM IOP sia ancora quello ricompilato; se cambia, il modulo torna interpretato (docs/IOP_AUDIO.md §11). | `ps2xIOP/src/emulator/iop_emulator.cpp` |
@@ -416,19 +430,21 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 | `PS2X_PAD_LOG` | spento | Logga ogni cambio di quello che il gioco legge dal pad. | `rt/Kernel/Stubs/Pad.cpp` (+1) |
 | `PS2X_PAD_SCRIPT` | spento | `=<file>`: script pad con pressioni a vblank fissi (headless o nella finestra); una riga `t<ms> <ms> TASTO` preme sull'orologio dell'host (arriva anche col gioco fermo in un filmato; non con PS2X_DETERMINISTIC). | `rt/ps2_runtime.cpp` (+2) |
 | `PS2X_PAD_SCRIPT_RELEASE` | 100 | Vblank dopo l'ultima pressione dello script in cui pad e tastiera reali riprendono il controllo. | `rt/ps2_runtime.cpp` (+1) |
-| `PS2X_PRESENT_STATS` | spento (play.sh: 1) | Tempi della presentazione nel log. | `rt/ps2_runtime.cpp` (+1) |
+| `PS2X_PRESENT_STATS` | spento (play.sh: 1) | Tempi della presentazione nel log. Con `=detail`, [gs:latch] separa i tempi di attesa e di lavoro per le presentazioni da almeno 20 ms. | `rt/ps2_runtime.cpp` (+2) |
 | `PS2X_QUIESCE_TEST` | spento | `=<vblank>`: misura quanto costerebbe un salvataggio (drain, write-back, copie), 10 volte. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_SAVESTATE_SCRIPT` | spento | `=<vb>:save,<vb>:load,...`: salvataggi e caricamenti a vblank fissi (test headless). | `rt/Kernel/ps2_savestate.cpp` |
 | `PS2X_SCHED_TRACE_AFTER` | spento | `=<vblank>`: logga i 300 dispatch successivi a quel vblank. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_SCHED_TRACE_LIVELOCK` | spento | Logga fino a 300 dispatch quando lo stesso dispatch si ripete 2000 volte (livelock). | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_SNAP_TEST` | spento | `=<N>:<K>[:<giri>]`: salva al vblank N e ricarica a N+K (test dei save state). | `rt/gs/hw/gs_fast_metal.mm` (+1) |
 | `PS2X_SPU2_ADMA_DUMP` | spento | `=<file>`: scrive l'ingresso AutoDMA grezzo della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
+| `PS2X_SPU2_CORE0_OUT` | spento | `=<file>` PCM stereo s16 a 48 kHz del core 0 dopo riverbero e volume, prima del mix con il core 1. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_PROF` | spento | Una riga `[spu2:prof]` per secondo di suono (tempo host della SPU2 e del sink, blocchi, voci, hash dell'uscita) e una `[spu2:reads]` ogni 100.000 letture dei registri (hash di cosa l'IOP ha letto e a quale campione): per confrontare fast e ref. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_TRACE` | spento | Traccia della SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_SPU2_TRACE_REGS` | spento | Traccia degli accessi ai registri SPU2. | `ps2xIOP/src/emulator/spu2/spu2.cpp` |
 | `PS2X_STATE_DUMP_AT` | spento | `=<vblank>[,...]`: scrive ee_ram_<vblank>.bin e iop_ram_<vblank>.bin (RAM grezze, per confrontare due run byte per byte) nella cartella di lavoro. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_STATE_HASH_EVERY` | spento | `=<n>`: una riga statehash ogni n vblank (confronto tra run). | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_STATE_HASH_SKIP` | spento | `=<inizio hex>:<lunghezza hex>[,...]`: l'hash ee di [statehash] vede quelle zone della RAM come zeri; una zona non valida ferma la run (docs/SPEED.md §3). | `rt/Kernel/EeScheduler.cpp` |
+| `PS2X_STATE_HASH_SYNC` | spento | Con `PS2X_STATE_HASH_EVERY` e VU1 su thread separato, `1` attende i lavori VIF1 già inviati prima di leggere lo stato e segnala i campioni trovati occupati. | `rt/Kernel/EeScheduler.cpp` |
 | `PS2X_UNPACED` | spento | Solo con PS2X_DETERMINISTIC: lo scheduler non aspetta l'orologio dell'host (né gli eventi dovuti né il gioco in attesa), la run headless va veloce quanto l'host; stesso stato del gioco (docs/SPEED.md §2). | `rt/Kernel/ps2_deterministic.h` |
 | `PS2X_VIF_LOG` | spento | `=<da>,<a>`: logga ogni UNPACK VIF1 nella finestra di vblank. | `rt/ps2_vif1_interpreter.cpp` |
 | `PS2X_VIF_TRACE_DIRECT` | spento | Traccia dei trasferimenti DIRECT del VIF1 (epoca schermo nero). | `rt/ps2_vif1_interpreter.cpp` |
@@ -464,11 +480,11 @@ Totale 454: utente 102, prova 94, diagnostica 235, interno 12, da rimuovere 11.
 
 | Switch | Default | Scopo | Letto in |
 |---|---|---|---|
-| `PES6_NATIVE_SKIN` | spento | Parti trasformate su GPU (ball, players, stadium, all); lo impostano launcher e play.sh con INTERP o RENDERER. | `recomp/runtime/pes6_native_objects.cpp` (+2) |
+| `PES6_NATIVE_SKIN` | spento | Parti trasformate su GPU (ball, players, stadium, all); lo impostano launcher e play.sh con INTERP o RENDERER. | `ps2xRuntime/include/runtime/gs/gs_fast_renderer.h` (+3) |
 | `PES6_WEB_AUDIO` | spento | Versione web: la pagina chiede l'audio, il gioco apre gli speaker e la pompa audio della pagina li legge (pes6WebAudioPull, docs/WEB_PORT.md). | `recomp/runtime/pes6_audio.cpp` |
 | `PES6_WINDOWED` | spento (app: 1) | Impostato da launcher e play.sh: finestra raylib con pad reali invece del ciclo headless. | `recomp/harness/main.cpp` (+2) |
 | `PS2X_GAMEPAD_MAPPINGS` | spento | Percorso del file di mappature SDL dei pad; lo impostano launcher e play.sh se il file esiste. | `rt/ps2_pad.cpp` (+3) |
-| `PS2X_HEADLESS` | spento | Senza finestra né audio; lo imposta recomp/harness/main.cpp fuori da PES6_WINDOWED. | `rt/ps2_runtime.cpp` (+4) |
+| `PS2X_HEADLESS` | spento | Senza finestra né audio; lo imposta recomp/harness/main.cpp fuori da PES6_WINDOWED. | `rt/ps2_runtime.cpp` (+5) |
 | `PS2X_HEADLESS_SECONDS` | 20 | Durata della run headless; la imposta main.cpp dal terzo argomento. | `rt/ps2_runtime.cpp` (+1) |
 | `PS2X_NEURAL4_MODEL` | spento | Percorso del modello x4 del filtro `neural4`; lo impostano launcher e play.sh. | `rt/ps2_neural.mm` (+2) |
 | `PS2X_NEURAL_MODEL` | spento | Percorso del modello x2 del filtro `neural`; lo impostano launcher e play.sh da PES6_NEURAL_SIZE. | `rt/ps2_neural.mm` (+2) |

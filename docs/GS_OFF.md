@@ -313,3 +313,345 @@ to vb23200 with `PES6_OT_DUMP_VB`, 102 images each; options as the `gsoff` profi
 
 So nothing open remains against `PES6_TEX_DEDUP`; turning it on by default is a decision for the user (it changes
 `port_check`'s `gsoff` pictures through this timing, so that reference would be re-recorded).
+
+## 13. Shared texture pages (15 Dec, opt-in)
+
+`PES6_TEX_PAGES=verify` swizzles a whole transfer into a host cache and checks each
+8 KiB page against the CPU GS after the upload. `=1` advances the transfer cursor
+and leaves those pages in the cache. Both modes require native textures and dedup off.
+The key includes layout and a hash, followed by a byte comparison. The cache holds
+32 MiB of payload. Eviction retains only outstanding full pages, at most another
+4 MiB. A separate 4 MiB scratch buffer is allocated on the first partial merge.
+Page ownership is independent of texture IDs and RGBA cache lifetime.
+
+| Reader or writer in the fast Metal backend | Source of bytes |
+|---|---|
+| Texture content key, shadow comparison and shadow copy | Host page when present, otherwise local memory |
+| Full aligned replacement of a pending page | Discard old owner after ordering earlier work |
+| CLUT load, local copy source, host read and pixel read | Resolve requested pages before the CPU read |
+| Split or partial upload overlapping a pending page | Merge in host scratch with the same CPU upload kernel and a saved cursor |
+| Local copy destination and unsupported partial writes | Preserve untouched bytes by resolving affected pages |
+| Target load and masked store, raw GPU decode | Resolve the target or source page set before encoding |
+| GS display | Resolve the displayed footprint |
+| VRAM snapshot, save and full state hash | Resolve all pending pages before reading the backing store |
+| Local memory restore or reset | Drop old owners |
+
+`gs_fast_pages.inl` handles single-chunk, page-aligned full rows in CT32, CT16,
+CT16S, T8 and T4. Other uploads keep the CPU path until they overlap a pending
+page. Unsupported plane layouts stay on the original path throughout. All paths retain page hazards,
+invalidation, stamps and ×N mirrors. Counters named after readers in `[gs:pages]`
+count pages resolved, while `ordinary-chunks` counts transfers outside this subset.
+`hash-blocks` counts 256-byte reads. No default change.
+
+### 13.1 Verification [F]
+
+`work/codex/g2/readers{0,verify,1}`, short pad, vb5200, ×2, direct textures,
+strict depth, synchronous VU1, IOP frame clock. **IDENTICO** in both comparisons
+with pages off. 103 complete hashes and 26 scene records compared with `cmp`,
+22/22 PNGs with zero differing pixels. At the last periodic counter the verifier
+had compared 173,156 pages with zero byte mismatches.
+
+| Counter | Verify and deferred |
+|---|---:|
+| Full pages / merged page visits | 169,062 / 4,094 |
+| Cache hits / pending pages replaced | 25,361 / 164,890 |
+| Pending at last report | 51 |
+| Hash blocks / shadow page visits | 5,416,693 / 172,196 |
+| Pages resolved for full state reads | 4,128 |
+| Pages resolved for all other readers | 0 |
+| Ordinary upload chunks / chunks with no active transfer | 94,087 / 76,897 |
+
+The first version resolved pending pages on chunks arriving after the transfer
+had finished. The CPU uploader ignores those chunks. The current version checks
+the cursor before resolving, and limits framebuffer clears to the scissor.
+In the intermediate synchronous test with the old shader, complete hashes and
+scenes matched, but the verifier and deferred runs each differed by two pixels.
+The threaded first version also differed in one or two `more` hashes. These
+tests do not cover every transfer or establish equivalence with the old shader.
+
+## 14. Partial pages and native materials (15 Dec, opt-in)
+
+### 14.1 Two independent comparisons
+
+Keep both `PES6_WIDE_CULL_RESUME=1` and `PES6_OT_STRICT_DEPTH=1` fixed when
+testing the native path. Use synchronous VU1 on **both** legs. The existing
+threaded control `g2/camera0` and the synchronous `g3/control` agree on all
+339 PNGs, 26 scenes and 464 EE, SPR and IOP hashes. Twelve `more` values
+differ starting at vb2300 [F]. [I] A difference in this field alone is
+insufficient evidence that the EE packet builder changed memory.
+
+`PES6_NATIVE_DRAW=exact` keeps the EE ring and scratchpad writes, register
+effects, helper call sites and resumable edges of 1435B0 and 143EA0 for the
+masked geometry path. The native object takes the material from its template
+and the texture and palette IDs from the model. The same template must also
+remain current for the original callers. The LRU, special UV and common DMA
+tails still execute. A suspended call can finish in recompiled code. This
+retains a cost that `textures` avoids by moving the ring cursor less.
+The latter still changes the hashes in §7.23 of PORT_STATUS.
+
+[F] `work/codex/g3`, cpu_vs_cpu through vb23250, ×2 Metal, wide, own target,
+MSAA, native GPU. The first `exactcheck` run verified 3,066,457 page results
+through the report at 1,380,000 chunks with zero mismatches. Byte comparisons
+against `control` passed for all 339 PNGs, 464 full state hashes and 26 scenes.
+4,642,838 parts finished, zero rejected, 421 resumptions, zero outstanding.
+4,180,689 native material calls and 316,706 special tails. Zero missing
+materials in all five object classes. These counts do not imply that every
+vertex ran on the GPU.
+
+### 14.2 Page owners and readers
+
+`PES6_TEX_PAGES=all` extends `1` to partial and split uploads, including a
+first write into a page. `check` also performs the physical upload and compares
+every byte of every touched page. The old `verify` covers the old selection.
+Requires native textures, deduplication off and, at ×N, GPU plane mirroring.
+
+| Operation | Source or boundary |
+|---|---|
+| Full aligned replacement | Cached swizzled image after byte comparison of the input |
+| Partial write | Seed only the pages whose neighbours must survive, using the current owner. Replay the upload cursor into host memory |
+| Palette | Use the merge buffer directly when it owns the whole conservative range. Resolve mixed ownership before the ordinary CLUT load |
+| Texture hash and CPU shadow | Read page owners directly |
+| Raw GPU fetch, output or transfer | Resolve the requested pages before access. Preserve residency and invalidation barriers |
+| Full state read | Resolve outstanding pages before exposing the raw memory |
+| Unsupported transfer | Preserve existing data, then use the ordinary uploader |
+
+[I] This removes unconditional physical texture uploads for covered formats.
+It retains swizzled host storage, address arithmetic, reads of previous
+contents and the separate high-resolution planes. No claim that the GS
+address space can be removed.
+
+### 14.3 VIF and presentation
+
+`PS2X_VIF1_DIRECT=1` joins TTE and contiguous inline DMA payloads in one
+append. Split, wrapped and translated payloads retain the existing copy
+path. An immediate PATH2 dispatch borrows its buffer inside the call only
+after the GIF arbiter barrier and only if the queue is empty. Competing
+paths still use the priority sort, including DIRECTHL versus PATH3 IMAGE.
+The async job still snapshots memory that the EE may immediately reuse.
+
+`PS2X_GS_HI_LAZY=sync` extends the existing asynchronous view to synchronous
+GPU composition. The next frame is written into a different Metal buffer.
+Publication takes the reader mutex before releasing the old one for reuse.
+Destruction preserves the currently published view. Readers requesting CPU
+pixels still get a copy.
+
+[F] `g3/replay1.txt` vs `replaysync.txt`, fast renderer at ×2, heavy trace.
+All 489 rows including the base and 1024×1024 hashes match byte for byte.
+Both runs match only 2/489 hashes embedded in the original recording. The
+paired result tests publication at ×2. The historical replay gate uses ×1.
+Wall times under load were 19.52 and 21.90 s. No speedup established.
+
+### 14.4 Integrated comparison [F]
+
+`g3/fullall` enables exact materials, all pages with the direct CLUT reader,
+direct VIF1 and lazy synchronous presentation. Against `control`, **IDENTICO**
+on 464 complete hashes, 26 scenes and 339 PNGs byte for byte. All periodic
+raster, stale-page and own-target reports are identical. In particular,
+both retain the five texture reads of skipped pages and 480 texture reads
+of the omitted scene copy at frame 22,500. No game read or CLUT read there.
+
+At the last periodic report (1,380,000 chunks), comparing the same workload
+before and after the direct CLUT reader and VIF1 changes:
+
+| Counter | exactall | fullall |
+|---|---:|---:|
+| Ordinary uploads | 0 | 0 |
+| Full pages / merged page updates | 1,325,967 / 1,740,490 | 1,325,967 / 1,740,490 |
+| Loads from the merge buffer | 0 | 4,415,478 |
+| Pages materialised for CLUT | 1,390,531 | 37,152 |
+| Pages materialised for state reads | 28,412 | 35,480 |
+| Pages materialised for other readers | 0 | 0 |
+| Partial pages seeded from old physical contents | 1,395,094 | 48,797 |
+
+[F] Physical CLUT copies fell by 97.33%. The last VIF1 counters include
+36 million inline tags and 10.9 million immediately consumed PATH2 packets,
+14,089,451,728 borrowed bytes. These are lower bounds from periodic reports.
+The base DMA snapshot and split IMAGE reconstruction still exist.
+
+[F] `fullcheck` with the same renderer and physical verification also
+matched the control's 464 full hashes, 26 scenes, 339 PNGs and periodic
+reports. 3,066,457 page comparisons, zero mismatches at the same report.
+
+[F] `oldDepth` changes the depth promise on the control, keeping the
+synchronous VU and resumed culling. There are 4,426 changed RGB pixels in
+78/339 frames, maximum channel difference 26. The first changed PNG is
+vb6550. 262 `more` values differ from vb10150. All EE, SPR, IOP and scene
+records match. The compact texture path's EE and SPR differences at vb6300
+are absent here. The paired strict-depth tests above have no pixel or
+full-state differences. See PORT_STATUS §7.28.
+
+[F] `g3/sameBuild` repeats the corrected control with the same executable
+as `fullall`. All 464 full hashes, 26 scenes and 339 PNGs are byte-identical
+to both `control` and `fullall`. No hash ranges were excluded. The exact
+path retains the original upload packets on VIF. Its native material code
+and the GS page cache are independent of the detachment in `textures`.
+
+### 14.5 Rewritten entry points and headless presentation
+
+[F] Enabling `PES6_WIDE_CULL_RESUME=1` with `PES6_REWRITE=all` exposed a
+loop. The wrapper called the rewritten entry again at both return PCs of
+142B80. The first live test logged 154,553,200 projection calls by vb10400
+and never left the logos. `pes6_camera.cpp` now saves the actual handler for
+each return PC before installing the wrapper. The continuation aliases of
+12A110 must agree with one another. The entry can be rewritten separately.
+The margin still applies once, after the stack unwinds.
+
+[F] The same test exited from the EE while the headless presenter was still
+inside Metal. The crash report shows the presenter taking the plan mutex
+in `encodePresentHi` during static destruction. With the new diagnostic
+`PS2X_HEADLESS_PRESENT=join` and `PS2X_EXIT_AT_VB`, the scheduler stops at
+the limit. The main thread finishes the latch and joins the EE before running
+exit handlers. The original modes are unchanged. All ten subsequent timed
+headless presentation tests exited normally, including six before the
+camera fix. The exit and the camera loop were independent.
+
+[F] In `g3/fieldGuest` and `fieldService`, 28 / 41 frustum resumes and
+24 / 23 camera resumes. At 240,000 upload chunks in each, the counters
+reported 0 ordinary uploads, 0 CLUT pages copied, 8 pages for loads, no
+state reads, 40 / 44 partial-page seeds and 1,094,837 / 1,233,818 palette
+loads directly from host memory. No material misses or rejected parts.
+The fixed exit cut the first run with 542,330 parts built and 542,329
+completed, one template outstanding, 13 player parts built but undrawn.
+The second completed and drew all 832,708 parts. The largest presentation
+latches during play were 113.2 / 129.0 ms under concurrent load. [I] A
+steady audio clock alone does not establish smooth presentation.
+
+[F] `g3/longCtl` and `longOn` repeat §14.4 on b3resume with
+`PES6_REWRITE=all` on both sides. **IDENTICO** to each other and to the
+corrected control on 464 full hashes, 26 scenes and 339 PNGs through
+vb23250. The 79 raster, 57 stale-page, 52 target, 34 culling and 11,658
+rewrite reports match within the pair. 22,881 calls to 142B80 with 15
+resumptions. All 4,642,838 parts completed with no rejections or outstanding
+templates. No GS picture fallbacks through frame 22,500.
+
+### 14.6 Threaded VU1 and the state hash
+
+[F] With `PS2X_VU1_THREAD=1` the diagnostics sample VU data, GS memory and
+registers which the worker may still be updating. The controls `g2/camera0`
+and `g3/threadCtl` differ on 13 of 464 `more` values. The native run
+`g3/threaded` differs on 14 against the former and 9 against the latter,
+starting at vb2300 and vb2650 respectively. The 464 EE, SPR and IOP hashes,
+26 scenes, 339 PNGs and the entire 390-frame visibility probe are identical.
+This is **DIVERSO** on the unmodified full state comparison.
+
+`PS2X_STATE_HASH_SYNC=1` waits for previously submitted VIF1 jobs just
+before a requested state hash. The default does not wait. It changes no
+hash range or format. The log counts observations of unfinished work before
+the wait. It does not measure the duration of a wait.
+
+[F] Same threaded workload, `g3/snapCtl` versus `snapOn`, strict depth
+and resumed culling on both sides. 133 and 174 busy observations. **IDENTICO**
+to one another and to the synchronous control on all 464 complete hash
+records, 26 scenes and 339 PNGs. Both visibility captures match `g2/camera0`
+byte for byte, including all 390 frame records, 11,140 draws and 129,354
+parts. The 138 periodic page reports in `snapOn` match `fullall`. [I] The
+unfenced variation is consistent with a race in the sampling of `more`.
+This cannot explain the compact path's EE and SPR differences at vb6300.
+
+## 15. Reusing the high-resolution texture planes (16 Dec, opt-in)
+
+With the page cache active, `PES6_TEX_MIRROR_REUSE=1` skips the Metal
+copy of a repeated full-page upload. An unset, zero or unknown value
+keeps the existing copies. Partial uploads can still use §14.2.
+
+- `deferPages` requires a complete aligned rectangle, a contiguous range
+  of pages and an exact byte comparison after the cache lookup. Each
+  destination must still own the same slice of the same immutable image.
+- Each slice records whether its complete mirror was queued. Resolving a
+  page, restoring state, merging a partial upload or detaching an evicted
+  image clears the flag. One ineligible page forces the normal upload of
+  the entire rectangle. The transfer cursor must cover the whole image.
+- The skipped op retains the draw boundary and pending-page dependencies.
+  It stages no bytes and dispatches no kernel. Transfer bookkeeping,
+  invalidation and ordering relative to earlier commands are unchanged.
+
+`=verify` stages the swizzled image and checks the corresponding words
+on all extra planes at the original position in the Metal queue. It counts
+and repairs differing words. If the check pipeline or buffer is unavailable,
+the renderer logs this and retains normal copies. In `[gs:mirror]`, `bytes`
+counts the original payload of the repeats. Only `=1` saves those bytes.
+The diagnostic counts completed page comparisons at reporting time.
+Queued work can lag the CPU counters.
+
+[F] The first CPU verifier flushed the queue before inspecting it. This
+changed menu batching in `gsoff` from 3,548 to 3,637 runs despite matching
+pictures. The GPU check preserves the original batches. Synthetic checks
+covered all five supported formats, forced collisions, shifted overlaps,
+partial updates and state reads. At ×2 and ×3 the kernel detected and
+repaired all 11 injected word errors at the end of VRAM.
+
+[F] With `PS2X_STATE_HASH_SYNC=1`, the corrected GPU verifier matched the
+disabled control on all 103 hashes, 26 scene entries, 14 PNGs, 62 renderer
+reports and 12 counters in `gsoff`. Its last periodic report counted 474,099
+plane pages checked with zero differing words. See PORT_STATUS §7.33 for
+the candidate and the longer checks.
+
+## 16. Native texture lookup and binding (16 Dec, opt-in)
+
+With `PES6_NATIVE_DRAW=exact`, `PES6_TEX_LRU=1` installs eight entry
+points in `pes6_native_cache.inl`. Other draw modes keep their own paths.
+This covers calls from the rest of the game while exact mode is active.
+
+- `0x1493F0` walks two pools for each of images and palettes. Compare
+  the sign-extended node ID to the full 64-bit key. Zero is a valid ID.
+  Promote through the links at +8 and +12 only. Keep the lists in RAM
+  so a restore or an allocation is visible on the next access.
+- Preserve the original loop checkpoints, including empty pools. Resume
+  at `0x14940C`, `0x149430` or `0x1494A8` with the guest cursor. An
+  unusual address, invalid promotion or unexpectedly long walk hands
+  control back at the current node. It never replays the prefix.
+- `0x147CE0` through `0x147D70` read packed mipmap and TEX0 fields.
+  `0x147DA0` promotes an image even if the palette subsequently misses.
+  `0x146CF0` keeps the resource resolver and both allocators. An upload
+  advances the cursor and requires TEXFLUSH. A resolved pair still
+  updates TEX0 when the cursor stays put.
+- `0x146E90` fills the transfer header, IMAGE and REF tags. A count of
+  at least 0x8000 qwords takes a 0x4000-qword chunk before the next
+  checkpoint. Interrupted callers retain the original stack frames
+  and can finish at their generated continuations.
+
+The `[native:lru]` counters distinguish lookup hits and promotions from
+full binds and upload headers. A bind resumed in generated code can
+finish outside the native resident and flush counters. `delegated`
+counts guarded handbacks. Ordinary misses still use the allocators.
+
+[F] Two ASan and UBSan runs compared all eight entries to generated code
+with synthetic lists, scheduler and allocation stubs. All 41,500 calls
+matched across 293,727 execution windows, including 11,341 ID changes
+while suspended. Compared register files, branch and resume PCs, RAM,
+call sites and checkpoint costs. All guarded handbacks were confined to
+malformed links or overlapping transfers. See PORT_STATUS §7.34.
+
+### 16.1 Final Metal verification [F]
+
+In `PES6_TEX_MIRROR_REUSE=verify`, a headless vblank stop requests
+a final display snapshot after the EE has joined and VIF1 has drained.
+`[gs:mirror] drained` reports the completed plane pages, the expected
+count and the word differences. Expected pages equal the repeated
+payload in 8 KiB pages times the number of extra planes.
+
+At ×2 the last periodic sample in PORT_STATUS §7.33 left 45 pages queued.
+The run added 5,205 more page checks before exit. The final readback
+counted all 2,733,615 expected pages with zero differing words. The
+complete run had 229,013 repeats covering 7,464,591,360 bytes. The
+verifier still stages those bytes. The final readback is verification
+only and leaves the normal rendering path unchanged.
+
+## 17. Slow presentation diagnostics (16 Dec, opt-in)
+
+`PS2X_PRESENT_STATS=detail` keeps the five-second totals and prints
+`[gs:latch]` after a completed latch taking at least 20 ms. Times are
+elapsed milliseconds on the presenting thread. The tick belongs to the
+display request. Asynchronous presentation can show an older image.
+
+- `state` and `debug` measure entry to the two GS state critical sections.
+  `request` and `record` measure work inside them through unlock.
+- `backend` measures entry to the backend lifetime lock. `flush`, `sync`
+  and `present` time the three backend calls.
+- `publish` includes releasing the backend and acquiring the frame lock.
+  `store` covers publishing the frame through unlock.
+
+The trace is written after all locks have been released. The separate
+copy to the host window stays in the existing presentation report.
+These intervals include host scheduling pauses. They cannot establish
+GPU execution time or the cause of an earlier uninstrumented spike.

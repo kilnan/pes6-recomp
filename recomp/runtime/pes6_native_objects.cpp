@@ -308,6 +308,8 @@ namespace pes6::native
             bool stq = true;      // lit (STQ RGBAQ XYZF2) or shadow (RGBAQ XYZF2)
             uint32_t matQ = 0;    // material qwords (A+D tag + registers)
             bool material = false;
+            uint64_t textureId = 0;
+            uint32_t uploadBytes = 0;
             int kernel = 0, type = 0;
             std::vector<std::pair<uint32_t, std::vector<uint8_t>>> morphSrc; // (RAM address, bytes used) for the check
             std::vector<OutVertex> verts;
@@ -2085,6 +2087,11 @@ namespace pes6::native
             else
                 break;
         }
+        objectFinishDirect(seq, found, 0, {});
+    }
+
+    void objectFinishDirect(uint32_t seq, const uint8_t *found, uint64_t textureId, std::vector<uint8_t> uploads)
+    {
         std::lock_guard<std::mutex> lk(g_mutex);
         auto it = g_entries.find(seq);
         if (it == g_entries.end())
@@ -2098,9 +2105,13 @@ namespace pes6::native
         // GIF packet: material (A+D tag + registers), then the strip
         if (e.gif.capacity() == 0)
             e.gif = takeLocked(g_gifPool);
-        e.gif.reserve((e.matQ + 1 + e.verts.size() * 3) * 16);
-        e.gif.resize(e.matQ * 16);
-        std::memcpy(e.gif.data(), found + 16, e.matQ * 16);
+        e.textureId = textureId;
+        e.uploadBytes = static_cast<uint32_t>(uploads.size());
+        if (!uploads.empty())
+            e.gif = std::move(uploads);
+        e.gif.reserve(e.uploadBytes + (e.matQ + 1 + e.verts.size() * 3) * 16);
+        e.gif.resize(e.uploadBytes + e.matQ * 16);
+        std::memcpy(e.gif.data() + e.uploadBytes, found + 16, e.matQ * 16);
         if (e.segs.empty())
             e.segs.emplace_back(0u, (uint32_t)e.verts.size());
         for (const auto &sg : e.segs)
@@ -2220,15 +2231,18 @@ namespace pes6::native
             t_skin.constBytes = static_cast<uint32_t>(t_skinConsts.size());
             t_skin.count = e.skinCount;
             t_skin.meshKey = e.skinMesh;
+#if PS2X_NATIVE_HOOKS_VERSION >= 4
+            t_skin.textureId = e.textureId;
+#endif
             t_skin.overlay = t_skinOverlay.data();
             t_skin.overlayQwords = static_cast<uint32_t>(t_skinOverlay.size() / 4u);
-            out->gifBytes = e.matQ * 16u;
+            out->gifBytes = e.uploadBytes + e.matQ * 16u;
             out->skin = &t_skin;
         }
         else if (strip)
         {
             t_outVerts = std::move(e.verts);
-            out->gifBytes = e.matQ * 16u;
+            out->gifBytes = e.uploadBytes + e.matQ * 16u;
             out->verts = reinterpret_cast<const Ps2xNativeVertex *>(t_outVerts.data());
             out->nverts = (uint32_t)t_outVerts.size();
             out->stq = e.stq;

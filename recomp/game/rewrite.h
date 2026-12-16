@@ -43,6 +43,7 @@ namespace pes6::rewrite
         Declined, // not handled (nothing changed): the original runs
         Resumed,  // stopped at a checkpoint or a call: the original continues from ctx->pc
     };
+    struct NativeVariant;
     // The machine as a rewrite sees it: guest memory, registers, the emulated clock.
     class Guest
     {
@@ -91,13 +92,30 @@ namespace pes6::rewrite
         // history, as JAL does; backward branches of the original that the rewrite does not need to stop at
         void inlinedCall(uint32_t target);
         void backEdges(uint32_t n);
+        // Include pending charges in the scheduler budget. A direct JAL is
+        // permitted only while its exact native slot is still on top.
+        bool canCharge(uint32_t edges, uint32_t calls = 0) const;
+        bool linked(const NativeVariant &child) const;
+        void direct(const NativeVariant &child); // after linked + canCharge, no further exits
+
         // a backward branch of the original where it can stop: the cycles so far are charged, then a real checkpoint;
         // true = stop now (pc set to resumePc: the caller returns and the original resumes there)
         bool backEdge(uint32_t resumePc);
         // a call of a guest function through the function table (so its own overrides and rewrites apply), as JAL at
         // callSite: ra = callSite + 8. The guest state must be the original's at that call (frame written, sp set).
         // false = the callee or the scheduler stopped: return at once, the original resumes at callSite + 8.
-        bool call(uint32_t target, uint32_t callSite);
+        bool call(uint32_t target, uint32_t callSite)
+        {
+            // These legacy wrappers pass the delay slot. Use the actual
+            // JAL for both branch_pc and the return label, even on a yield.
+            // Keep the pairs here so literal calls fold at compile time.
+            if (isDelaySlot(target, callSite))
+            {
+                callSite -= 4;
+                ctx_->branch_pc = callSite;
+            }
+            return dispatchCall(target, callSite);
+        }
         // return to the caller (pc = ra): charges what is left
         void ret();
         // charge the cycles counted so far (before a real checkpoint or call)
@@ -109,6 +127,21 @@ namespace pes6::rewrite
         void setOriginal(PS2Runtime::RecompiledFunction f) { orig_ = f; }
 
     private:
+        static constexpr bool isDelaySlot(uint32_t target, uint32_t site)
+        {
+            switch (site)
+            {
+            case 0x94110C: case 0x9418A4: return target == 0x9B3070; // carrier shot
+            case 0x94172C: return target == 0x9B34C0;
+            case 0xA09300: return target == 0x997EB0; // second slot
+            case 0xAA32A0: return target == 0x9B33A0; // side cell
+            case 0xAA3B78: return target == 0x207390; // turn clip
+            case 0xB865EC: return target == 0xBD3BA0; // late focus transition
+            case 0xB865F8: return target == 0xBD3BE0;
+            default: return false;
+            }
+        }
+        bool dispatchCall(uint32_t target, uint32_t callSite);
         uint8_t *rdram_;
         R5900Context *ctx_;
         PS2Runtime *rt_;
@@ -118,6 +151,19 @@ namespace pes6::rewrite
     };
 
     using RewriteFn = Result (*)(Guest &);
+
+    // A variant shares the registered name, address and verifier contract.
+    // slot is a host registry index, never stored in guest memory.
+    struct NativeVariant
+    {
+        uint32_t pc;
+        const char *group;
+        RewriteFn run;
+        int slot = -1;
+    };
+    NativeVariant *nativeMatch(uint32_t pc);
+    NativeVariant *nativeTables(uint32_t pc);
+    NativeVariant *nativeClock(uint32_t pc);
 
     struct Region
     {
@@ -197,9 +243,19 @@ namespace pes6::rewrite
     void addLogic4Rewrites(); // game_logic4.cpp
     void addClass12Rewrites(); // game_class12.cpp
     void addM1Rewrites(); // game_m1.cpp
-    void addRunMotionRewrites(); // game_runmotion.cpp
+    void addRunDecisionRewrites(); // game_decide_run.cpp
+    void addLocomotionRewrites(); // game_locomotion.cpp
+    void addMotionKeyRewrites(); // game_motion_keys.cpp
+    void addSequenceCheckRewrites(); // game_sequence_checks.cpp
+    void addMatchMetricRewrites(); // game_match_metrics.cpp
+    void addMatchStepRewrites(); // game_match_steps.cpp
+    void addPlayerSampleRewrites(); // game_player_samples.cpp
+    void addChaserPairRewrites(); // game_chaser_pair.cpp
+    void addPlayDecisionRewrites(); // game_play_decisions.cpp
+    Result nativeRoster(Guest &); // game_native_roster.cpp, included by game_native_match.cpp
+    void addControlRewrites(); // game_control.cpp
     void addMotionStartRewrites(); // game_motionstart.cpp
-    void addInterveneRewrites(); // game_intervene.cpp
+    void addInterventionDecisionRewrites(); // game_decide_intervention.cpp
     void addKeeper10Rewrites(); // game_keeper10.cpp
     void addKeeper9Rewrites(); // game_keeper9.cpp
     void addKeeper8Rewrites(); // game_keeper8.cpp
@@ -224,7 +280,7 @@ namespace pes6::rewrite
     void addPlan0Rewrites(); // game_plan0.cpp
     void addPlan12Rewrites(); // game_plan12.cpp
     void addPlanPickRewrites(); // game_planpick.cpp
-    void addPlan2Rewrites(); // game_plan2.cpp
+    void addBuildUpDecisionRewrites(); // game_decide_plan2.cpp
     void addC07Rewrites(); // game_c07.cpp
     void addC06Rewrites(); // game_c06.cpp
     void addC05Rewrites(); // game_c05.cpp

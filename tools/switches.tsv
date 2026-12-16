@@ -23,8 +23,11 @@ PES6_AUDIO_CLIPS	diagnostica	spento	Fase 3: righe [pes6:clip] con il vblank di o
 PES6_AUDIO_CRI	prova	emulato	Fase 3b: `=native` il renderer CRI lo facciamo noi sull'EE (funzioni ADXRNA_*): CRI_ADXI.IRX non si carica, il mixaggio PSM e il raddoppio 24→48 kHz sono nostri e consumano in tempo guest dentro l'uscita SPU2 (docs/IOP_AUDIO.md §9).
 PES6_AUDIO_CRI_DUMP	diagnostica	spento	Con PES6_AUDIO_CRI=native: `=<file>` il nostro flusso CRI a 48 kHz nel formato dell'AutoDMA (256 campioni sinistri e 256 destri), da confrontare con PS2X_SPU2_ADMA_DUMP della via emulata (tools/audio_compare.py stream).
 PES6_AUDIO_CRI_LEAD	prova	512	Con PES6_AUDIO_CRI=native: quanti campioni a 48 kHz mescolare in anticipo sull'uscita (come la coda AutoDMA della SPU2).
-PES6_AUDIO_CRI_SYNC	prova	3:0	Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata.
+PES6_AUDIO_CRI_SYNC	prova	3:0	Con PES6_AUDIO_CRI=native: `<ritardo>:<lag>`, dopo quanti scambi (ADXRNA_ExecServer) le impostazioni dell'EE arrivano al mixer e se l'EE vede il consumo all'ultimo scambio (1) o subito (0); imita lo scambio DTX della via emulata. `guest` mantiene 3:0, restituisce lo spazio della musica allo scambio successivo e applica scadenze guest allo stato delle letture ADXF.
 PES6_AUDIO_CRI_VOL	prova	0x7fff:0x7ffe	Con PES6_AUDIO_CRI=native: `<bvol>:<mvol>`, i due volumi Q15 con cui il flusso CRI si somma all'uscita SPU2 (ingresso AutoDMA e master del core 1, misurati sulla via emulata).
+PES6_AUDIO_RPC	prova	spento	`=1` servizio nativo dei comandi AUDIO.IRX (RPC 0x770). Condivide risposta e coda con il worker IOP. Conta i ritorni al modulo.
+PES6_AUDIO_RPC_TRACE	diagnostica	spento	`=1` per ogni RPC 0x770 scrive gli hash di richiesta, risposta e coda, più il numero progressivo.
+PES6_AUDIO_WORKER	prova	spento	`1` usa le fasi native per upload, scelta voci e KDT1. `service` aggiunge le transazioni delle banche, le letture ENVX, la scansione a budget ridotto e gli eventi di nota. Rigenerare PES6_IOP_AUDIO_AOT. Restano gli import, LIBSD e le riprese AOT.
 PES6_CAM	utente	spento (decide il menu del gioco)	Telecamera della partita imposta in ogni partita: `=superwide` la camera del menu del gioco più lontana/alta e con un campo visivo più ampio (§7); `=player3rd` bassa e vicina alle spalle del giocatore controllato, verso la porta che attacca; `=player1st` dagli occhi del giocatore controllato (§8); solo mentre la camera del menu guida la vista, replay/primi piani/scene restano del gioco. `=off` (o `=game`): solo la camera del gioco e niente voci nostre nel menu. Non impostato: decide il menu Camera Type (PES6_CAM_MENU) (docs/GAME_CAMERA.md §7-§8).
 PES6_CAM_DIST	utente	1,1	Con PES6_CAM=superwide: fattore sulla distanza orizzontale occhio-bersaglio (0,5–3).
 PES6_CAM_EYE_OFFSET	prova	0	Con player3rd/player1st: sposta l'occhio lungo l'asse x della camera, unità del gioco (lo spostamento per occhio della stereo futura, GAME_CAMERA.md §8.6).
@@ -84,6 +87,7 @@ PES6_FLIGHTREC_AT	diagnostica	spento	`=<vblank>`: con PES6_FLIGHTREC, salva da s
 PES6_FLIGHTREC_DIR	diagnostica	work/native/flightrec	Cartella dove PES6_FLIGHTREC salva (default: progetto, altrimenti ~/Library/Logs/PES6 Recomp).
 PES6_FRAME_INTERVAL_LOG	diagnostica	spento	Logga soltanto l'intervallo di frame del main loop (vedi PES6_FRAME_INTERVAL_MAX).
 PES6_FRAME_INTERVAL_MAX	utente	spento	`=1`: partita disegnata a ogni vblank (50/60 immagini/s, stessa velocità); solo se il Mac regge.
+PES6_FRAME_WAIT	prova	spento	`=1` raggruppa i giri di attesa del vblank (0x13E608/628/658) fino al prossimo checkpoint lento, anche in tempo reale. Conserva i controlli dell’orologio host. PES6_SPIN_SKIP ha precedenza. Contatori [pes6:wait].
 PES6_FULLSCREEN_HZ	utente	50	Windows: frequenza del monitor in schermo intero con F11 (0 = quella predefinita del driver)
 PES6_FULLSCREEN_RES	utente	1920x1080	Windows: risoluzione dello schermo intero con F11 (WxH, native = quella del desktop)
 PES6_FULLTEX_LOG	diagnostica	spento	In 16:9: logga una volta ogni combinazione di draw texturizzati che coprono tutto lo schermo 4:3.
@@ -122,7 +126,7 @@ PES6_INTERP_OFFSCREEN	diagnostica	spento	`=<hz>`: per misure senza schermo, dise
 PES6_INTERP_OFFSCREEN_SIZE	diagnostica	2560x1440	`=<w>x<h>`: dimensione della texture di PES6_INTERP_OFFSCREEN.
 PES6_INTERP_SCREEN	diagnostica	spento	`=fastest` (test): sposta la finestra sullo schermo con la frequenza più alta.
 PES6_IOP_AUDIO_AOT	prova	spento	Fase 3, passo 4: `=1` (o il percorso della dylib) esegue AUDIO.IRX e LIBSD.IRX ricompilati staticamente (tools/iop_aot.sh, work/iopaot/iop_aot.dylib) invece di interpretarli; stessi tempi e stessi risultati dell'interprete (docs/IOP_AUDIO.md §11).
-PES6_IOP_MODULES	prova	tutti	Fase 3a: `=min` non carica i moduli IOP che nessuno usa (SIO2MAN, MTAPMAN, PADMAN, MCMAN, MCSERV, USBD, USBKEYBD, CDVDSTM, DEV9, AVE*) e risponde «nessuna tastiera USB» lato EE (docs/IOP_AUDIO.md §9).
+PES6_IOP_MODULES	prova	tutti	Fase 3a. `=min` evita il caricamento di 13 moduli IOP (SIO2MAN, MTAPMAN, PADMAN, MCMAN, MCSERV, USBD, USBKEYBD, CDVDSTM, DEV9, AVE*) e risponde «nessuna tastiera USB» lato EE (docs/IOP_AUDIO.md §9). `=min+usb` conserva USBD, USBKEYBD e le RPC della tastiera per mantenere i tempi della telecronaca (§14.4).
 PES6_IOP_PROBE	diagnostica	spento	Fase 3: conta per scena cosa l'EE chiede all'IOP (bind/call RPC per sid e funzione, SIF DMA, caricamento moduli, sceSdRemote, comandi del driver audio, ADXT e decoder ADX con tempo host); tabella a fine run (docs/IOP_AUDIO.md).
 PES6_IOP_PROBE_DUMP	diagnostica	spento	Con PES6_IOP_PROBE: `=<dir>` salva ogni trasferimento di dati sonori verso AUDIO.IRX (SIF DMA di SoundUpload), un file per trasferimento; li legge tools/konami_sound.py (docs/IOP_AUDIO.md §10).
 PES6_IOP_PROBE_LOG	diagnostica	3	Con PES6_IOP_PROBE: quante chiamate loggare per ogni tipo (sid/funzione, comando, chiamante) mentre succedono.
@@ -164,6 +168,7 @@ PES6_MOVIES	prova	spento	`=mac` (prototipo, fase 2d): il filmato introduttivo de
 PES6_MOVIE_CACHE	prova	~/Library/Caches/PES6 Recomp	Con PES6_MOVIES=mac: cartella dove si copia una volta il filmato dall'immagine del disco.
 PES6_NATIVE	utente	spento (app: all)	Rendering nativo di palla, ombre, giocatori, stadio (lista o `all`); `off` = tutto emulato.
 PES6_NATIVE_CENSUS	diagnostica	spento	`=<n>`: ogni n vblank, per tipo di oggetto e decisione del layer nativo, parti, vertici, QWC del record e del pacchetto VIF1 per contenuto, corse VU1 rimaste ([native:census], PORT_STATUS.md §7); tagga ogni parte allineata.
+PES6_NATIVE_DRAW	prova	`exact` con GPU completa ×2 (§7.32)	Con NOPACKET e senza verifica, `exact` legge il materiale dal modello conservando scritture EE e scadenze. Default solo con renderer fast, NATIVE, SKIN e GPU su `all`, target proprio wide ×2. `0` ripristina i materiali del gioco. `1` usa il pacchetto compatto, `textures` sposta anche gli upload fuori dal VIF.
 PES6_NATIVE_GPU	utente	spento	Disegno diretto su GPU degli oggetti nativi: `1` oggetti nativi, `all` anche i triangoli emulati.
 PES6_NATIVE_NOPACKET	prova	acceso (con PES6_NATIVE_SKIN e PES6_NATIVE_GPU)	Fase 3 (PORT_STATUS.md §7, lavoro 3): le parti disegnate dal layer nativo lasciano fuori dal pacchetto VU1 i dati di vertici, morph e ossa (il REF dei vertici porta 0 QWC); materiale, texture e controllo VU vengono ancora dal gioco. Immagini identiche. `=0`: pacchetti completi come prima; `=1`: acceso anche senza la trasformazione sul GPU.
 PES6_NATIVE_OUTHASH	diagnostica	spento	`=<file>`: una riga per parte preparata con l'hash FNV-1a dei vertici emessi.
@@ -188,6 +193,7 @@ PES6_OT_MSAA	utente	4	Campioni MSAA della scena nostra: `2` costa circa metà.
 PES6_OT_NOFADE	prova	spento	Niente dissolvenza di 0,4 s quando si passa dall'immagine GS al nostro target in 16:9.
 PES6_OT_NOLEAD	prova	spento	I draw GS che aprono il frame (clear, sfondi) non entrano nella prima run del nostro target.
 PES6_OT_NOTRAIL	prova	spento	Spegne il trattamento dei draw lean in coda dopo l'HUD nel nostro target.
+PES6_OT_STRICT_DEPTH	prova	spento	`=1` usa depth(any) nei passaggi MSAA della scena. Evita il rigetto anticipato quando lo Z del centro supera quello del campione.
 PES6_OWN_OPLOG	diagnostica	spento	`=<n>`: sequenza dei draw di ogni n-esimo submit, una lettera per draw.
 PES6_OWN_TARGET	utente	spento	Partita disegnata direttamente alla risoluzione della finestra (max 1440 righe) con antialiasing.
 PES6_PAD_NATIVE	prova	spento	Il livello pad del gioco (0x155510, 0x1551D0, 0x155680) legge direttamente i controller dell'host (e PS2X_PAD_SCRIPT): niente libpad emulato né la sua negoziazione dei modi. Pista libera: stessi input, tempi EE/IOP diversi (docs/PAD.md).
@@ -245,7 +251,10 @@ PES6_STEREO_IPD	prova	spento	Con PES6_STEREO: distanza vera fra gli occhi in met
 PES6_STEREO_MAXDISP	prova	0,0125	Con PES6_STEREO: spostamento massimo di ciascun occhio, frazione della larghezza (0,0125 = 2,5% fra gli occhi): limita quanto escono le cose vicine.
 PES6_TEX_DEDUP	prova	spento	`=1` evita la scrittura CPU degli upload identici con pagine intatte. Mantiene l'ordine degli upload, l'invalidazione delle texture e le copie GPU per i piani ×N. `=verify` esegue le scritture e confronta le pagine (righe [gs:dedup]).
 PES6_TEX_DUMP	diagnostica	spento	`=<dir>`: salva una volta ogni texture usata dal nostro renderer come <hash>.png (texture pack).
+PES6_TEX_LRU	prova	spento	`=1` con PES6_NATIVE_DRAW=exact cerca e promuove immagini e palette nelle liste del gioco, combina TEX0, legge i mipmap e prepara i trasferimenti IMAGE/REF in C++. Conserva i punti di sospensione EE e gli allocatori del gioco. Contatori [native:lru].
+PES6_TEX_MIRROR_REUSE	prova	spento	`=1` evita la copia Metal sui piani ×N per upload completi se ogni pagina di PES6_TEX_PAGES conserva la stessa immagine già copiata. `=verify` confronta ogni piano nello stesso punto della coda Metal e corregge le parole diverse. Con PS2X_EXIT_AT_VB headless riporta anche il totale a coda svuotata ([gs:mirror] drained).
 PES6_TEX_NATIVE	prova	acceso	Fase 2e (lavoro 1 di PORT_STATUS.md): le texture del nostro renderer riconosciute dal contenuto dei loro blocchi (non dal posto nella VRAM): la copia RGBA e i mipmap restano sul GPU e si ritrovano quando il gioco ricarica la stessa texture altrove. `=0`: come prima (docs/GS_OFF.md §9).
+PES6_TEX_PAGES	prova	`all` con GPU completa ×2 (§7.32)	Stessa configurazione predefinita di PES6_NATIVE_DRAW, selezione indipendente. Richiede texture native, deduplica spenta e upload abilitati. A ×N serve il mirroring GPU. `0` ripristina gli upload ordinari, `1` differisce le pagine complete, `all` include quelle parziali e legge le palette dalla cache. `verify` e `check` verificano i due percorsi anche in VRAM.
 PES6_TEX_REPLACE	utente	spento	`=<dir>`: texture pack, <hash>.png in quella cartella sostituisce la texture del gioco.
 PES6_TRACE_SDK	diagnostica	spento	Logga le chiamate degli handler SDK collegati.
 PES6_UNIT_CAPTURE	diagnostica	spento	`=<addr hex>[,...]`: test unitari delle riscritture (docs/REWRITE.md §29): a ogni PES6_UNIT_EVERY-esima chiamata salva lo stato d'ingresso della funzione (contesto, scratchpad, overlay attivi, pagine di RAM diverse da base.ram.gz) in PES6_UNIT_DIR; poi `pes6_headless --unit` / tools/ai_unit_test.sh li riprovano offline. I campioni contengono dati del gioco: mai nel repository.
@@ -262,6 +271,7 @@ PES6_WIDE_CULL	prova	acceso	`=0`: nessun allargamento del culling oltre l'immagi
 PES6_WIDE_CULL_LOG	diagnostica	spento	Conta i modelli che il gioco scarta in 4:3 ma che sono nella vista 16:9.
 PES6_WIDE_CULL_MARGIN	prova	0.15	Margine di culling oltre i lati dell'immagine larga (frazione di mezza larghezza).
 PES6_WIDE_CULL_MARGIN_AB	diagnostica	spento	`=<vblank>`: misura A/B, margine di culling e nessun margine a turno.
+PES6_WIDE_CULL_RESUME	prova	spento	`=1` applica la proiezione e il margine del campo visivo al ritorno di 0x12A110 e 0x142B80 anche se la funzione riprende dopo una sospensione EE.
 PES6_WIDE_FULLFLAT	prova	acceso	`=0`: i draw piatti a tutto schermo (dissolvenze, lampi) non vengono allargati al 16:9 (solo con PES6_WIDE_SOURCE=0).
 PES6_WIDE_FULLTEX	prova	spento	Allarga al 16:9 anche i draw texturizzati a tutto schermo (solo con PES6_WIDE_SOURCE=0; alla fonte coprono già tutto).
 PES6_WIDE_FULLTEX_DUMP	diagnostica	spento	Test: salva un'immagine dei primi draw allargati da PES6_WIDE_FULLTEX.
@@ -281,12 +291,13 @@ PS2X_AUDIO_VOLUME	utente	1	Volume del gioco da 0 a 1.
 PS2X_BENCH	diagnostica	spento	`=<da>:<a>`: lavoro del processo (cicli, istruzioni, energia) per vblank in quella finestra, poi esce.
 PS2X_DEINTERLACE	utente	off	`off` (frame progressivo intero), `bob`, `adaptive`, `blend`, `double` (vecchi modi a semiquadri).
 PS2X_DETERMINISTIC	diagnostica	spento	Modalità deterministica per run ripetibili (test A/B, hash di stato).
+PS2X_EE_CONTINUATIONS	utente	acceso	In app e headless, riprende le syscall EE riconosciute al JR successivo e rinvia i callback al dispatcher senza eccezioni C++. I casi non coperti mantengono le eccezioni. `=0` ripristina il percorso precedente (PORT_STATUS §7.31).
 PS2X_EE_FAST_CHECK	diagnostica	spento	Verifica: confronta a ogni chiamata il percorso veloce dei checkpoint EE con un modello del vecchio.
 PS2X_EE_SLOW_CHECKPOINT	prova	spento	Torna al vecchio percorso lento dei checkpoint EE.
 PS2X_EE_STARVATION_RELIEF	prova	spento	Esperimento: a fine time slice fa girare il miglior thread EE pronto di priorità più bassa.
 PS2X_EE_TIMER_CHECK	diagnostica	spento	Verifica: copia ombra dei timer EE aggiornata a ogni chiamata e confrontata.
 PS2X_EE_TIMER_EAGER	prova	spento	Torna all'aggiornamento dei timer EE a ogni chiamata.
-PS2X_EXIT_AT_VB	diagnostica	spento	`=<vblank>`: termina la run a quel vblank (stesso tempo di gioco nelle run A/B).
+PS2X_EXIT_AT_VB	diagnostica	spento	`=<vblank>`: termina la run a quel vblank (stesso tempo di gioco nelle run A/B). In headless attende il thread EE e la fine dei lavori VIF1 prima dei distruttori, anche senza presentazione.
 PS2X_FRAMESKIP	utente	spento	`1` o `2`: salta al massimo tanti fotogrammi di fila quando la grafica è in ritardo.
 PS2X_FRAMESKIP_LOG	diagnostica	spento	Logga le decisioni del salto fotogrammi.
 PS2X_FRAME_END_LOG	diagnostica	spento	Una riga di log per ogni fine frame del gioco.
@@ -318,7 +329,7 @@ PS2X_GS_FBSTATS	diagnostica	spento	Conta le primitive per FBP/FBW/PSM/tipo e sta
 PS2X_GS_FILL_RULE	prova	spento	`=top-left`: regola di riempimento top-left, niente pixel doppi sui bordi condivisi.
 PS2X_GS_HIRES_EXP	diagnostica	spento	`=sameplane`: solo misura (immagine sbagliata), tutti i campioni nel piano 0.
 PS2X_GS_HIRES_PRESENT	prova	gpu	`=cpu` vecchia presentazione ad alta risoluzione; `=check` entrambe, confrontate nel log.
-PS2X_GS_HI_LAZY	prova	acceso	Pubblica una vista dell'immagine ×N asincrona. Copia per chi la legge o prima di riusare il buffer se la vista è ancora la più recente. `=0` copia a ogni presentazione.
+PS2X_GS_HI_LAZY	prova	acceso	Pubblica una vista della composizione asincrona ×N. Copia per chi la legge o prima del riuso se ancora corrente. `sync` estende la vista alla composizione sincrona su due buffer. `0` copia a ogni presentazione.
 PS2X_GS_HWSTATS	diagnostica	spento	Primitive, submit, barriere, attese e CLUT ogni 200k primitive del renderer hw.
 PS2X_GS_KICKSTATS	diagnostica	spento	Conta i kick di vertici (disegno o ADC) per tipo di primitiva.
 PS2X_GS_METAL_EXP	diagnostica	spento	Solo misura (immagine sbagliata): `noop` shader vuoto, `cover` fermo dopo la copertura.
@@ -353,6 +364,7 @@ PS2X_GS_TRACE_TRI	diagnostica	spento	Logga i triangoli grandi (vertici, Z, TEST,
 PS2X_GS_UPLOAD_ROWS	prova	acceso	Upload nella VRAM emulata a righe intere (l'indirizzo della pagina una volta per pagina): stessi valori agli stessi indirizzi. `=0`: pixel per pixel come prima.
 PS2X_GS_UPLOAD_SLOW	prova	spento	Torna al vecchio ciclo di upload del renderer CPU.
 PS2X_GS_VERIFY	diagnostica	spento	Renderer ombra sulla CPU (o `gpu`: shader di riferimento) per confrontare gli snapshot.
+PS2X_GUEST_DEADLINES	prova	spento	`=1` ordina gli eventi per ciclo guest, recupera gli sforamenti IOP e ritarda il completamento CD di 128 cicli IOP. Attende l’host solo al vblank. Disabilita i salti di REALTIME.
 PS2X_HEADLESS	interno	spento	Senza finestra né audio; lo imposta recomp/harness/main.cpp fuori da PES6_WINDOWED.
 PS2X_HEADLESS_DRAWBUF	diagnostica	spento	`=<fbp>,<fbw>,<psm>,<w>,<h>`: in headless salva anche quel buffer come draw_<tick>.png.
 PS2X_HEADLESS_FRAME_DIR	diagnostica	spento	`=<dir>`: in headless salva il frame presentato come PNG.
@@ -360,7 +372,7 @@ PS2X_HEADLESS_FRAME_EVERY	diagnostica	50	Con PS2X_HEADLESS_FRAME_DIR: un PNG ogn
 PS2X_HEADLESS_FRAME_FROM	diagnostica	0	Con PS2X_HEADLESS_FRAME_DIR: primo vblank della finestra di cattura.
 PS2X_HEADLESS_FRAME_ON_CHANGE	diagnostica	spento	Con PS2X_HEADLESS_FRAME_DIR: salva anche quando l'immagine cambia di più del 2%.
 PS2X_HEADLESS_FRAME_TO	diagnostica	nessun limite	Con PS2X_HEADLESS_FRAME_DIR: ultimo vblank della finestra di cattura.
-PS2X_HEADLESS_PRESENT	diagnostica	spento	In headless fa la presentazione come la finestra, per misurarne il costo.
+PS2X_HEADLESS_PRESENT	diagnostica	spento	In headless fa la presentazione come la finestra, per misurarne il costo. Con `PS2X_EXIT_AT_VB` conclude la presentazione, attende il thread EE e svuota la coda VIF1 prima dei distruttori. `=join` resta equivalente a `=1`.
 PS2X_HEADLESS_RAMDUMP	diagnostica	spento	`=<file>`: a fine run headless scrive la RAM EE.
 PS2X_HEADLESS_SECONDS	interno	20	Durata della run headless; la imposta main.cpp dal terzo argomento.
 PS2X_HEADLESS_VRAM	diagnostica	spento	In headless logga se c'è qualcosa nella memoria GS e dove legge il display.
@@ -377,6 +389,7 @@ PS2X_IOP_TRACE_HW	diagnostica	spento	Logga le scritture ai canali DMA e ai regis
 PS2X_IOP_TRACE_HW_CORE1	diagnostica	spento	Con PS2X_IOP_TRACE_HW: anche il core 1 della SPU2.
 PS2X_IOP_TRACE_WAKE	diagnostica	spento	Logga le chiamate di risveglio dei thread IOP.
 PS2X_KEYMAP	utente	standard (app: pes)	`pes`: Z/X/A/S = Croce/Cerchio/Quadrato/Triangolo, Q/W = L1/R1.
+PS2X_MAC_VBLANK	prova	spento	`=1` avanza fino al vblank scaduto sul clock monotono del Mac rispettando prima timer e scadenze guest. Richiede `PS2X_GUEST_DEADLINES=1`, senza DETERMINISTIC o UNPACED.
 PS2X_MC_ROOT	utente	<cartella ELF>/mc0 (app: Application Support)	Cartella della memory card 1 (la 2 è la sorella mc1).
 PS2X_MULTITAP	utente	both	Multitap emulati: `both`, `1`, `2`, `none`.
 PS2X_NEURAL4_MODEL	interno	spento	Percorso del modello x4 del filtro `neural4`; lo impostano launcher e play.sh.
@@ -392,7 +405,7 @@ PS2X_PAD_SCRIPT	diagnostica	spento	`=<file>`: script pad con pressioni a vblank 
 PS2X_PAD_SCRIPT_RELEASE	diagnostica	100	Vblank dopo l'ultima pressione dello script in cui pad e tastiera reali riprendono il controllo.
 PS2X_PAD_SOURCE	utente	glfw	`gc`: legge i pad con GameController.framework di Apple invece di GLFW.
 PS2X_PRESENT_FILTER	utente	nearest a 1x, bilinear da 2x	`nearest`, `bilinear`, `sharp`, `bicubic`, `metalfx`, `neural`, `neural4` (F1 in gioco).
-PS2X_PRESENT_STATS	diagnostica	spento (play.sh: 1)	Tempi della presentazione nel log.
+PS2X_PRESENT_STATS	diagnostica	spento (play.sh: 1)	Tempi della presentazione nel log. Con `=detail`, [gs:latch] separa i tempi di attesa e di lavoro per le presentazioni da almeno 20 ms.
 PS2X_PRESENT_SYNC	prova	spento	`=1` torna alla presentazione sincrona (aspetta la GPU).
 PS2X_QUIESCE_TEST	diagnostica	spento	`=<vblank>`: misura quanto costerebbe un salvataggio (drain, write-back, copie), 10 volte.
 PS2X_REALTIME	utente	spento (app: 1)	Gioco al ritmo dell'orologio reale; spento = più veloce possibile.
@@ -403,6 +416,7 @@ PS2X_SCHED_TRACE_LIVELOCK	diagnostica	spento	Logga fino a 300 dispatch quando lo
 PS2X_SNAP_TEST	diagnostica	spento	`=<N>:<K>[:<giri>]`: salva al vblank N e ricarica a N+K (test dei save state).
 PS2X_SPU2	prova	fast	Fase 3d: `=ref` la SPU2 campione per campione come prima (il riferimento per i confronti); di default `fast`: gli stessi numeri, fatti a blocchi nei punti in cui l'IOP o l'host li possono vedere (docs/IOP_AUDIO.md §12).
 PS2X_SPU2_ADMA_DUMP	diagnostica	spento	`=<file>`: scrive l'ingresso AutoDMA grezzo della SPU2.
+PS2X_SPU2_CORE0_OUT	diagnostica	spento	`=<file>` PCM stereo s16 a 48 kHz del core 0 dopo riverbero e volume, prima del mix con il core 1.
 PS2X_SPU2_NOREVERB	prova	spento	Spegne il riverbero della SPU2.
 PS2X_SPU2_PROF	diagnostica	spento	Una riga `[spu2:prof]` per secondo di suono (tempo host della SPU2 e del sink, blocchi, voci, hash dell'uscita) e una `[spu2:reads]` ogni 100.000 letture dei registri (hash di cosa l'IOP ha letto e a quale campione): per confrontare fast e ref.
 PS2X_SPU2_TRACE	diagnostica	spento	Traccia della SPU2.
@@ -410,8 +424,10 @@ PS2X_SPU2_TRACE_REGS	diagnostica	spento	Traccia degli accessi ai registri SPU2.
 PS2X_STATE_DUMP_AT	diagnostica	spento	`=<vblank>[,...]`: scrive ee_ram_<vblank>.bin e iop_ram_<vblank>.bin (RAM grezze, per confrontare due run byte per byte) nella cartella di lavoro.
 PS2X_STATE_HASH_EVERY	diagnostica	spento	`=<n>`: una riga statehash ogni n vblank (confronto tra run).
 PS2X_STATE_HASH_SKIP	diagnostica	spento	`=<inizio hex>:<lunghezza hex>[,...]`: l'hash ee di [statehash] vede quelle zone della RAM come zeri; una zona non valida ferma la run (docs/SPEED.md §3).
+PS2X_STATE_HASH_SYNC	diagnostica	spento	Con `PS2X_STATE_HASH_EVERY` e VU1 su thread separato, `1` attende i lavori VIF1 già inviati prima di leggere lo stato e segnala i campioni trovati occupati.
 PS2X_UNPACED	diagnostica	spento	Solo con PS2X_DETERMINISTIC: lo scheduler non aspetta l'orologio dell'host (né gli eventi dovuti né il gioco in attesa), la run headless va veloce quanto l'host; stesso stato del gioco (docs/SPEED.md §2).
 PS2X_VBLANK_HZ	utente	60 (app: 50; play.sh: auto)	Frequenza dei vblank: numero 10..120 o `auto` (segue PAL 50 / NTSC 59,94 del gioco).
+PS2X_VIF1_DIRECT	prova	spento	Unisce tag e dati contigui nelle catene DMA VIF1. Invia subito i pacchetti PATH2 se l’arbitro GIF è vuoto. Mantiene la copia DMA del worker.
 PS2X_VIF_LOG	diagnostica	spento	`=<da>,<a>`: logga ogni UNPACK VIF1 nella finestra di vblank.
 PS2X_VIF_TRACE_DIRECT	diagnostica	spento	Traccia dei trasferimenti DIRECT del VIF1 (epoca schermo nero).
 PS2X_VIF_TRACE_ITOP	diagnostica	spento	Traccia di ITOP/ITOPS del VIF1 (epoca schermo nero).

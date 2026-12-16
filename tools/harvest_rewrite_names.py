@@ -1,14 +1,84 @@
 #!/usr/bin/env python3
-"""Collect the names and roles that the rewrites in recomp/game/*.cpp give to game functions.
+"""Collect the names and roles of game functions in recomp/game/*.cpp and *.inc.
 
 Writes docs/rewrite_catalog.tsv (every registered rewrite: active, excluded or parked, with the role text of the
 comment that describes it) and adds to docs/function_names.tsv the active rewrites that have no row there yet
-(confidence V = behaviour verified exact by the differential checks, name descriptive)."""
-import glob, os, re, sys
+(confidence V = behaviour verified exact by the differential checks, name descriptive).
+Pass --check-log a PES6_REWRITE=all log to check the registry before writing either TSV.
+"""
+import argparse
+import glob
+import os
+import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GAME = os.path.join(ROOT, 'recomp', 'game')
-REG = re.compile(r'"([A-Za-z_][A-Za-z0-9_]*)",\s*(?:"[A-Za-z0-9_]+",\s*)?(0x[0-9A-Fa-f]{5,8})u?\b(?:\s*,\s*&?([A-Za-z_][A-Za-z0-9_:]*))?')
+REG = re.compile(r'"((?:Pes6|PrimElement_|adxstmf?_)\w+)",\s*'
+                 r'(?:(?:\.group\s*=\s*)?"\w+",\s*)?(?:\.addr\s*=\s*)?'
+                 r'(0x[0-9A-Fa-f]{5,8}|game::fn::\w+)u?\b'
+                 r'(?:\s*,\s*(?:\.run\s*=\s*)?&?([A-Za-z_][\w:]*))?')
+NAMED = re.compile(r'\bRewrite\s+(\w+)\s*\{\s*\.name\s*=')
+# The two model draw heads use the same selector for name, address and function.
+CHOICE = re.compile(r'\b(\w+)\s*\?\s*("[\w]+"|0x[\da-fA-F]+u?)\s*:\s*("[\w]+"|0x[\da-fA-F]+u?)')
+
+def addresses():
+    with open(os.path.join(ROOT, 'recomp', 'runtime', 'pes6_game_types.h')) as f:
+        return {'game::fn::' + key: int(value, 16) for key, value in
+                re.findall(r'constexpr\s+uint32_t\s+(\w+)\s*=\s*(0x[\da-fA-F]+)', f.read())}
+
+def registrations(lines, constants):
+    for i, line in enumerate(lines):
+        if '"' not in line:
+            continue
+        excluded = line.lstrip().startswith('//') or '(void)' in line
+        # A designated initializer can be kept for diagnostics without add().
+        named = NAMED.search(line)
+        if named:
+            var = named.group(1)
+            for other in lines[i + 1:]:
+                code = other.partition('//')[0].strip()
+                if code == '}' or NAMED.search(code):
+                    break
+                if re.fullmatch(r'\(void\)\s*' + var + r'\s*;', code):
+                    excluded = True
+                    break
+                if re.fullmatch(r'add\(\s*' + var + r'\s*\);', code):
+                    break
+        variants = [line]
+        if CHOICE.search(line):
+            variants = [CHOICE.sub(r'\2', line), CHOICE.sub(r'\3', line)]
+        for variant in variants:
+            for name, key, ident in REG.findall(variant):
+                addr = int(key, 16) if key.startswith('0x') else constants[key]
+                yield name, addr, ident, excluded
+
+def module_for(addr):
+    # Match overlay range in the runtime image map. Historical catalogs
+    # grouped the free-training AI jobs with the game overlay.
+    if 0x8F6000 <= addr < 0x92ED80:
+        return 'training_free'
+    return 'game' if addr >= 0x61F800 else 'main'
+
+def check_registry(rows, path):
+    from port_sample import REG as installed
+
+    with open(path, errors='replace') as f:
+        entries = {(int(addr, 16), image or 'main', name)
+                   for addr, name, image in installed.findall(f.read())}
+    if not entries:
+        raise SystemExit(f'No rewrite registrations in {path}')
+    # A PC may have several registered aliases. The catalog keeps one of them.
+    active = {(addr, module_for(addr), name) for addr, (name, _, status, _) in rows.items()
+              if status == 'active'}
+    known = {(addr, image) for addr, image, _ in active}
+    missing = {entry for entry in entries if entry[:2] not in known}
+    stale = active - entries
+    if missing or stale:
+        lines = [f'{label} 0x{addr:06X} {image} {name}'
+                 for label, diff in [('missing from catalog', missing), ('missing from log', stale)]
+                 for addr, image, name in sorted(diff)]
+        raise SystemExit('\n'.join(lines))
+    print(f'{len(known)} active addresses match {path}')
 
 def parked_files():
     src = open(os.path.join(GAME, 'rewrite.cpp')).read()
@@ -55,30 +125,26 @@ def role_for(lines, addr, ident=None):
     return ''
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check-log', metavar='PATH', help='require agreement with a PES6_REWRITE=all log')
+    args = parser.parse_args()
     parked = parked_files()
+    constants = addresses()
     rows = {}
-    for path in sorted(glob.glob(os.path.join(GAME, '*.cpp'))):
+    for path in sorted(glob.glob(os.path.join(GAME, '*.cpp')) + glob.glob(os.path.join(GAME, '*.inc'))):
         fname = os.path.basename(path)
         src = open(path, errors='replace').read()
         lines = src.split('\n')
         regfn = re.search(r'void\s+(?:pes6::rewrite::)?(add\w+Rewrites)\s*\(\s*\)\s*\{', src)
         lot_parked = bool(regfn and regfn.group(1) in parked)
-        for line in lines:
-            st = line.strip()
-            for m in REG.finditer(line):
-                name, addr, ident = m.group(1), int(m.group(2), 16), m.group(3)
-                if not name.startswith('Pes6'):
-                    continue
-                if st.startswith('//') or '(void)' in st:
-                    status = 'excluded'
-                elif lot_parked:
-                    status = 'parked'
-                else:
-                    status = 'active'
-                prev = rows.get(addr)
-                if prev and prev[2] == 'active':
-                    continue
-                rows[addr] = (name, fname, status, role_for(lines, addr, ident))
+        for name, addr, ident, excluded in registrations(lines, constants):
+            status = 'excluded' if excluded else 'parked' if lot_parked else 'active'
+            prev = rows.get(addr)
+            if prev and prev[2] == 'active':
+                continue
+            rows[addr] = (name, fname, status, role_for(lines, addr, ident).rstrip())
+    if args.check_log:
+        check_registry(rows, args.check_log)
     out = os.path.join(ROOT, 'docs', 'rewrite_catalog.tsv')
     with open(out, 'w') as f:
         f.write('# Every game function rewritten in recomp/game (generated by tools/harvest_rewrite_names.py; do not edit).\n')
@@ -88,7 +154,7 @@ def main():
         f.write('address\tmodule\tname\tstatus\tfile\trole\n')
         for addr in sorted(rows):
             name, fname, status, role = rows[addr]
-            mod = 'game' if addr >= 0x61F800 else 'main'
+            mod = module_for(addr)
             f.write('0x%06X\t%s\t%s\t%s\t%s\t%s\n' % (addr, mod, name, status, fname, role))
     names = os.path.join(ROOT, 'docs', 'function_names.tsv')
     have = set()
@@ -102,7 +168,7 @@ def main():
             name, fname, status, role = rows[addr]
             if status != 'active' or addr in have:
                 continue
-            mod = 'game' if addr >= 0x61F800 else 'main'
+            mod = module_for(addr)
             f.write('0x%06X\t%s\t%s\tV\t%s\trewrite in recomp/game/%s (verified exact)\n'
                     % (addr, mod, name, role.replace('\t', ' ') or 'see the rewrite', fname))
             added += 1

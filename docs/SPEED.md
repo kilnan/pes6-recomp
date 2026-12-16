@@ -89,6 +89,31 @@ thread del VU1 manda eventi al gioco a tempi dell'host.
 Risultato: impronte identiche **compreso "more"** in `LOGIC` e senza orologio con il VU1 attivo, anche contro il
 riferimento in tempo reale (§8). 1,17 miliardi di giri saltati in 10.000 vblank. `LOGIC` da 92 a 68 s.
 
+### 4.1 Native frame wait (B8, opt-in)
+
+`PES6_FRAME_WAIT=1` groups complete trips through the three wait loops
+even with the host clock enabled. `PES6_SPIN_SKIP` takes precedence so
+the existing LOGIC profiles keep their original diagnostics.
+
+The hook runs after the original counter read, including the frame interval
+cap. It checks the return PC, main executable GP and loop predicate. In
+the interval tests the unsigned 32-bit difference can be compared directly
+to the interval byte. A negative sign-extended value also fails that test.
+A completed trip leaves the counter in v0 and updates a0 and v1 on the
+interval paths. Only the EE vblank handler advances this counter.
+
+Each trip costs 32 cycles on the back edge and 8 on the next call.
+Require both checkpoints to stay strictly below the timer/IOP limit,
+next event and end of slice. Preserve dispatch history. In real time
+charge two probes per trip and leave probe 1024 to the scheduler.
+Outside real time, cap a group at 512 trips even with the IOP frame clock.
+Pending work, stop, busy GIF or disabled fast checkpoints prevent grouping.
+
+[I] An asynchronous event can arrive during a group. Its observation
+point and the number of cycles reached before a host deadline can vary.
+The fast path does not promise identical wall-clock scheduling.
+See PORT_STATUS §7.35 for measurements and test coverage.
+
 ## 5. In parallelo: `JOBS=N`
 
 `tools/rewrite_run.sh` aveva un solo lucchetto (`work/portcheck-rewrite/.lock`); ora `JOBS=N` dà N posti

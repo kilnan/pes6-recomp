@@ -4,6 +4,8 @@
 // without loading SIO2MAN, MTAPMAN, PADMAN, MCMAN, MCSERV, USBD, USBKEYBD, CDVDSTM, DEV9, AVETCP, DEVGLUE, AVEPPP and
 // AVEDHCP: pad, multitap, memory card, CD and network are already served on the EE side (libpad, libmtap, libmc,
 // sceCd* bindings, "dev9 not found"). Left loaded: LIBSD, SDRDRV, AUDIO (Konami) and CRI_ADXI.
+// PES6_IOP_MODULES=min+usb keeps USBD and USBKEYBD and the real keyboard RPC. Even with no keyboard attached,
+// its timing affects stream reads and the commentary chosen by the EE (docs/IOP_AUDIO.md §14.4).
 // With PES6_AUDIO_CRI=native (pes6_audio_cri.cpp) CRI_ADXI.IRX is not loaded either, whatever this switch says.
 //
 // USBKEYBD's place is taken by the answer "no USB keyboard" given on the EE side: the binding to its RPC server
@@ -35,7 +37,7 @@ namespace pes6
         constexpr uint32_t kUsbKbSid = 0x80000211u;
         uint8_t *g_ram = nullptr;
         PS2Runtime *g_rt = nullptr;
-        bool g_min = false;
+        bool g_min = false, g_keepUsb = false;
         PS2Runtime::RecompiledFunction g_origLoad = nullptr, g_origBind = nullptr;
         unsigned g_skipped = 0, g_kbCalls = 0;
 
@@ -53,6 +55,8 @@ namespace pes6
             if (name == "CRI_ADXI")
                 return audioCriNative();
             if (!g_min)
+                return false;
+            if (g_keepUsb && (name == "USBD" || name == "USBKEYBD"))
                 return false;
             for (const char *u : k_unused)
                 if (name == u)
@@ -195,14 +199,15 @@ namespace pes6
     {
         installIopAot();
         const char *e = std::getenv("PES6_IOP_MODULES");
-        g_min = e != nullptr && std::strcmp(e, "min") == 0;
+        g_keepUsb = e && std::strcmp(e, "min+usb") == 0;
+        g_min = g_keepUsb || (e && std::strcmp(e, "min") == 0);
         if (!g_min && !audioCriNative())
             return;
         g_rt = &runtime;
         g_ram = runtime.memory().getRDRAM();
         g_origLoad = runtime.lookupFunction(0x0010E338u); // _sceSifLoadModule
         runtime.replaceFunction(0x0010E338u, wLoad);
-        if (g_min)
+        if (g_min && !g_keepUsb)
         {
             g_origBind = runtime.lookupFunction(0x001090C8u); // sceSifBindRpc
             runtime.replaceFunction(0x001090C8u, wBind);
@@ -213,7 +218,8 @@ namespace pes6
             runtime.replaceFunction(0x0012E520u, kbOther);
             runtime.replaceFunction(0x0012E4B0u, kbOther);
         }
-        std::fprintf(stderr, "[pes6:iop] modules: %s%s\n", g_min ? "unused ones not loaded, no USB keyboard" : "all",
+        const char *mode = g_keepUsb ? "minimal with USB keyboard RPC" : (g_min ? "unused ones not loaded, no USB keyboard" : "all");
+        std::fprintf(stderr, "[pes6:iop] modules: %s%s\n", mode,
                      audioCriNative() ? ", CRI_ADXI not loaded (PES6_AUDIO_CRI=native)" : "");
     }
 }

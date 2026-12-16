@@ -347,6 +347,9 @@ folla 185 (vb4087, talk3), poi la telecronaca: 6665 (vb4367, PLAYING vb4373, fin
 
 ### 9.2 Moduli inutili non caricati (`PES6_IOP_MODULES=min`)
 
+Aggiornamento del 15/12 in §14.3–4. La durata della prima frase da sola non spiega la scelta della seconda.
+La prova `min+usb` mantiene gli stessi 77 eventi del controllo con tutti i moduli.
+
 - `_sceSifLoadModule` (0x10E338) risponde «caricato» (id ≥ 0, risultato di avvio 0) senza caricare SIO2MAN, MTAPMAN,
   PADMAN, MCMAN, MCSERV, USBD, USBKEYBD, CDVDSTM, DEV9, AVETCP, DEVGLUE, AVEPPP, AVEDHCP. Restano LIBSD, SDRDRV, AUDIO e
   CRI_ADXI (questo solo se il renderer è quello emulato).
@@ -882,3 +885,368 @@ binario:
 - I filmati del Mac (`PES6_MOVIES=mac`, `ps2x_spu2_emit` da un altro thread): i ≤5 ms in sospeso all'inizio del filmato
   escono dopo il suo audio invece che prima.
 - Le vie mai esercitate da PES6: rumore, modulazione di pitch, interruzione SPU2, voce nell'area del riverbero.
+
+## 13. Servizio dei comandi AUDIO.IRX, fase 3c (15/12)
+
+`PES6_AUDIO_RPC=1` sostituisce il produttore RPC del sid `0x770` (tappa 4 di
+`AUDIO_DRIVER.md` §7). Il bridge controlla la registrazione e l'indirizzo del buffer.
+`IopEmulator::Impl::serveAudio` in `services/audio_rpc.inl` usa gli offset relativi alla
+base del modulo. Sono condivisi con il worker i semafori, i parametri dei banchi e dei
+gruppi, il latch dell'upload, la risposta persistente a `+15EC0` e la FIFO a `+164F8`.
+Anche i setter lasciano visibili le parole precedenti della risposta. Le richieste
+di riproduzione assegnano un numero progressivo e mettono in coda i parametri della voce.
+
+[I] Il costo in istruzioni dei due selettori, degli import e degli handler serve a
+conservare il punto in cui gli eventi IOP raggiungono il mixer. Il percorso nativo
+lascia l'RPC al modulo se la finestra prima del prossimo evento è troppo stretta o la
+firma non corrisponde. Per un comando sconosciuto riprende all'inizio del record.
+Il comando `0x22000039` sostituisce anche l'helper effetti a `+85A0` e i due SetParam.
+Controlla i puntatori dei due canali nella tabella LIBSD prima di aggiornare entrambi
+i volumi, avanzando l'orologio al ciclo di ciascuna scrittura. Il produttore usa PollSema
+prima di modificare la FIFO o il latch. Se il semaforo è occupato, torna al record originale
+perché la sospensione avvenga nello stack del modulo.
+Nessun nuovo default. **AUDIO.IRX resta caricato**. L'avanzamento delle DMA, l'allocazione
+delle voci e il sequencer KDT1 dipendono ancora dal worker IOP. Non si può togliere il
+worker al solo ricevimento dei comandi. I key-on di note generate a fine tick avvengono
+al tick successivo e le attese dell'EE osservano il completamento degli upload.
+
+### 13.1 Confronto a parità di moduli [F]
+
+`work/codex/audioB.sh`, pad breve fino a vb5400, deterministico, AOT, audio su file,
+`PES6_AUDIO_CLIPS=1 PES6_IOP_PROBE=1 PES6_IOP_PROBE_SND=1 PES6_AUDIO_RPC_TRACE=1`,
+`PS2X_SPU2_TRACE=1 PS2X_SPU2_TRACE_REGS=1 PS2X_SPU2_PROF=1`.
+`PS2X_SPU2_CORE0_OUT=<file>` cattura PCM s16 stereo 48 kHz subito prima dell'ingresso
+nel core 1. Il WAV isolato è ottenuto aggiungendo l'intestazione a quel PCM. La traccia
+`[audio:rpc]` comprende hash FNV-1a 32 bit dei byte inviati, dei 16 byte della
+risposta e della FIFO occupata, profondità e numero progressivo. La traccia `[spu2:at]`
+con PROF e TRACE_REGS riporta il ciclo SPU2 e l'indice del campione alla scrittura.
+Si tratta del confine di campione raggiunto dal mixer, senza risoluzione sub-campione.
+
+| Verifica spento / acceso | `aud0` / `aud2` | `audmin0` / `audmin2` |
+|---|---:|---:|
+| Moduli | standard | min + CRI nativo |
+| Comandi, hash risposte e FIFO uguali | 477/477 | 473/473 |
+| Immediati / in coda | 401 / 76 | 401 / 72 |
+| Volumi effetti nativi tra gli immediati | 4 | 4 |
+| Ritorni al modulo / semafori occupati | 0 / 0 | 0 / 0 |
+| Accessi SPU2 tracciati uguali | 15.057 | 5.669 |
+| Scritture uguali anche per campione | 3.866 | 4.583 |
+| Eventi clip uguali | 77 | 59 |
+| Hash completi / cambi scena uguali | 107 / 26 | 107 / 26 |
+| WAV totale, byte identici | 20.738.648 | 20.737.024 |
+| WAV core 0, byte identici | 20.738.648 | 20.737.024 |
+| Flusso CRI, byte identici | 20.690.944 | 20.739.072 |
+
+[F] `cmp` dà 0 su stato, scene e i tre file audio di ciascuna coppia. Identici anche i
+sei hash periodici delle letture. Nelle prime due prove (`aud1`, `audmin1`) i quattro
+comandi di volume passavano ancora dall'helper del modulo. Anche quelle prove davano
+gli stessi file. Nessuno dei 477 RPC della prima prova raggruppava più comandi.
+Non sono coperte la pausa, la contesa sui semafori e le forme di pacchetto assenti
+da questa partita.
+
+### 13.2 Verifica dei default [F]
+
+Stesso binario e script di §13.1. `PES6_AUDIO_RPC` spento per isolare ciascun cambiamento.
+`tools/audio_compare.py clips` con tolleranza 2 vb. Riferimento `aud0`, 77 eventi.
+
+| Run | Opzioni | Eventi | Prima frase diversa | Scene |
+|---|---|---:|---|---|
+| `audcri` | `PES6_AUDIO_CRI=native` | 59 | evento 41, 8392 a vb4824 contro 10970 a vb4911 | diverse |
+| `audmods` | `PES6_IOP_MODULES=min` | 65 | evento 32, 6764 contro 6768 a vb4679 | identiche |
+| `audmin0` | entrambe | 59 | evento 41 come `audcri` | diverse |
+
+**DIVERSO** in tutti e tre i confronti delle clip e dello stato. Contro `aud0`, il WAV di
+`audmin0` è in ritardo di 2.418 campioni nella stima di `audio_compare.py wav` (50,38 ms).
+[I] L'allineamento non può compensare la scelta di un'altra frase. Restano i default
+CRI emulato e insieme completo dei moduli.
+
+## 14. Worker AUDIO.IRX (15/12, opt-in)
+
+`PES6_AUDIO_WORKER=1` requires a new provider built with `tools/iop_aot.sh`.
+The generator embeds `recomp/runtime/pes6_audio_worker.inl` only for the matching
+AUDIO image (size and FNV). The usual relocated-code check still applies at load.
+The RPC producer (`PES6_AUDIO_RPC`) and worker switches are independent.
+
+| Driver stage | Native work | Boundary retained |
+|---|---|---|
+| Upload, +94E8 | Bank registration, phase progression, retries, transfer address and acknowledgement | Wait/SignalSema, interrupt mask, VoiceTrans and status imports |
+| Allocation, +2F80 | Class and group rules, rotating cursor, free and forced passes, class 6 replacement | ENVX read via LIBSD at the original sample |
+| KDT1, +2DC4 and +23E4 | Pause rules, track scheduling, delta decoder, scaled tempo, opcode and parameter dispatch, same-tick and end flags | Note and controller helpers, loop effects, instrument lookup, hardware writes |
+
+Each block accounts for the executed IOP instructions including delay slots.
+A short budget, an unsupported class or an out-of-range track returns to the
+original block before the first write. The IOP kernel schedules the thread.
+The worker still needs the module, its shared state and the original imports.
+
+[F] `work/codex/g2/test.cpp` uses an IOP snapshot and the original provider.
+1,532 synthetic cases matched PC, instruction count, all integer registers,
+HI/LO, RAM and ownership marks. These include retries, busy and exhausted
+groups, note on/off, controller branches and track end. The test stops at the
+next dispatcher boundary. Coverage of the live game is reported separately.
+
+### 14.1 Game traces [F]
+
+Same script and comparisons as §13.1. `work/codex/g2/audio.sh`, regenerated
+AOT provider `aotB4`, RPC and worker on, watch on 376A98, ADXF probe on.
+Each column compares against the original provider **with the same modules**.
+
+| Measure | Standard | Native CRI | Minimal modules | Both |
+|---|---:|---:|---:|---:|
+| RPC calls | 477 | 473 | 469 | 473 |
+| SPU2 accesses | 15,057 | 5,667 | 14,913 | 5,669 |
+| Writes with sample position | 3,866 | 4,581 | 3,722 | 4,583 |
+| Clip events | 77 | 59 | 65 | 59 |
+| Native transfer submissions / completions | 50 / 41 | 46 / 46 | 48 / 48 | 46 / 49 |
+| Native grants / KDT1 events | 44 / 975 | 39 / 1,344 | 33 / 1,022 | 45 / 1,316 |
+| Short slices handed back to AOT | 84,976 | 86,800 | 84,560 | 87,278 |
+
+All four comparisons **IDENTICO** on RPC and FIFO, registers, sample positions,
+six read hashes, clips, 107 state hashes and 26 scenes. Byte comparisons returned
+zero on mixed WAV, core 0 WAV and CRI stream in each pair. A submission and its
+completion can run on different paths. No forced grant occurred in these games.
+
+### 14.2 Commentary selection [F]
+
+`24F15C` takes the low 16 bits of s1 as the AFS entry. The EE calls
+`ADXT_StartAfs` at `24F168`. The clip probe logs the entry before this call.
+The two different requests in §13.2 therefore predate decoding of the new clip.
+`g2/probes.py` compares the ADXF completion log. `g2/rng.py` reconstructs
+steps between successive observations of `376A98` using the shifts at
+`151EB8..151EC4`, starting again after the seed change near vb925.
+
+- **Minimal modules**. All 276 ADXF completions have identical object, status,
+  size and FNV, 11 change vblank. The first is 4/35, 114 sectors, at vb4181
+  instead of 4182. RNG state first moves a frame earlier at vb4215. At vb4570
+  the two states are six steps apart. Talk 0 changes to status 4 at vb4570
+  versus 4571. At vb4679 the states are 26 steps apart and the next requests
+  select 6764 and 6768 respectively.
+- **Native CRI**. The first 276 completed reads match in content. The extra
+  read, 1/613, completes at vb5045, after the different request. Scene 8 starts
+  at vb4181 instead of 4179. The RNG is two steps behind at vb4367 and 82
+  behind at vb4809, before entry 8392 at vb4824 versus 10970 at vb4911.
+
+[I] Timing has already changed before the first differing entry in both cases.
+The file probe covers ADXF block reads. It cannot certify every streaming byte
+or identify the precise RNG call responsible for the choice. Delaying only the
+end of the preceding clip would leave earlier differences intact.
+
+### 14.3 Guest timing and commentary, controlled trials [F]
+
+`PS2X_GUEST_DEADLINES=1`, standard modules and EE continuations, twice to
+vb5400 (`deadlinec`, `deadlined`). **IDENTICO** on 107 state hashes, 26 scenes,
+469 calls, 65 events, 14,913 SPU2 accesses, 3,722 writes with sample positions,
+six read hashes and the three audio files. Against `aud0`, **DIVERSO** on
+100 hashes starting at vb150 and on the same request at index 32 as minimal
+modules. With guest deadlines on both sides, switching to minimal modules
+keeps all 276 read times and hashes, RNG observations and requests identical.
+Four status or stop events move one vblank earlier. The two-vblank tolerance
+passes for these 65 events. Native CRI still produces 59 events, all identical
+to its own previous output in §13.2.
+
+For a separate causal test, a private build of the file probe in `work/codex/g2`
+held back the first observed ADXF status 3 until the operation had taken at
+least the duration seen in another run. This was conditional on the same
+read index, sector count and FNV. Data, RNG, clip requests and SPU2 output
+were never supplied by the probe. No reference-dependent rule ships.
+
+- `holdmods` (minimal modules) and `holdtime` (standard, guest deadlines),
+  using `audbase` durations. Exactly one extra busy reply, read 265 at
+  vb4181. Both restore all 1,294 observed RNG changes, entry 6768 at vb4679
+  and entry 10970 at vb4911. The preceding status 4 in `holdmods` remains
+  at vb4570. This rules out the single explanation proposed in §9.2 for
+  event 32. Two later reads still complete a frame late. In both tests the
+  previous talk stops at vb5066 versus 5065 and the first different request
+  is now event 59, entry 9117 at vb5182 versus 7223 at vb5071. **DIVERSO**.
+- `holdcri` (native CRI) with the same minimum durations delays read 88 by
+  one vblank at vb2167. No change in the 59 clip events. This check can
+  delay an early completion but cannot advance a late one.
+- Reverse experiment `late`, emulated CRI, all modules, minimum durations
+  from `audcri` during scene 5 only. This holds reads 174 and 180 at vb3580
+  and 3611, one extra vblank each. Scene 8 moves from vb4179 to 4181.
+  **All 59 clip events match native CRI exactly**, including 8392 at vb4824.
+  All 277 read payloads and 1,285 RNG values in order match that run.
+  Sixteen early RNG timestamps and 118 read timestamps still differ.
+- `crifast`, native CRI with `PES6_AUDIO_CRI_SYNC=1:0`. Scene 8 starts at
+  vb4179 again, but the first differing request is now event 32, 6764 at
+  vb4677. Only 56 events remain. **DIVERSO**.
+
+[I] Timing alone can reproduce the different requests in §13.2. A fixed
+one-frame shift of the decoder is insufficient. The next comparison point
+is the allocation of file-server slots to streams before scene 8, then
+the stop and consumption times of the previous talk. Neither experimental
+clock nor either audio configuration replaces the historical reference.
+
+### 14.4 Keeping the keyboard RPC [F]
+
+`PES6_IOP_MODULES=min+usb` skips 11 modules. It keeps USBD and USBKEYBD
+and runs the original keyboard library and RPCs. The older `min` mode skips
+13 and answers keyboard queries on the EE. The default still loads all
+modules. With native CRI, CRI_ADXI is omitted independently in either mode.
+
+Two private runs of a diagnostic module selector with
+`PES6_FILE_SERVICE=shadow PES6_FILE_SERVICE_LOG=1`, separate the USB pair
+from the other eleven. Both tests read 11,130 sectors through ADXF. The
+independent disc comparison matched every byte of all 276 completed reads,
+with zero failures or unresolved requests. Both submit AFS 4/35 in pass
+5536. The next two disc requests trade places.
+
+| Modules skipped | Pass 5537, vb4180 | Pass 5538, vb4181 | 4/35 complete | Event 32 |
+|---|---|---|---:|---:|
+| Eleven, retaining USB (`usbkeep2`) | Stream 3, 8 sectors | 4/35, 114 sectors | 4182 | 6768 |
+| Only the USB pair (`usbskip`) | 4/35, 114 sectors | Stream 3, 8 sectors | 4181 | 6764 |
+
+The latter run has 65 events. Talk 0 changes to status 4 at vb4572 versus
+4570 in the original `min` run. Both choose 6764 at vb4679. Keeping USB
+restores the original order of disc accesses without prerecorded delays.
+
+`g2/plus`, final selector, standard CRI, without the shadow check. **IDENTICO**
+to `usbkeep2` on all trace and file comparisons. Against `aud0`, 77/77 clip
+events at exactly the same vblank, 26 identical scenes. The separate probe
+comparison against `audbase` also gives identical times for 276 reads and
+1,294 RNG samples. **DIVERSO** on all 107 full state hashes, 49 of 15,057
+SPU2 register accesses, 3,249 of 3,866 sample positions, both WAVs and the
+CRI stream. Keeping USB while enabling native CRI (`pluscri`) still gives
+59 events, with entry 8392 at vb4824.
+
+`g2/plusworker`, same reduced modules, regenerated AOT provider with RPC
+and worker on. **IDENTICO** to `plus` on all 477 calls, 77 events, 15,057
+accesses, 3,866 write positions, six read hashes, 107 state hashes, 26
+scenes, both WAVs and the CRI stream. The service handled 400 immediate
+and 76 queued calls and declined one. The worker handled 43 grants and
+982 KDT1 events. It deferred 84,722 short slices. Full modules remain the
+default. These tests cover the short match through vb5400.
+
+## 15. Native driver operations and guest timing (15 Dec, opt-in)
+
+### 15.1 AUDIO.IRX provider
+
+`PES6_AUDIO_WORKER=service` adds the stages in `pes6_audio_service.inl` to
+§14. Regenerate the provider with `tools/iop_aot.sh`. The generator checks
+the entry points against labels of the matching module. The dispatch budget
+is checked on entry and again for operations spanning multiple basic blocks.
+A declined operation must leave registers, RAM and time untouched. The AOT
+provider still supplies the original code and calling convention.
+
+- Bank uploads now include the transaction frame, status and retry branches,
+  semaphore and interrupt boundaries, and completion and cleanup. Semaphore
+  waits and the actual transfer still enter the IOP kernel or LIBSD.
+- The allocation frame includes the core and voice selection for ENVX and
+  the return path. The hardware read is still made at the guest sample.
+- A tick scans all 32 sequencer slots, including short slices, with track
+  scheduling and KDT1 program changes, note initiation and release. A slice
+  can end inside a scan. The shared cursor and the remaining work survive
+  until the next dispatch. Instrument and hardware helpers remain.
+
+[F] `work/codex/g3/test.cpp`, 3,772 differential cases including the 1,532
+from §14. Zero errors on PC, cost, all integer registers, HI/LO, RAM and
+ownership marks. The fixture supplies the caller's register state on internal
+entries. The original provider is the oracle. These tests cover individual
+operations independently of the trace comparisons below.
+
+[F] `g3/budgets.cpp` uses eight budgets at and above each entry's generated
+minimum. Of 30,176 calls, 22,656 returned a new PC and matched the original
+provider with no budget overrun. 7,520 declined before changing registers,
+RAM, ownership or time. `g3/provider.cpp` replayed the accepted cases with
+the actual compiled provider `aotB7`, with the service on and off at the exact
+accepted cost. Zero differences on either run. The compiled service declined
+1,888 entries with this tighter limit, covered by the original blocks.
+
+### 15.1.1 Driver comparisons [F]
+
+`g3/worker7.log`, vb5400 with `PES6_AUDIO_RPC=1`,
+`PES6_AUDIO_WORKER=service` and the regenerated provider. Each row compares
+against the original provider **at the same CRI setting and module set**.
+The two native rows without guest timing retain their original 59 events.
+
+| Modules and CRI | RPCs | SPU2 accesses | Timed writes | Events | Uploads submitted / completed | Grants | KDT1 events | Short slices |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Standard, emulated | 477 | 15,057 | 3,866 | 77 | 54 / 54 | 44 | 975 | 1,471 |
+| Standard, native guest timing | 477 | 4,943 | 3,857 | 77 | 54 / 52 | 42 | 979 | 1,462 |
+| Standard, native 3:0 | 473 | 5,667 | 4,581 | 59 | 53 / 53 | 39 | 1,344 | 1,813 |
+| min, emulated | 469 | 14,913 | 3,722 | 65 | 53 / 53 | 33 | 1,022 | 1,420 |
+| min, native 3:0 | 473 | 5,669 | 4,583 | 59 | 54 / 53 | 45 | 1,316 | 1,925 |
+| min+usb, emulated | 477 | 15,057 | 3,866 | 77 | 51 / 53 | 43 | 982 | 1,436 |
+
+**IDENTICO** in all six pairs on RPC requests, replies and FIFO, registers,
+sample positions, six read hashes, clip events, 107 full hashes and 26 scenes.
+Mixed WAV, core 0 WAV and CRI are byte-identical within each pair. The SPU2
+comparison takes records even after a prefix on the same line and excludes
+only the host nanosecond counters. In the native guest timing row all 276
+ADXF completions and all 77 events still match emulated CRI.
+
+In the standard emulated row the service handles 12,406 transaction entries,
+74 allocations, 603,325 ENVX calls, 12,213 ticks, 39 program changes, 90 notes
+and 83 releases. 123,495 operations split at a guest deadline. The counted
+short slices fell from 84,976 in §14 to 1,471. One RPC declines under
+`min+usb`, none in the other five rows. Submission and completion counters
+cover native stages only. A transaction can cross between native code and
+the provider. This remains a hybrid service requiring the original module.
+
+### 15.2 Commentary with native CRI
+
+Use `PES6_AUDIO_CRI=native PES6_AUDIO_CRI_SYNC=guest`, standard modules,
+guest ADXF and the original clock. This is separate from the global
+`PS2X_GUEST_DEADLINES` experiment. Two effects are modelled in
+`pes6_audio_cri.cpp`.
+
+1. ADXF_GetStat can report a completed guest read no earlier than the
+   request tick plus one tick per 512 sectors, a completion tick and one
+   extra tick on the first nonempty request. Reads still wait for the real
+   disc. The bound never promotes a busy or failed transfer to success.
+   It covers the 16 handles in the SLES pool. Close discards the deadline.
+2. The music renderer (RNA 2, talk 1 on this ELF) replenishes its stereo
+   buffer using the preceding exchange's consumption. The crowd and speech
+   use current credit. Playback, GetNumData and the 3:0 mixer clock stay
+   unchanged. No clip or file number, payload, captured schedule or absolute
+   vblank is used.
+
+[F] `work/codex/g3`, same pad to vb5400. Completion ticks seen by the EE,
+zero-based indices. Only the first row uses emulated CRI.
+
+| Run | 0 | 88 | 174 | 180 | 265 | Scene 8 | Clip events |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| orig, emulated CRI | 128 | 2168 | 3580 | 3610 | 4182 | 4179 | 77 |
+| cri, existing 3:0 | 127 | 2167 | 3581 | 3612 | 4184 | 4181 | 59 |
+| s1, late credit for both stereo streams | 128 | 2168 | 3580 | 3610 | 4181 | 4179 | 65 |
+| guest, late credit for music | 128 | 2168 | 3580 | 3610 | 4182 | 4179 | 77 |
+
+[F] In `s1` the crowd reads at vb4181. In `guest` it takes pass 5537 at
+vb4180, ahead of the 114 sectors for 4/35. All 276 ADXF completions have
+identical tick, status, size and FNV. Shadow comparison of 11,130 sectors
+found zero differences and zero unresolved files. Issue ticks match on
+275/276 requests. The first is submitted at vb125 instead of 126. All 1,294
+observed RNG changes and 26 scene lines coincide. Clip logs are byte-identical.
+`tools/audio_compare.py clips` with `--tol 0` reports 77/77 and maximum shift
+zero, including entry 10970 at vb4911 (index 41) and 7223 at vb5071 (59).
+
+[F] Against emulated CRI, **DIVERSO** on all 107 full hashes, 10/477 RPC
+records, SPU2 accesses, sample positions, six read hashes and the three
+audio files. The music and crowd disc streams still show one-tick shifts
+outside the conflicting passes. [I] The cold tick and the music receipt are
+empirical models of missing work and DTX phase. The probe observes completion
+at the public API, not the instant the drive finishes. This result is limited
+to the tested script, guest file backend, clock and module set.
+
+[F] `g3/unprobed` repeats the native run without the file probe, file
+service or RNG watch. **IDENTICO** to `guest` on all 107 state hashes, 26
+scenes, 477 RPCs, 4,943 SPU2 accesses, 3,857 sample positions, six read hashes
+and the three audio files. Still 77/77 events at zero tolerance.
+
+### 15.3 Real-time runs with the integrated renderer [F]
+
+`g3/fieldGuest` and `fieldService` used `full_match_entrance` with the
+entrance skipped, turbo off, standard modules, RPC and the service enabled,
+all game rewrites and EE continuations, Metal ×2 and headless presentation.
+Both reached vb9000 and exited normally. Speakers off, all six 30-second
+reports per run at 100%, 0 underruns and 0 dropped audio frames.
+
+| CRI | Scene 8 | In-play ticks | RPCs | Declined / busy RPCs | Short slices | Native ENVX calls |
+|---|---:|---:|---:|---:|---:|---:|
+| Native guest timing | 4256 | 1,657 | 522 | 0 / 0 | 3,526 | 1,030,740 |
+| Emulated | 4456 | 2,270 | 520 | 0 / 0 | 3,967 | 1,016,643 |
+
+These runs measure throughput. The deterministic checks in §15.1 and §15.2
+supply the equivalence tests. With turbo and the timed directional input
+of `match_cross_long`, `liveGuest` ended in scene 5/2 and `liveService` in
+scene 9/5 at vb12200. Neither counts as play. The earlier projection loop
+and the headless exit race are described in GS_OFF §14.5.

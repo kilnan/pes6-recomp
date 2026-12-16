@@ -51,6 +51,14 @@ riga (alle chiamate, ai salti all'indietro, al `jr ra`).
 involucri (16:9 di `pes6_camera.cpp`, sonde, HUD) stanno sopra e funzionano invariati. Lista: `all`, un gruppo
 (`camera`) o indirizzi esadecimali (`PES6_REWRITE=12a110,143040`).
 
+`all` includes the six native groups from §56, the moving ball
+forecast in [§57](#57-moving-ball-forecasts-track-a-round-9) and the
+player sort and realtime model limits in
+[§58](#58-player-ordering-and-model-checks-track-a-round-10).
+Use `nativeorder` or `nativemodel` for the individual selections.
+`all,legacy` keeps the earlier 801 entries. See
+[Native game logic](NATIVE_REWRITES.md#selection) for the first six groups.
+
 Una riscrittura riceve un `Guest` (RAM, registri, clock) e restituisce:
 - `Done`: finita, pc = ra;
 - `Declined`: non la gestisce (prima di aver toccato qualcosa), gira l'originale; es. la camera in modo FOV;
@@ -1331,9 +1339,9 @@ is unclear, skip only what cannot be made exact).
 | 2 | 20-60 | w08-w17 | 114 | w10, w11, w13-w16 kept after excluding the culprits; w08, w09, w12, w17 parked |
 | 3 | 60-100 | w18-w29 | 59 | w19, w20, w22, w23, w25-w29 kept after excluding the culprits; w18, w21, w24 parked |
 
-**Parked lots** (`// addWxxRewrites(); // parked` in `rewrite.cpp`): the files compile but are not installed; the full
-match with a human player diverges with each of them further into the match (vb5400-6400), and finding the single
-functions needs more bisection. w21 also stops the game (an `ra` overwritten, probably in `0xBA26B0`).
+**Parked lots at the end of the sweep** (see §49 for the recovered entries). The seven lots compiled
+but each diverged in the human match at vb5400–6400. w21 also stopped the game (an overwritten
+`ra`, probably in `0xBA26B0`).
 
 **Excluded single functions** (commented registrations, reason beside each): `0xC8B2C0`, `0x98F4A0`, `0x98F6C0`,
 `0x98F750` (shared helper with a fixed call site), `0x9F42B0`, `0x9F4DC0`, `0xC8C0A0`, `0x997D60`, `0x9B21E0`, `0xC76890`,
@@ -1359,3 +1367,1448 @@ too. Of the 1054 overlay functions the two samples execute, about 425 are rewrit
 address 0xC01, not the group `c01`, so the run installs nothing and "identical" means nothing. The carrier lots are
 named `cr01`..`cr07` for this reason. Always check that a run's log has `[rewrite] end` lines for what it was meant
 to test.
+
+## 49. Motion decisions, match logic and the parked sweep (15/12)
+
+The switches remain opt-in. The two references here are `wz_default3` (CPU to 62000)
+and `c2_crossref` (human to 32000), with LOGIC and replay skip. Acceptance compares
+both complete files with `cmp`, including the "more" column. Windowed verification is a
+separate test of individual calls. Its stops can change the match timeline (§16).
+
+### Motion and geometry
+
+See [GAME_ANIM_MAP §6](GAME_ANIM_MAP.md#6-running-and-stopping-1512) for the decisions, fields
+and guest continuations in `game_locomotion.cpp`. The table gives measured successful
+comparisons in one window per entry. A zero at 4800 prompted a longer window. Counts include
+matching stops. They do not measure coverage of every branch or completion in native code.
+
+| Group | Address | Window end | Identical calls |
+|---|---|---:|---:|
+| ballturn | AFE670 | 12000 | 106 |
+| turntick | AFF630 | 8600 CPU | 5361 |
+| runstep | AF71E0 | 4800 | 169 |
+| locotick | A99F00 | 4800 | 404 |
+| contactstep | AFCBF0 | 4800 | 1411 |
+| stopaim | 97A6D0 | 4800 | 65 |
+| stoprun | 979270 | 4800 | 650 |
+| startstride | 97BD60 | 4800 | 83 |
+| extseq | B2AD40 | 9500 | 796 |
+| raytri | 12B220 | 9500 | 219217 |
+
+[F] The first turn implementation lost 32 cycles on clip 695. The short check missed it.
+With `turntick` alone the CPU hash first changed at 7950. The CPU window caught call 4149
+at 7925 (8152 cycles against 8120). The commit at B005B8 returns to a backward branch to
+B00408. Restoring that checkpoint fixed the difference. The first transition implementation
+also confused the raw and coarse gaps and the unchanged 198 path. The ten clip ids initially
+declined by `stoprun` now have explicit movement and braking rules.
+
+[F] The long logic list already had nine entries in `game_logic1..3.cpp`. The standing
+tackle AF3230 was in `game_class12.cpp`. All ten were checked by address together.
+The 4800 window compared 10041, 544, 3992, 108648, 24237, 454, 2156, 414 and 440 calls
+for 973EC0, 99DCB0, 930240, BDB8B0, BDB730, 944A50, 208210, 9B4D70 and 99D5E0
+respectively, plus 57 tackles, with zero differences. See GAME_AI §16.17.
+
+### Decision code
+
+The three `game_decide_*.cpp` files replace the old translation units in both CMake lists.
+Each includes the existing implementation once to share its private action and frame helpers.
+Do not also link the included file. The registry calls only the new entry point.
+
+| Group | Address | Decision | Identical calls |
+|---|---|---|---:|
+| ivx | A26180 | Own goal, chaser priority and intervention on the kick line | 373 at 4800 |
+| p2x | 954910 | Build-up priorities and the two passing lanes followed by three sector scans | 11 at 8000 |
+| rmx | AF8870 | Steering and speed limits, clip dispatch and running-turn eligibility | 404 at 4800 |
+
+### Recovering the sweep
+
+[F] Diagnostic snapshot c12 registered the 69 candidates from §48. At 4800, 52 ran,
+with nine differences in 41633 comparisons. Later windows went to 7700 and 32000.
+The 57-address first partition matched all 133 human hashes up to 6700. That
+partition still contained 9A9B30, whose scratch-register failure is enough to exclude it.
+`tools/rewrite_bisect.py c12 ta_example 9A9B30,BBD840 --until 6700` (run with Python 3)
+split a divergent pair. Only BBD840 reproduced the first differing hash at 5750.
+
+In `rewrite.cpp`, each parked lot is filtered by name and address. The individual
+declarations remain in the sweep sources. The comments beside the disabled entries
+record what failed. The catalog points at the filter for the restored entries.
+Its parser recognises fewer registration forms than the runtime. Count the end records
+to measure installation.
+
+| Lot | Excluded addresses | Measured reason |
+|---|---|---|
+| w08 | BD97D0, BD9610, BD99D0 | The first two lost 32 cycles at 4228–4230. BD99D0 had five timing failures in the extended window. |
+| w09 | BD96F0 | Same three early timing failures. |
+| w12 | C12860 | 698 of 701 comparisons differed in timing. |
+| w17 | 992DF0, 9A9B30, B9ECE0 | Timing from 5365, f12/f14 from 5569 and timing from 9895, respectively. |
+| w18 | 967560, B54990 | 23 timing differences from 5494 for 967560. B54990 ran 250 times with the human pad and zero times on CPU. |
+| w21 | None in the corrected set | The old BA26B0 differed in result and stack on 203 of 524 comparisons. |
+| w24 | BBD840 | 905 of 905 comparisons differed, including cycles, results and scratch registers. |
+
+[F] The old non-leaf entries in w21 saved registers below SP but left SP unchanged for
+callees. The replacements in `Restart` move SP before dispatch. At 8000, BA26B0 matched
+524/524, A502C0 41/41 and C32210 3737/3737. The other two entries reuse the original lot.
+[I] Reuse of that part of the stack by a callee explains the lost return address in §48.
+
+### Match checks
+
+[F] c11 with `PES6_REWRITE=all` matched both references with 632 end records. c17 matched
+both with the 82 candidates but B54990 had no CPU calls. The final c19 selection has ten new
+entries, ten existing entries tested by address, three revised decisions and 58 of the 69
+sweep entries. Of the 58, 55 use their original functions and three use the corrected w21
+frames. Ten entries stay excluded for differences and one for missing coverage.
+
+Use the following value for `PES6_REWRITE` to test the 81 together. For the short human
+window also set `PES6_REWRITE_VERIFY` to the same value and `PES6_REWRITE_VERIFY_WINDOW=1`.
+
+```
+ballturn,runstep,locotick,contactstep,stopaim,stoprun,startstride,raytri,extseq,turntick,ivx,rmx,p2x,af3230,973ec0,99dcb0,930240,bdb8b0,bdb730,944a50,208210,9b4d70,99d5e0,w08,w09,w12,w17,w18,w21,w24
+```
+
+[F] All four c19 matches passed byte comparisons of `statehash.txt` and `scenes.txt`.
+All 81 had calls and rewrites on each pad. The counters below cover those 81 and agree
+per address between the two selections. No call was declined.
+
+| Pad | 81 only | `all` | Hashes / scenes | Calls | Rewritten | Gate | Resumed |
+|---|---|---|---:|---:|---:|---:|---:|
+| Human | IDENTICO | IDENTICO | 639 / 26 | 21928359 | 21899827 | 290 | 28242 |
+| CPU | IDENTICO | IDENTICO | 1239 / 35 | 40781225 | 40726452 | 551 | 54222 |
+
+With `all`, the 690 end records cover 689 addresses. The existing `game_c01.cpp` and
+`game_h4.cpp` both register 9E1C90. The latter handles the calls in these matches. This
+duplicate lies outside the 81.
+
+Use `tools/rewrite_audit.py` to repeat the two file checks, validate the end records
+and report calls per function. It rejects a missing address, zero calls or zero rewrites
+on either pad. The optional `--all` compares the same addresses in the registry runs.
+
+```sh
+python3 tools/rewrite_audit.py ta19_groupsh ta19_groupsc --expect 81 --all ta19_allh ta19_allc
+```
+
+## 50. Clip movement and the remaining sequence checks (15/12)
+
+[F] All eleven heavy-logic entries from PORT_PLAN §4.1 and the Track A brief were in c19.
+The game-logic candidate in PORT_STATUS §8.2 is `936BC0`. The other entries are graphics,
+audio, vblank polling or shared library primitives. `motionkeys` samples direction and
+speed, handles the clip's steering mode and applies the speed window (GAME_ANIM_MAP §7).
+The first draft missed the backward jumps at `937134` and `937144`.
+
+The second sweep revisited the ten differential failures from §49. The correction sites
+below are EE branch addresses unless the row gives registers.
+
+| Address | Correction [F] |
+|---|---|
+| `BD9610` | Rejection checkpoints at `BD9644`, `BD965C` |
+| `BD96F0` | Rejection checkpoints at `BD9724`, `BD9738`, `BD974C` |
+| `BD97D0` | Rejection checkpoints at `BD9804`, `BD9818` |
+| `BD99D0` | Rejection checkpoints at `BD9A04`, `BD9A1C` |
+| `C12860` | Checkpoint at `C12888` on the second kind-table probe |
+| `992DF0` | Re-entry at `992ED0` after a miss outside the final central strip |
+| `9A9B30` | Leave origin Y in f12 and origin X in f14 |
+| `B9ECE0` | Checkpoint at `B9EDB8` after choosing the 512-unit bound |
+| `967560` | Checkpoint at `967674` after the failed class-27 tests and exact vertical speed limit of 3008.0 (`0x453C0000`) |
+| `BBD840` | Lower band checkpoints at `BBD984` and `BBD98C`, after the conditional store |
+
+The four sequence predicates share their frame and rejection code in `game_sequence_checks.cpp`.
+`game_match_metrics.cpp` reuses the tetrahedron arithmetic from `game_w17.cpp` and fills the two
+scratch registers in its wrapper. CMake compiles `game_h1.cpp` through `game_motion_keys.cpp` and
+`game_w17.cpp` through `game_match_metrics.cpp`, once each.
+
+[F] d03 matched the human and CPU references byte for byte with `motionkeys,sequencechecks,matchmetrics`.
+The human run matched 639 hashes and 26 scene records. The CPU run matched 1239 hashes and 35 scene
+records. The table counts calls from those runs and physical C++ lines of the function-specific
+implementation, including the motion sampler's helpers. The two sequence probes share their 22 lines
+and use a common frame helper. The tetrahedron wrapper also reuses 73 lines from w17.
+
+| Address | CPU calls | Human calls | Identical window checks | C++ lines | Coverage |
+|---|---:|---:|---:|---:|---|
+| `936BC0` | 466547 | 235011 | 4051 | 282 | Both pads |
+| `967560` | 132312 | 73287 | 10050 | 47 | Both pads |
+| `992DF0` | 66911 | 37875 | 6235 | 41 | Both pads |
+| `9A9B30` | 4303 | 2113 | 63 | 14 | Both pads |
+| `B9ECE0` | 992 | 460 | 143 | 67 | Both pads |
+| `BBD840` | 6069 | 4676 | 1778 | 60 | Both pads |
+| `BD9610` | 56703 | 29353 | 6125 | 22 | Both pads |
+| `BD96F0` | 54894 | 27824 | 5859 | 24 | Both pads |
+| `BD97D0` | 54894 | 27824 | 5855 | 19 | Both pads |
+| `BD99D0` | 0 | 724 | 128 | 22 | Human only, disabled in d05 |
+| `C12860` | 27085 | 14399 | 1616 | 36 | Both pads |
+
+[F] The active entries have 41775 identical window checks, with 22652 whole-RAM checks and
+2277 matching stops. The windowed runs are `g2a_d00_motionv` at 4800, `g2a_d02_sweeplatev`
+at 10500 and `g2a_d04_classv` at 8000. Only d04 supplies the `967560` result. In d02 that
+entry had 110 scratch differences from the incorrectly transcribed limit of 3000.0.
+
+[F] The repeat on d05 at 4800 gave 8164 identical checks across six entries. The longer
+windows above reach the other four entries.
+
+[F] `PES6_REWRITE=all` in `pes6_headless_d05` matched both reference files on each pad in
+`g2a_d05_allc` (1239 hashes, 35 scene records) and `g2a_d05_allh` (639 hashes, 26 scene
+records). The ten active entries have the same call and rewrite counts as in the selected
+d03 runs. `all` installed 700 registrations for 699 distinct addresses, including the
+pre-existing duplicate at `9E1C90`.
+
+For differential coverage append `--windows` followed by run names. A specification such
+as `ta14_diagv=AFF630` limits a window to specific hexadecimal addresses, separated by
+commas. Use this for mixed diagnostic builds, so each function is checked only against
+windows of the version being tested. The tool rejects any difference for a selected
+address, requires a positive comparison count across the windows for each address and
+reports the largest successful sample for each.
+
+[F] The combined c19 human window at 4800 (`ta19_finalv`) took 2557 s. It matched
+188148/188148 comparisons for 65 addresses. Fifteen had no calls and C10410 had all eight
+calls gated. The longer windows covered these 16, including 6013 matches for C10410.
+Use a 3600 s timeout for this selection. The short window alone cannot establish coverage.
+
+[F] Taking the largest successful sample per address across the group checks and this
+combined check gives 437772 identical comparisons, 222810 with whole RAM. The 8987 matching
+stops include all 547 for 99DCB0 and both for BC6E90. For 12B220 the memory check covers the stack and optional outputs
+in t1–t3, with whole RAM on one call in 32 (6851 of 219217). The six entries with guest tails
+are AFF630, A99F00, AFCBF0, 97A6D0, 979270 and B2AD40. Their counters include calls that
+finish in the original code through `continueInOriginal`.
+
+## 51. Match managers and high self time in open play (15/12, Track A round 3)
+
+### Choosing the functions
+
+[F] `tools/rewrite_rank.py` reads the same active GameThread stacks as PORT_STATUS §8.
+It attributes a leaf once and counts each distinct caller once per stack, including
+host work below a guest call. The clean log supplies slot order. The d05 registry
+excludes already installed functions absent from the older catalog. Reproduce the
+frozen ordering from the project root with
+
+```sh
+p=work/codex
+for order in self inclusive; do
+  python3 -B tools/rewrite_rank.py "$p/prof/clean/sample.txt" \
+    --log "$p/prof/clean/log" --catalog "$p/g3a/before.tsv" \
+    --registry work/portcheck-rewrite/runs/g2a_d05_allh/rewrite.txt --order "$order"
+done
+```
+
+[F] The initial tables are `work/codex/g3a/self.tsv` and `inclusive.tsv`.
+There are 526 candidates (343 game, 113 main and 70 training_free), 96 seen
+only as callers. [I] The filter uses the match overlays, resident code ranges,
+individual camera and animation helpers and the function names. The role of an
+anonymous address remains provisional. Packet construction, texture cache, SDK
+and transfer code, CRI and file handling are outside the selection.
+
+[F] `game_match_steps.cpp` links the main match tick to running play and the
+referee, and covers the match actor task, keeper dispatch and three HUD paths.
+`C8ADB0` preserves the component's indirect call. `C90B10` re-reads the request
+bits after each handler. `C85480` updates two indicators per record for eight
+records. The original guest call sites and scheduling points remain in place.
+`game_chaser_pair.cpp` handles both loose and owned balls. `game_player_samples.cpp`
+covers player and ball queries, the animation clock, locomotion, contact tests,
+keeper positioning, defensive lines, formation changes and event tracking.
+See GAME_AI §16.18 and GAME_ANIM_MAP §8.
+
+[F] Two previously excluded entries have new implementations. `9B6B90` keeps
+the branches back to `9B6BAC`. `997D60` retains both backward branches and
+the full vector move. The first `282F80` window differed on six of 437 checks
+by 32 cycles each. Branches at `283330` and `283364` both require a checkpoint
+on return to the actor loop at `2832F0`. The corrected window matches all 437.
+
+[F] `1F8860` remains disabled. Its stage-8 implementation in e01 matched the
+two complete reference matches in the first selection. All 550 differential
+comparisons were matching stops. On the human pad 27785 calls yielded 27749
+resumptions and 36 declines, with zero completed calls. The CPU pad had six
+completions in 54820 calls. Its 2545 inclusive clean samples overlap the match
+tick and other work already covered by inner functions.
+
+### Verification
+
+[F] All checks use the private headless build, LOGIC, replay skip and copied
+test cards. The intermediate `all` pairs e01, e02 and e05 matched both references
+with 708, 714 and 718 registrations respectively. The first two still included
+the experimental scene entry. The final selection and `all` each use the same
+snapshot as the live sample. Calls and completed rewrites are separate because
+a call can hand control back to the EE scheduler.
+
+[F] `pes6_headless_e11`, both the 22 selected groups and the full registry,
+gave **IDENTICO** with byte comparisons of `statehash.txt` and `scenes.txt`.
+The CPU match against `wz_default3` ended at vb62000 (1239 hashes, 35 scenes).
+The human match against `c2_crossref` ended at vb32000 (639 hashes, 26 scenes).
+`tools/rewrite_audit.py` found equal per-address counters for the selected and
+full runs. Of 15433317 CPU and 8615245 human calls to the 26 entries, 15353974
+and 8571535 completed in the rewrites. The remaining calls resumed in guest
+code. Each entry completed on both pads.
+
+[F] The installed count rose from 699 to **725 distinct PCs**. The two logs
+each contain 726 registrations, including the existing duplicate at `9E1C90`.
+The catalog covers 690 active entries (664 before), with 42 excluded and one
+parked. The 35 other installed PCs remain outside the coverage numerator.
+Of the 26 additions, 24 are new and two replace excluded implementations.
+
+[F] The human vb4800 differential checks use `PES6_REWRITE_VERIFY_WINDOW=1`.
+One successful window per PC, taking the larger count when nested checks
+overlap, gives 206365 identical comparisons, 134694 with whole RAM. The 5206
+matching stops include all comparisons for `9E1DC0` and `984E90`. Individual
+branches outside these runs remain unverified. Run IDs and window choices
+are in `work/codex/g3a/audit.txt`.
+
+The table sorts by clean self samples. Inclusive samples count active stacks
+including work in the runtime and overlap across rows. The C++ column counts
+physical lines from the first function-specific declaration to the end of the
+wrapper, excluding shared frame helpers and registration.
+
+| PC | Function | Clean self / incl. | Final self / incl. | CPU calls / done | Human calls / done | Identical | Stops | C++ lines |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `A99360` | `Pes6Player_UpdateSquadEnergy` | 31 / 36 | 6 / 9 | 1517930/1517927 | 826919/826919 | 17162 | 0 | 72 |
+| `988E10` | `Pes6Ai_UpdateChaserPair` | 30 / 106 | 2 / 9 | 52309/52308 | 26600/26600 | 448 | 90 | 564 |
+| `93CD10` | `Pes6Anim_GetBallContactKey` | 28 / 28 | 1 / 1 | 136673/136673 | 104605/104605 | 2406 | 0 | 202 |
+| `A14EC0` | `Pes6Ball_CachedInterceptValid` | 25 / 31 | 4 / 8 | 500800/500799 | 298853/298853 | 5631 | 0 | 112 |
+| `282F80` | `Pes6Ball_ScanPlayerContacts` | 23 / 146 | 8 / 91 | 51363/51354 | 26272/26267 | 437 | 199 | 179 |
+| `97C490` | `Pes6Player_SteerLocomotion` | 22 / 183 | 7 / 112 | 298116/298060 | 139504/139477 | 1944 | 1041 | 337 |
+| `99F490` | `Pes6Match_UpdateFootstepEffects` | 19 / 31 | 10 / 19 | 54263/54243 | 27564/27547 | 540 | 58 | 323 |
+| `906220` | `Pes6Ai_UpdateDefensiveLine` | 19 / 23 | 0 / 0 | 26202/26197 | 13359/13354 | 206 | 0 | 396 |
+| `209830` | `Pes6Anim_AdvanceMotionFrame` | 18 / 23 | 7 / 11 | 1204945/1204945 | 612257/612257 | 10051 | 0 | 71 |
+| `B0FA80` | `Pes6Player_TestBallControlObstruction` | 18 / 22 | 14 / 17 | 55099/55099 | 36976/36976 | 660 | 0 | 282 |
+| `288670` | `Pes6Player_RatingAboveThreshold` | 18 / 18 | 5 / 6 | 2923414/2923414 | 1662488/1662488 | 41468 | 0 | 20 |
+| `C1E010` | `Pes6Keeper_Position` | 16 / 98 | 5 / 44 | 58325/58318 | 34506/34502 | 816 | 189 | 363 |
+| `997D60` | `Pes6Player_GetControlStatus` | 15 / 17 | 4 / 5 | 578066/578063 | 316910/316909 | 7110 | 0 | 41 |
+| `984E90` | `Pes6Ai_UpdateStrategies` | 14 / 75 | 2 / 5 | 52291/48894 | 26588/25315 | 429 | 429 | 149 |
+| `290C00` | `Pes6Ai_ApplyFormationAssignments` | 14 / 15 | 0 / 1 | 104590/104487 | 53182/53129 | 118 | 0 | 58 |
+| `2AE670` | `Pes6Anim_FramesToTicks` | 14 / 14 | 4 / 5 | 2905294/2905294 | 1867571/1867571 | 32516 | 0 | 18 |
+| `270530` | `Pes6Player_GetMatchPosition` | 13 / 13 | 5 / 5 | 3342227/3342218 | 1735379/1735373 | 65079 | 0 | 20 |
+| `2BD8C0` | `Pes6Match_UpdateEventTrackers` | 6 / 118 | 0 / 73 | 53496/53457 | 27253/27230 | 531 | 189 | 26 |
+| `9CD440` | `Pes6Keeper_DispatchAction` | 5 / 109 | 1 / 53 | 72305/72248 | 41388/41327 | 815 | 197 | 43 |
+| `9E1DC0` | `Pes6Match_UpdateOpenPlay` | 4 / 2651 | 1 / 920 | 34987/5176 | 19565/2115 | 97 | 97 | 34 |
+| `9B6B90` | `Pes6Referee_Arbitrate` | 4 / 66 | 1 / 32 | 34987/34955 | 19565/19554 | 408 | 0 | 24 |
+| `271BA0` | `Pes6Match_Tick` | 3 / 2342 | 4 / 711 | 54357/8683 | 27609/2875 | 544 | 538 | 79 |
+| `C90B10` | `Pes6Hud_ServiceRadarRequests` | 3 / 135 | 1 / 28 | 54750/54749 | 27752/27750 | 548 | 462 | 37 |
+| `C8ADB0` | `Pes6Hud_UpdateComponent` | 2 / 526 | 3 / 101 | 1151294/1151254 | 583590/583585 | 11727 | 893 | 13 |
+| `C85480` | `Pes6Hud_UpdateIndicators` | 2 / 76 | 2 / 12 | 53884/53878 | 27393/27393 | 543 | 93 | 78 |
+| `27AA10` | `Pes6Anim_UpdateMatchActorsTask` | 1 / 340 | 0 / 299 | 61350/61281 | 31597/31564 | 4131 | 731 | 22 |
+
+### Live sample and the coverage denominator
+
+[F] One live headless run of `work/binsnap/pes6_headless_e11`, with sibling
+call optimization disabled only for `rewrite.cpp` to preserve `slot<N>`.
+The environment matches PORT_STATUS §8's frozen `prof/clean/env` except for
+the path to the copied test card. Human `match_cross_long.txt` against basic,
+50 Hz, headless present, speakers off, exit at vb13500 in 235 s. The audio
+report at 210 s shows 100% real time, zero underruns and zero dropped frames.
+Sampling started 20 s after the scene-8 transition and lasted 60 s at nominal
+1 ms intervals, roughly vb9345–12345. There was no scene change in that window.
+
+[F] The following rows use PORT_STATUS §8 definitions. Guest means active
+GameThread leaves in recompiled EE or C++ rewrite code. Inclusive counts one
+stack with any active catalog PC, even on a return to the original. The
+middle column reclassifies the **same e11 sample** using the d05 catalog.
+
+| Scope and attribution | Clean, 584 active | e11 with d05 catalog, 664 | e11, 690 active |
+|---|---:|---:|---:|
+| Guest self | 2664/13657 (19.51%) | 1267/7258 (17.46%) | 1364/7258 (18.79%) |
+| Guest inclusive | 6938/13657 (50.80%) | 3089/7258 (42.56%) | 3109/7258 (42.84%) |
+| Recompiled EE self | 89/10843 (0.82%) | 57/5899 (0.97%) | 61/5899 (1.03%) |
+| Recompiled EE inclusive | 4183/10843 (38.58%) | 1750/5899 (29.67%) | 1767/5899 (29.95%) |
+| Under guest including runtime, inclusive | 8714/24688 (35.30%) | 3838/13259 (28.95%) | 3859/13259 (29.10%) |
+
+[F] The additional logic-only estimate restricts the guest leaf to the same
+filter used to choose candidates, applied to installed and uninstalled PCs
+alike. The inclusive numerator still accepts any active PC on its stack.
+
+| Logic leaves only | Clean | e11 with d05 catalog | e11 |
+|---|---:|---:|---:|
+| Self | 2142/4337 (49.39%) | 1048/2047 (51.20%) | 1145/2047 (55.94%) |
+| Inclusive | 4175/4337 (96.26%) | 1931/2047 (94.33%) | 1950/2047 (95.26%) |
+
+[F] On the same e11 trace, the 26 entries add 97 guest self samples
+(+1.34 percentage points) and 20 newly covered guest stacks (+0.28 points).
+The union of their inclusive guest stacks is 1433, of which 1413 already
+have a d05 PC. Within logic alone the added coverage is 97 self and 19
+inclusive samples (+4.74 and +0.93 points). Zero samples for a PC such as
+`906220` in the final column of the function table can coexist with thousands
+of completed calls in the deterministic runs.
+
+[F] Across the two live runs the logic self share rose 6.55 points and
+logic inclusive fell 1.00 point. The full guest shares fell 0.71 and 7.97
+points respectively. The two frame-wait PCs `13E310` and `14AAA0` account
+for 3220/13657 (23.58%) of clean guest self and 2576/7258 (35.49%) on e11.
+Clean predates d05. Scene 8 started at vb8705 in clean and vb8345 on e11,
+with 3916/4574 and 3998/4590 ticks in play across the two runs. [I] The
+larger frame-wait share dilutes whole-guest coverage. This pair of live
+samples cannot establish a frame-time change caused by the rewrites.
+
+Reproduce the percentages from the saved samples with
+
+```sh
+p=work/codex
+report_rewrite_coverage() {
+  python3 -B tools/port_sample.py "$1/sample.txt" --log "$1/log" --catalog "$2"
+  python3 -B tools/rewrite_rank.py "$1/sample.txt" --log "$1/log" --catalog "$2" \
+    --logic-coverage > /dev/null
+}
+report_rewrite_coverage "$p/prof/clean" "$p/prof/catalog2.tsv"
+report_rewrite_coverage "$p/g3a/profile" "$p/g3a/before.tsv"
+report_rewrite_coverage "$p/g3a/profile" docs/rewrite_catalog.tsv
+```
+
+[F] The e11 lists in `work/codex/g3a/after-self.tsv` and `after-inclusive.tsv`
+start with `AEA150` (20 self), `AAE520` (19), `A1DB30` (16), and, by inclusive
+time after the excluded scene entry, `93FE50` (171), `A46AB0` (141) and
+`A02250` (104). `BA74A0` and `A813A0` remain large candidates from clean.
+
+## 52. Open-play decisions and replay poses (15/12, Track A round 4)
+
+### Catalog and selection
+
+[F] The old e11 catalog had 690 active addresses. The e11 log had 726
+registrations at 725 addresses. `9E1C90` has two names. The harvester
+now reads designated fields, `game::fn` constants, paired draw heads,
+`.inc` registrations, `PrimElement_` and `adxstm` names. It distinguishes
+a discarded descriptor from one passed to `add`. This recovers **35**
+active addresses and identifies `C549E0` as excluded. With an all log,
+`python3 -B tools/harvest_rewrite_names.py --check-log PATH` checks
+each address, overlay and chosen name against the registry before writing.
+The 19 training_free entries now carry their actual module name.
+
+[F] The same e11 sample goes from 1145 to 1175 self and 1950 to 1962
+inclusive out of 2047 logic leaves solely from correcting the catalog.
+The two e11 lists in `work/codex/g4a` match round 3's final rankings byte
+for byte. The clean and e11 lists contain 500 and 436 uninstalled candidates.
+They use `tools/rewrite_rank.py` and the filters from §51. The new active
+addresses accounted for 177 self samples on e11 and appeared on 496 logic
+stacks, only 45 of which lacked an already active ancestor or child.
+
+### What runs in C++
+
+[F] `game_play_decisions.cpp` uses the existing opt-in rewrite framework.
+Seven functions implement the full decision or pose algorithm. Ten have
+explicit translated continuations. All preserve guest call sites, stack
+saves and scheduler exits. See GAME_AI §16.19 and GAME_ANIM_MAP §9.
+
+| PC | Group | Native work and remaining paths |
+|---|---|---|
+| AEA150 | slidegate | Rival, slide angle, speed, difficulty, paired approach. Contact from AEA59C. |
+| AAE520 | meetsteer | Meeting direction, speed, height, rival and approach. Clip choice from AAE9C4. |
+| A1DB30 | reassign | Role and trajectory checks. Assignment changes from A1DF80. |
+| A2C060 | chasechange | Rival and early class changes. Later zone checks from A2C514. |
+| B00DF0 | receivegate | Reception and initial trap decisions. Final contact from B01160. |
+| 2802C0 | contactreach | Height, reach and deflection dispatch. Remaining contact from 280894. |
+| A02250 | changeaction | Live action table, initial decisions and selected commits. Other cases resume after the first handler or decline before entry. |
+| B17570 | loosecontrol | Complete loose-ball control decision. |
+| 90AD50 | freerunmode | Complete free-run selector in training_free. |
+| C6ACA0 | goalsweep | Sweep 128 points near the goal. Re-evaluate the first possible hit at C6AE08 in EE before any response. |
+| A18050 | controlpriority | Cached priority, rival choice and phase delays. Overtaking from A18294 and final prediction from A18A84. |
+| A35BF0 | presstick | Challenge input and pair update. Remaining actions from A35DFC. |
+| 131B90 | poseblend | Full linked-list blend. |
+| A0FC40 | runtransition | Full locomotion transition test. |
+| 93FE50 | poseplayer | Full reconstruction of a replay player's pose. |
+| BE9C30 | restartlevel | Full second-level restart dispatch. |
+| 940600 | posechain | Full linked transition reconstruction. |
+
+[F] `A46AB0` remains excluded. Class 27 matched 52 out of 52 checks,
+all at stops. Every call resumed in the experimental f11 matches, 8958
+on human and 10749 on CPU. As for `1F8860` in §51, neither a matching
+stop nor an inclusive sample demonstrates a completed call.
+
+### Checks
+
+[F] The three pose entries and restart dispatcher (f03) matched both references. The f05 all
+pair diverged at human vb8100 and CPU vb8700. Extending the window to
+11300 exposed a spurious angle call in `AEA150` from vb7165. The comparison
+is against 384 squared, inclusive. The corrected slide and steering pair
+matched 3730 and 2875 checks. The short windows also caught a reversed
+branch at `A1DC20` and a height coefficient of -336 instead of -360
+in `2802C0`. The corrected f11 all pair matched both references with
+744 registrations, including the subsequently excluded class 27 entry.
+
+[F] The final snapshot `pes6_headless_f14` preserves the dispatcher's stack
+frame with `-fno-optimize-sibling-calls` on `rewrite.cpp` only. Both selections
+ran on this exact binary, LOGIC with replay skip. Each comparison used
+`cmp` on the complete hash and scene files, including the `more` column.
+
+| Pad and reference | Hashes / scenes | New 17 | All | New calls / completed in each run |
+|---|---:|---|---|---:|
+| Human, c2_crossref | 639 / 26 | IDENTICO | IDENTICO | 438041 / 428116 |
+| CPU, wz_default3 | 1239 / 35 | IDENTICO | IDENTICO | 741829 / 727518 |
+
+[F] Each all run ended with 743 records and **742 distinct active PCs**,
+all in the catalog. Of the 743 slots, 730 were called on human and 731
+on CPU. Each new PC completed calls on both pads. Completion can include
+an EE continuation. The combined f14 window through vb4800 matched 7791
+calls. Separate f14 windows through vb7400 covered both replay managers.
+Taking the largest successful window per final implementation across
+the round gives 15037 whole-RAM comparisons, 2161 matching stops and zero
+differences. See `work/codex/g4a/audit.txt` for the windows and
+`work/codex/g4a/table.md` for the per-function results.
+
+### Live sample
+
+[F] One macOS sample on f14, `match_cross_long.txt`, basic opponent, 50 Hz,
+headless presentation and silent speakers. The saved clean settings differ
+only in the copied card path. Scene 8 began at vb8441. Sampling began 20 s
+later and lasted 60 s at a nominal 1 ms interval with no scene change.
+There were 28365 active CPU samples, 20495 on GameThread. Audio reached
+210 s at 100% with no underruns or drops.
+
+[F] The sample finished and the game reached vb13500. All 743 end records
+were written. **The profiling process then aborted** (SIGABRT, return -6).
+The macOS report for that PID shows a mutex failure on the main thread in
+`FastRenderer::encodePresentHi` through `Present` and
+`GS::latchHostPresentationFrame`. The profiling script's clean-exit assertion
+failed. The saved call tree, log bounds, registry and scene checks passed
+independently. Track B had already recorded an exit failure at that site.
+[I] This is consistent with a renderer shutdown problem. The cause remains
+open. No second sample was taken.
+
+[F] PORT_STATUS §8 counts each active GameThread stack once, including
+translated continuations at registered PCs. Logic uses the §51 filter.
+Clean uses its historical `prof/catalog2.tsv` (584 PCs). The direct
+round-to-round comparison uses e11 with the recovered 725-PC catalog.
+The two f14 columns use the **same trace**.
+
+| Measure | Clean | e11, 725 | f14, 725 | f14, 742 |
+|---|---:|---:|---:|---:|
+| Logic self | 2142/4337 (49.39%) | 1175/2047 (57.40%) | 2207/3484 (63.35%) | 2313/3484 (66.39%) |
+| Logic inclusive | 4175/4337 (96.26%) | 1962/2047 (95.85%) | 3434/3484 (98.56%) | 3446/3484 (98.91%) |
+| Guest self | 2664/13657 (19.51%) | 1460/7258 (20.12%) | 2789/10586 (26.35%) | 2895/10586 (27.35%) |
+| Guest inclusive | 6938/13657 (50.80%) | 3765/7258 (51.87%) | 6356/10586 (60.04%) | 6368/10586 (60.15%) |
+| EE self | 89/10843 (0.82%) | 101/5899 (1.71%) | 160/7902 (2.02%) | 213/7902 (2.70%) |
+| EE inclusive | 4183/10843 (38.58%) | 2406/5899 (40.79%) | 3675/7902 (46.51%) | 3684/7902 (46.62%) |
+| Under guest incl. runtime | 8714/24688 (35.30%) | 5523/13259 (41.65%) | 10030/20146 (49.79%) | 10044/20146 (49.86%) |
+
+[F] Across e11 and f14, logic self rose 8.99 points and inclusive rose
+3.06 points. Restricting the self numerator to attributed C++ leaves
+(including rewrite helpers) gives 1127/2047 (55.06%) and 2218/3484
+(63.66%). On f14 the 17 PCs account for 106 self samples, split equally
+between C++ and translated EE. They appear in 287 logic stacks. Only 12
+lack an older active PC. Their same-trace contribution is 3.04 points
+self and 0.34 points inclusive, calculated before rounding. The two
+frame waits went from 2576/7258 to 2495/10586 guest self samples.
+[I] Different play sequences and frame waits affect the live comparison.
+These percentages measure coverage and do not establish a speedup.
+
+[F] The final lists `work/codex/g4a/after-{self,inclusive}.tsv` have 422
+remaining candidates. `999150` and `937180` lead by self (25 and 24).
+After the excluded scene entry, `A813A0` and `27DA80` lead by inclusive
+samples (131 and 78). For the partial functions already installed,
+`A2C060` and `A1DB30` retain 19 and 12 translated self samples.
+
+Reproduce the two f14 columns from the repository root with
+
+```sh
+d=work/codex/g4a
+for catalog in "$d/before.tsv" "$d/final.tsv"; do
+  python3 -B tools/port_sample.py "$d/profile/sample.txt" --log "$d/profile/log" --catalog "$catalog"
+  python3 -B tools/rewrite_rank.py "$d/profile/sample.txt" --log "$d/profile/log" --catalog "$catalog" \
+    --logic-coverage > /dev/null
+done
+```
+
+## 53. Player control, keeper, motion and HUD (15/12, Track A round 5)
+
+### Selection and code
+
+[F] The starting catalog matches §52's f14 catalog. With those 742 active
+addresses, `tools/rewrite_rank.py` leaves 485 candidates on clean and 422
+on f14. Both f14 orders match the previous final lists byte for byte.
+`work/codex/g5a/{clean,f14}-{self,inclusive}.tsv` keeps these rankings.
+The 27 additions include all top 20 by f14 self. They account for 300
+self samples and occur on 545 of 3484 logic stacks on f14. Only **one**
+of those stacks had no previously active PC. Inclusive coverage already
+had little room to grow. [I] The visibility setup at `20E3A0` belongs
+with rendering. It stays in the unchanged §51 filter for comparisons.
+
+[F] `game_control.cpp` includes the previous `game_play_decisions.cpp`
+so the two share its private frame and player accessors. CMake compiles
+the combined unit once. The existing opt-in selectors apply. Explicit
+`continueInOriginal` calls flush the frame and set the PC before testing
+for one of the new C++ continuations. A scheduler resume still goes
+through normal guest dispatch. Other labels keep their previous path.
+See GAME_AI §16.20 and GAME_ANIM_MAP §10 for fields and decisions.
+
+| PC | Selector | Work in C++ and remaining EE paths |
+|---|---|---|
+| 999150 | switchpads | L1 and automatic switching. Candidate searches at 999B94, 99A07C and 99A3E4. |
+| 937180 | actionmotion | Turn, step and release rules. 159 special ids decline, clip 934 can resume at 93B218. |
+| 908560 | runlevel | Initial off-ball run checks. Role-specific tuning at 9086A4. |
+| C552F0 | keeperpoint | Keeper position, depth and width. |
+| 2DCA30 | replayflag | Read the replay flag. |
+| 9DA300 | keepermode | Keeper reference and modes 21–25. |
+| A11DD0 | headingturn | Turn clip, rate and mirror choice. |
+| BA74A0 | refmove | Referee tracking and movement. Six EE paths for steering and gestures. |
+| B13270 | trapstart | Trap eligibility. Search at B135F0. |
+| 2794B0 | lookangle | Bone-local target direction and angle. |
+| A14020 | approachready | Arrival checks, point clamp and flag. Further checks at A14650. |
+| 207BE0 | clipclock | Reset or wrap the clip clock. |
+| 270630 | attention | Player target modes, countdowns and team scans. |
+| C7F590 | hudfive | Component 5 visibility, variant and fade. |
+| BC44F0 | endzones | Side, end zones and score. Outcomes at BC46F8. |
+| A315B0 | chasepoint | Adjust and constrain the intercept point. |
+| C788B0 | hudsix | Component 6 transitions, timer and opacity. |
+| 130970 | clipclock | Read paired XYZ tracks. |
+| 27D0B0 | bonepoint | Bone or auxiliary node to world coordinates. |
+| B0B6B0 | motioncontact | Contact geometry. Motion-specific checks at B0B8F8. |
+| 1A5F20 | clipbank | Resolve the loaded animation bank. |
+| 27DA80 | ballresponse | Select response. Contact solution at 27DE7C. |
+| 97CD90 | resetmove | Reset the movement class. |
+| C877A0 | hudrequests | Consume and dispatch match HUD requests in order. |
+| C76CF0 | cursorrow | Publish the current cursor and player pointers. |
+| C20600 | keepermove | Dispatch keeper locomotion and test both headings. |
+| 1A3C90 | viewangles | Camera callback, pitch clamp and yaw. |
+| 979270 | stoprun | Existing entry. Finish all 20 previously delegated exits. |
+| A1DB30 | reassign | Existing entry. Extend A1DF80 up to A1E150, A1E364 or A1E968. |
+| A2C060 | chasechange | Existing entry. Extend A2C514 through the checks before A2C830. |
+
+[F] Of the 27 additions, 18 have no explicit EE continuation and nine
+are partial. Four replace previous exclusions (`C20600`, `C76CF0`, `97CD90`,
+`A11DD0`). The earlier `1F8860` exclusion stands. Receiver `A813A0`
+matched 118 scheduler stops in the window but completed **zero** of 6024
+CPU and 4184 human calls on g08. Its registration stays commented out.
+
+### Verification
+
+[F] Intermediate all runs g02, g08 and g15 matched both references.
+The g15 window caught four scratch-register differences at vb4722–4726
+in `A14020`. Restoring the phase 5 base in `a0` gave 184/184 in g17.
+Static checks matched all 217 call sites and targets of `C877A0`, 34 of
+`C552F0`, 21 of `9DA300` and the 20 explicit exits of `979270`.
+Dynamic branch coverage depends on the match.
+
+[F] `pes6_headless_g25` preserves the dispatcher's stack frame with
+`-fno-optimize-sibling-calls` on `rewrite.cpp` only. All four final match
+runs used this binary with LOGIC and replay skip. Each comparison used
+`cmp` on the full statehash and scene files, including the `more` field.
+The selected set comprises 29 groups at 30 PCs (`clipclock` has two).
+
+| Pad and reference | Hashes / scenes | Selected | All | Selected calls / completed in each |
+|---|---:|---|---|---:|
+| Human, c2_crossref | 639 / 26 | IDENTICO | IDENTICO | 8516162 / 8512442 |
+| CPU, wz_default3 | 1239 / 35 | IDENTICO | IDENTICO | 16436179 / 16431367 |
+
+[F] For each selected address all call counters match between modes.
+Every selected function completed calls on both pads. A completion may
+include an EE continuation. The two all logs and catalog agree on **769
+active addresses** in 770 slots. Only `9E1C90` is registered twice.
+757 slots were called on human and 758 on CPU. The generated catalog
+describes the entry files. For the extended paths see the table above
+and `function_names.tsv`.
+
+[F] The combined g25 verification window to vb4800 matched 144112/144112
+comparisons, 27016 on whole RAM, including 1780 matching scheduler stops.
+Taking one largest successful window per final implementation across
+the round gives 148912 identical comparisons (28489 whole RAM, 1782
+matching stops) and zero differences. The counts overlap between the
+two summaries. The differential windows compare individual calls.
+Running both paths can change the window's overall hash sequence. The
+full match checks above run without the verifier. See
+`work/codex/g5a/audit.txt` for the windows and `work/codex/g5a/table.md`
+for each function's sampled time and match counters.
+
+### Live sample
+
+[F] One macOS `sample` on g25 with `match_cross_long.txt`, basic opponent,
+50 Hz and headless presentation, speakers off. Only the copied card path
+differs from the saved clean settings. The match entered scene 8 at
+vb9840. Sampling began 20 s later at a nominal 1 ms interval. There was
+no change of scene. The log reaches 210 s of audio at 100%, no underruns
+or drops. The call tree contains 27498 active samples, 19080 on GameThread.
+
+[F] **The profile process aborted during shutdown** at the vb13500 exit
+limit. The interval from the sample header to the crash report timestamp
+is 52.41 s of the requested 60 s. The launcher failed its clean-exit
+assertion (SIGABRT, return -6). The main thread hit `std::mutex::lock`
+in `FastRenderer::encodePresentHi` via `Present` and
+`GS::latchHostPresentationFrame`, as in §52. This time only 762 of the
+770 end counters are intact. The call tree and all 770 **initial**
+registrations are present. Slot order matches both complete all runs.
+Their end counters supply the match table. No second sample was taken.
+
+[F] The following table uses the entire saved sample. Excluding stacks
+with explicit process exit frames removes 16 active GameThread samples,
+12 under the guest and zero guest, EE or logic leaves. The runtime
+inclusive result then becomes 11073/18762 (59.02%). See
+`work/codex/g5a/profile-validation.txt` and `exit-share.txt`.
+
+[F] PORT_STATUS §8 counts a stack once for inclusive coverage. Self counts
+both C++ and translated leaves at an active address. The C++ row counts
+only attributed rewrite leaves, including helpers and wrappers. The
+logic filter is unchanged from §51. Clean uses the original 584-PC
+catalog. Both g25 columns use the **same trace** and the g25 log.
+
+| Measure | Clean | f14, 742 | g25, 742 | g25, 769 |
+|---|---:|---:|---:|---:|
+| Logic self | 2142/4337 (49.39%) | 2313/3484 (66.39%) | 1834/2619 (70.03%) | 1955/2619 (74.65%) |
+| Logic C++ self | — | 2218/3484 (63.66%) | 1693/2619 (64.64%) | 1773/2619 (67.70%) |
+| Logic inclusive | 4175/4337 (96.26%) | 3446/3484 (98.91%) | 2574/2619 (98.28%) | 2578/2619 (98.43%) |
+| Guest self | 2664/13657 (19.51%) | 2895/10586 (27.35%) | 2453/8473 (28.95%) | 2574/8473 (30.38%) |
+| Guest inclusive | 6938/13657 (50.80%) | 6368/10586 (60.15%) | 5551/8473 (65.51%) | 5555/8473 (65.56%) |
+| EE self | 89/10843 (0.82%) | 213/7902 (2.70%) | 279/6219 (4.49%) | 320/6219 (5.15%) |
+| EE inclusive | 4183/10843 (38.58%) | 3684/7902 (46.62%) | 3297/6219 (53.01%) | 3301/6219 (53.08%) |
+| Under guest incl. runtime | 8714/24688 (35.30%) | 10044/20146 (49.86%) | 11068/18774 (58.95%) | 11073/18774 (58.98%) |
+
+[F] From f14 to g25, logic self rose **8.26 points**, C++ self rose
+**4.04 points** and inclusive fell **0.47 points**, before rounding.
+On g25 alone, the 27 additions account for **121 self samples** (80 C++,
+41 translated) and occur on 270 logic stacks. Four stacks have no
+previously active PC. This adds 4.62 self points and 0.15 inclusive
+points on the same trace. The three extensions were already active,
+so recataloguing cannot measure their contribution. The two frame-wait
+PCs `13E310` and `14AAA0` fell from 2495/10586 to 16/8473 guest self
+samples. [I] The play sequence, wait time and shorter capture limit
+comparability. No frame-rate change follows from these shares.
+
+[F] The two `work/codex/g5a/after-*.tsv` lists contain 340 remaining
+candidates. Skipping excluded entries, `A09690` leads by self (10),
+then `AB4A60` and `279770` (9 each). `A8C2B0` and `A01560` have 116
+and 88 inclusive samples. The installed `908560` retains 14 translated
+self samples. Reproduce the two g25 columns from the repository root with
+
+```sh
+d=work/codex/g5a
+for catalog in "$d/before.tsv" "$d/final.tsv"; do
+  python3 -B tools/port_sample.py "$d/profile/sample.txt" --log "$d/profile/log" --catalog "$catalog"
+  python3 -B tools/rewrite_rank.py "$d/profile/sample.txt" --log "$d/profile/log" --catalog "$catalog" \
+    --logic-coverage > /dev/null
+done
+```
+
+## 54. Formation, motion and action selection (Track A round 6)
+
+### Selection and scope
+
+[F] The starting catalog contains 769 active PCs. The two g25 ranks in
+`work/codex/g6a` match both final round 5 lists byte for byte. The §51
+filter finds 458 candidates on clean and 340 on g25. The narrower
+`logic-{clean,g25}-{self,inclusive}.tsv` lists also omit stadium
+visibility and shared pose helpers (451 and 334 PCs). Keep the original
+filter for the time series. Graphics packets, texture management, file
+operations, SDK and audio are outside the rewrite set.
+
+[F] The top 17 by g25 self include two earlier exclusions. `1F8860`,
+`A813A0` and the lower-ranked `A46AB0` remain off after zero completed
+calls in earlier rounds. The other fifteen of the first seventeen are
+covered below. The deepest changes are the two chaser scans, formation
+and phase updates, locomotion exits and the running turn. See GAME_AI
+§16.21 and GAME_ANIM_MAP §11. The single native experiment at `BDB730`
+is separate, documented in [NATIVE_REWRITES.md](NATIVE_REWRITES.md).
+Plain `all` still uses the original logic1 rewrite.
+
+[F] `game_match_choices.cpp` includes the previous control and decision
+units and reuses their field access and EE frame helpers. The CMake lists
+compile that chain once. `game_locomotion_finish.cpp` likewise includes
+the previous locomotion unit to reuse its choice routine. The registry
+checks the new labels before calling the translated continuation. All
+other labels fall through. No additional environment variable is needed.
+
+| PC | Group | Scope |
+|---|---|---|
+| A09690 | motionfacing | Body, bone and mirrored facing. |
+| A0B8A0 | motionfacing | Turn alignment checks. Replaces the excluded w29 version. |
+| AB4A60 | runsteer | Six running turn clips, heading and speed. |
+| 279770 | looktarget | Attention point and ball fallback. |
+| 987EB0 | chaserchoice | First and second outfield scans, both pair updates. |
+| AAC150 | contestgate | Opponent, alignment and speed gates. Continues at AAC2D0. |
+| BCBFA0 | highlighttick | Replay eligibility. Dispatch remains at BCBFC8. |
+| 207EE0 | motionpoint | Sample, interpolate and transform a local point. |
+| AA5D60 | positionsteps | Pending turn, two directions and fast approach. AA5DCC or AA6224 for other steps. |
+| 987210 | projectedpair | Rank a projected pair. Replaces the excluded h7 version. |
+| 27AAB0 | poseoffsets | Actor offsets across 23 records. |
+| 9F9150 | receivelatch | Squad attributes, latch and clip veto. Search resumes at 9F92A8. |
+| C93860 | teamicons | Four status bits, packed icons and visibility. |
+| A8C2B0 | passchoice | Validate or replace the receiver. Trajectory resumes at A8C3FC. |
+| A01560 | actionexpiry | Ownership and expiry. Pending action dispatch resumes at A017D8. |
+| 907230 | teamlines | Two passes per side, three strips and second-player flags. |
+| 98ED90 | teamphases | Team phase update for 22 records. |
+| 207920 | clipprogress | Clip progress between keys. |
+| 985350 | teamlevel | Attack level from controller assignments. |
+| A663B0 | passcontact | Player evaluations and predicted distance. Continues at A66484. |
+| C72620 | playerpanel | Player panel manager, level and stamina cache. |
+| A99F00 | locotick | Existing entry. Complete twelve delegated exits. |
+
+[F] Fourteen additions have no explicit fallback label. Seven retain
+translated continuations. A completed call can include a translated
+tail. Scheduler stops can still resume translated code in every
+group. The `locotick` labels are A9A29C, A9A420, A9A5C8, A9A664,
+A9A6AC, A9A6DC, A9A784, A9A7D0, A9A8A4, A9AC24, A9AED8 and A9B028.
+A static check matched 125 constant target and site pairs to guest
+calls and eight explicit fallback labels to generated switch cases.
+This does not establish coverage of unvisited branches.
+
+### Verification
+
+[F] The h04 window caught 74 time and call differences in 596 checks
+of `AB4A60`. Restoring the two direction copies on the mirrored branch
+gave 588/588 identical checks on h09. The h16 check included an older
+entry because of a shared group name. The final selector for `9F9150`
+is `receivelatch`, independent of `receivegate`.
+
+[F] The final h18 combined window to vb4800 matched **19414/19414**
+whole-RAM comparisons with 373 matching stops across all 22 selected
+PCs. The last individual group windows matched 19553/19553, with 396
+matching stops. These counts overlap. A stop in both legs checks the
+state at that boundary, so both full matches also require actual
+completions at every selected address.
+
+[F] The reference runs used LOGIC and replay skip. Each comparison
+checked every byte in statehash.txt (including the more field) and
+scenes.txt. The intermediate `all` snapshots h09 and h14 matched on
+both pads. The four final runs used `pes6_headless_h18`, with
+`-fno-optimize-sibling-calls` only on rewrite.cpp to expose the slot
+frames during sampling.
+
+| Reference | Hashes / scenes | Selected | All | Selected calls / completed in each |
+|---|---:|---|---|---:|
+| Human, c2_crossref | 639 / 26 | IDENTICO | IDENTICO | 769417 / 768849 |
+| CPU, wz_default3 | 1239 / 35 | IDENTICO | IDENTICO | 1291436 / 1289688 |
+
+[F] The selected counts include the existing locomotion entry.
+The 568 human and 1748 CPU interruptions resumed via the scheduler.
+There were no declines or gates among the 22 selected entries.
+The selected and `all` counters agree for each address. The registry
+and catalog contain **790 active addresses**, up from 769, in 791
+slots. Only `9E1C90` is registered twice. Of these slots 778 were called
+on human and 779 on CPU. See `work/codex/g6a/table.md`
+for per-function times and counts, `audit.txt` for the whole-RAM checks
+and `finalcheck.txt` for registry agreement.
+
+### Live sample
+
+[F] One h18 run used `all`, `match_cross_long.txt`, basic opponent,
+50 Hz, headless presentation, speakers off and a private copy of the
+card. The exit limit was extended from vb13500 to vb15500 to allow the
+full 60 s. Scene 8 started at vb9555. macOS `sample` started 20 s later
+at a nominal 1 ms interval and finished without a scene change. Of 36457
+active CPU samples, 24712 were on GameThread. None of those contained
+a process exit frame.
+
+[F] **The profile process aborted at shutdown.** At vb15500, about
+34 s after the capture file was complete, the main thread raised
+SIGABRT in `std::mutex::lock` via `FastRenderer::encodePresentHi`
+and `GS::latchHostPresentationFrame`, as in §53. The process returned
+−6. Only 142/791 end counters survived. All 791 initial registrations
+match both complete `all` runs in order. Attribution uses those initial
+registrations. Per-function counts come from the four completed
+reference runs. See `work/codex/g6a/profile-validation.txt` and
+`exit-share.txt`.
+
+[F] PORT_STATUS §8 counts each inclusive stack once. Logic self counts
+both translated and rewrite leaves at active addresses. C++ self counts
+only attributed rewrite leaves. The middle column applies the starting
+catalog to the same h18 stacks as the final column.
+
+| Measure | g25, 769 | h18, 769 | h18, 790 |
+|---|---:|---:|---:|
+| Logic self | 1955/2619 (74.65%) | 2847/3897 (73.06%) | 2912/3897 (74.72%) |
+| Logic C++ self | 1773/2619 (67.70%) | 2684/3897 (68.87%) | 2726/3897 (69.95%) |
+| Logic inclusive | 2578/2619 (98.43%) | 3857/3897 (98.97%) | 3865/3897 (99.18%) |
+| Guest self | 2574/8473 (30.38%) | 3595/12049 (29.84%) | 3660/12049 (30.38%) |
+| Guest inclusive | 5555/8473 (65.56%) | 8128/12049 (67.46%) | 8136/12049 (67.52%) |
+| EE self | 320/6219 (5.15%) | 341/8751 (3.90%) | 364/8751 (4.16%) |
+| EE inclusive | 3301/6219 (53.08%) | 4833/8751 (55.23%) | 4839/8751 (55.30%) |
+| Under guest incl. runtime | 11073/18774 (58.98%) | 14399/24350 (59.13%) | 14407/24350 (59.17%) |
+
+[F] On h18 the 21 additional PCs account for **65 self samples**
+(42 C++, 23 translated). They appear on 153 logic stacks, eight of
+which have no previously active address. This adds 1.67 self points,
+1.08 C++ self points and 0.21 inclusive points on the same trace.
+The catalog comparison cannot isolate the new paths at the already
+active `A99F00`. Across g25 and h18 the differences before rounding
+are +0.08, +2.25 and +0.74 points respectively.
+
+[I] Play sequences and sampling windows differ (52.41 s to the g25
+abort versus a full 60 s on h18). These shares measure coverage.
+They cannot establish a frame-rate change.
+
+[F] The final ranks in `work/codex/g6a/after-{self,inclusive}.tsv`
+contain 428 candidates. The narrower `logic-after-*` lists contain
+422. `A06F90` and `C83110` lead by self (18 and 14). Skipping the
+three earlier exclusions, `B7A8A0` and `BFFA50` lead by inclusive
+samples (151 and 92). Use the commands in §53 with
+`d=work/codex/g6a` to reproduce both h18 columns.
+
+## 55. Match decisions and HUD updates (Track A round 7)
+
+[F] `game_match_followup.cpp` uses the same guest frames as §52–54.
+It includes the earlier units and replaces `game_match_choices.cpp` in
+both CMake source lists. `Guest::continueInOriginal` now checks a third
+list of explicit handoffs. A scheduler stop still returns the live frame
+to the scheduler. No new switch or native-mode experiment was added.
+
+[F] The initial catalog had 790 active addresses. The filtered self and
+inclusive lists from `prof/clean` contain 430 candidates each. The two
+`logic-h18-*` lists contain 422 and match the last round's final lists
+byte for byte. The work list omits the same shared pose and visibility
+helpers as §54. The coverage denominator retains the §51 filter, including
+the earlier exclusions. All ranks and logs are under `work/codex/g7a`.
+
+### Scope
+
+[F] All seven partials from §54 have additional C++ paths. The original
+handoffs at `A017D8` (pending action), `AA5DCC` and `AA6224` (positioning)
+and `BCBFC8` (replay) now have handlers. The replay dispatcher covers 15
+known destinations and defers unknown ones with the frame intact. The older `A14020`
+and `A2C060` also cover their remaining explicit handoffs. See GAME_AI
+§16.22 and GAME_ANIM_MAP §12 for fields and decisions.
+
+| Extended PC | New work | Remaining overlay work |
+|---|---|---|
+| 9F9150 | Chaser and receiver checks, height and facing | Trajectory sampling at 9F96C0 |
+| A663B0 | Reject distant samples and compare both chasers | Contact search at A66514 or A66518 |
+| A8C2B0 | Resolve a receiver or reuse kind 8 | Uncached aim at A8C3FC, pass and clip table at A8C4EC |
+| AAC150 | Pace, two clips and angle checks | Special clips at AAC3AC, AAC78C, AAC824 and rival cases at AAD0E4 |
+| 908560 | Twenty tactical modes and two squad adjustments | Other modes at 9086A4 |
+| A02250 | Four action policies, including clip 46 transitions | Other policies and specialised reception paths |
+| AAE520 | Running, turn and plant transitions | Interception search at AAED54 |
+| AEA150 | Opponent selection and difficulty tests | Selected cases at AEA59C, projection and alternatives at AEAA70, AEAB14, AEAC40 |
+| B13270 | Compute the two trap bearings | Motion search from B13810 |
+| BC44F0 | Score flags and expiry clocks | Detailed expiry rules from BC4920 |
+
+[F] Eleven other earlier partials were left unchanged. Their initial
+self and inclusive counts are in `partials-h18.tsv` beside those of the
+fifteen revisited entries. The ten new entries include the first eight
+by h18 self time and two shared animation leaves. `C83110` compares
+the requested label against a marker's cached keys. `C85950` positions
+the label inside the viewport. `C72D00` checks four independent visibility
+flags. Bit zero at panel +28 suppresses one extra identity element.
+
+### Verification
+
+[F] The first long human comparison exposed sixteen EE hash mismatches
+with unchanged scene files. A temporary focused check found the missed
+target update at `AA5F94` in `AA5D60`. Both intermediate `i17` matches
+then passed with `all`. Two other differential checks caught the high
+product word in a1 on an early rejection by `B04740` and the polarity of
+the visibility bit at `C72F00`. The table uses the corrected build only.
+
+[F] `i24` is the release headless build with sibling-call optimisation
+disabled on `rewrite.cpp` only, to retain the slot frames for sampling.
+The 25-entry selection and `all` each matched both references byte for
+byte with no exclusions. The human match had 639 hashes and 26 scenes
+through vb32000, CPU 1239 hashes and 35 scenes through vb62000. The
+registry has 801 slots and **800 distinct active addresses**. The two
+names at `9E1C90` share an address as before. Selected and full runs
+agree on the counters of all 25 entries.
+
+[F] Through vb4800 the combined window matched on all 29409 whole-RAM
+comparisons, including 424 matched stops. At `A8C2B0` all 13 comparisons
+stopped at the window limit. Longer matches covered 1080 calls on the
+human pad and 657 on CPU. The checks do not prove every branch.
+
+[F] New entries are ordered by filtered h18 self rank. The remaining
+rows are previously active entries. Rank and sample pairs are self /
+inclusive. Inclusive samples can overlap across functions. Done counts
+exclude scheduler exits (7324 human, 7765 CPU) and declines (138 human,
+47 CPU, all at `A02250`). A completed call can include translated code.
+Stops count matching stops inside the differential window.
+
+| PC | Function | Scope | h18 rank | Clean | h18 | i24 | i24 C++ / EE | CPU calls / done | Human calls / done | Identical | Stops |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `A06F90` | `Pes6Player_ChooseBallAction` | full | 1 / 19 | 10 / 19 | 18 / 23 | 6 / 9 | 6 / 0 | 48454/48454 | 29688/29688 | 21 | 0 |
+| `C83110` | `Pes6Hud_UpdateMarkerLabel` | full | 2 / 26 | 7 / 11 | 14 / 17 | 1 / 4 | 1 / 0 | 45590/45590 | 22656/22656 | 523 | 0 |
+| `2871C0` | `Pes6Ball_GetRenderPosition` | full | 3 / 40 | 5 / 7 | 12 / 14 | 6 / 8 | 6 / 0 | 382190/382189 | 195076/195074 | 3806 | 0 |
+| `C85950` | `Pes6Hud_LayoutMarkerLabel` | full | 4 / 48 | 8 / 9 | 12 / 12 | 2 / 4 | 2 / 0 | 45622/45622 | 22672/22672 | 536 | 0 |
+| `A9E2C0` | `Pes6Player_AssignBallContestResponse` | full | 5 / 22 | 8 / 11 | 11 / 19 | 7 / 8 | 7 / 0 | 21955/21953 | 16205/16204 | 199 | 28 |
+| `B04740` | `Pes6Player_TryLateralContact802` | full | 6 / 34 | 3 / 4 | 11 / 15 | 0 / 6 | 0 / 0 | 7763/7763 | 5091/5091 | 93 | 0 |
+| `A10C50` | `Pes6Player_TryEnterBallContest` | full | 7 / 43 | 5 / 6 | 11 / 13 | 3 / 5 | 3 / 0 | 12035/12035 | 7013/7013 | 101 | 0 |
+| `C72D00` | `Pes6Hud_RefreshPlayerPanelElements` | full | 8 / 58 | 12 / 12 | 11 / 11 | 3 / 3 | 3 / 0 | 109500/109500 | 55504/55504 | 1086 | 0 |
+| `131B60` | `Pes6Anim_ScaleClipTime` | full | 23 / 80 | 4 / 4 | 8 / 8 | 2 / 2 | 2 / 0 | 330888/330888 | 189911/189911 | 3833 | 0 |
+| `208310` | `Pes6Anim_GetMotionDescriptor` | full | 24 / 81 | 3 / 3 | 8 / 8 | 8 / 8 | 8 / 0 | 1567505/1567505 | 887972/887972 | 15305 | 0 |
+| `908560` | `Pes6Ai_UpdateFreeRunLevel` | extended | — | 11 / 23 | 10 / 19 | 7 / 19 | 4 / 3 | 50667/50663 | 27756/27754 | 518 | 67 |
+| `9F9150` | `Pes6Player_TryReceiveAction` | extended | — | 6 / 8 | 1 / 2 | 3 / 11 | 0 / 3 | 4129/4128 | 3187/3187 | 72 | 2 |
+| `A01560` | `Pes6Player_CheckPendingAction` | completed | — | 4 / 5 | 0 / 0 | 2 / 99 | 1 / 1 | 24176/24174 | 18459/18459 | 275 | 2 |
+| `A02250` | `Pes6Player_TestActionChange` | extended | — | 14 / 94 | 12 / 65 | 23 / 195 | 7 / 16 | 50926/43527 | 31587/24353 | 680 | 55 |
+| `A14020` | `Pes6Player_TestBallApproachReadiness` | completed | — | 12 / 15 | 11 / 14 | 6 / 6 | 6 / 0 | 26276/26275 | 18394/18394 | 177 | 0 |
+| `A2C060` | `Pes6Player_TryChaseTransition` | completed | — | 8 / 39 | 15 / 60 | 1 / 34 | 1 / 0 | 17568/17222 | 8498/8305 | 177 | 14 |
+| `A663B0` | `Pes6Player_PredictPassContact` | extended | — | 2 / 7 | 0 / 0 | 7 / 29 | 0 / 7 | 979/979 | 1293/1293 | 12 | 9 |
+| `A8C2B0` | `Pes6Player_StartPassMotion` | extended | — | 1 / 19 | 1 / 4 | 5 / 111 | 0 / 5 | 657/656 | 1080/1080 | 13 | 13 |
+| `AA5D60` | `Pes6Player_UpdatePositioningSteps` | completed | — | 1 / 10 | 9 / 26 | 4 / 18 | 4 / 0 | 25970/25963 | 12319/12316 | 259 | 139 |
+| `AAC150` | `Pes6Player_TryContestedApproach` | extended | — | 12 / 20 | 7 / 13 | 6 / 10 | 4 / 2 | 37264/37264 | 23708/23707 | 230 | 0 |
+| `AAE520` | `Pes6Player_SteerToBallIntercept` | extended | — | 6 / 25 | 14 / 38 | 8 / 36 | 2 / 6 | 18359/18355 | 13206/13205 | 177 | 65 |
+| `AEA150` | `Pes6Player_TrySlideTackle` | extended | — | 13 / 37 | 13 / 36 | 6 / 14 | 3 / 3 | 30111/30109 | 18829/18829 | 271 | 8 |
+| `B13270` | `Pes6Player_TryStartTrap` | extended | — | 14 / 46 | 8 / 28 | 3 / 46 | 2 / 1 | 8147/8147 | 6704/6703 | 127 | 22 |
+| `BC44F0` | `Pes6Match_EvaluateEndZones` | extended | — | 15 / 30 | 9 / 19 | 6 / 16 | 5 / 1 | 34987/34987 | 19565/19565 | 406 | 0 |
+| `BCBFA0` | `Pes6Replay_UpdateHighlightSequence` | completed | — | 6 / 7 | 4 / 4 | 4 / 5 | 4 / 0 | 54752/54710 | 27750/27726 | 512 | 0 |
+| **New** | 10 PCs | 10 full | — | 65 / — | 116 / — | 38 / — | 38 / 0 | 2571502/2571499 | 1431788/1431785 | 25503 | 28 |
+| **Existing** | 15 PCs | 5 completed, 10 extended | — | 125 / — | 114 / — | 91 / — | 43 / 48 | 384968/377159 | 232335/224876 | 3906 | 396 |
+| **All changes** | 25 PCs | 10 full, 5 completed, 10 extended | — | 190 / — | 230 / — | 129 / — | 81 / 48 | 2956470/2948658 | 1664123/1656661 | 29409 | 424 |
+
+[F] The complete commands and evidence are in `g7a/run.sh`,
+`finish.sh`, `audit.txt`, `finalcheck.txt` and `i24.sha256`. The selected
+group list is in `groups`. `table.md` links to the rankings.
+`remaining-partials.tsv` orders the 21 open entries by final EE self
+samples. Those leaves can also follow a scheduler stop.
+
+### Live capture
+
+[F] One live run used `i24`, `all`, `match_cross_long.txt`, basic opponent,
+50 Hz and headless presentation with speakers off. Only the test card
+copy and the exit limit (vb15500 as in §54) differed from the saved
+`prof/clean` environment. Scene 8 began at vb4788. Sampling started
+20 s later for 60 s at a nominal 1 ms interval. There was no scene
+change. GameThread had 24942 of 37080 active samples, none with exit
+frames. The registry matched both deterministic runs in order.
+
+[F] The ten new entries contributed 0.99 self points and 0.21 inclusive
+points on the same final sample. Across the two captures the 15 earlier
+entries went from 34 C++ / 80 EE self samples to 43 C++ / 48 EE. The
+five completed entries went from 18 / 21 to 16 / 1. The single remaining
+EE leaf at `A01560` was directly under `EeScheduler::run`. [I] Closing
+a known handoff cannot prevent resumption by the scheduler.
+
+[F] **The profile process aborted on exit at vb15500** (SIGABRT, −6).
+The diagnostic report places the main thread in `std::mutex::lock` via
+`FastRenderer::encodePresentHi` and `GS::latchHostPresentationFrame`,
+as in §54, about 128 s after the capture file was complete. Only 598
+of 801 final counters survived. The sample uses the full set of initial
+registrations. Call counts come from the four completed comparisons.
+See `profile-validation.txt`, `exit-share.txt` and `crosscheck.txt` in
+`work/codex/g7a`.
+
+[F] PORT_STATUS §8 counts each stack once for inclusive coverage.
+Self counts guest and rewrite leaves at active addresses. C++ self
+counts attributed rewrite leaves only. The middle column reapplies
+the starting catalog to the final sample.
+
+| Measure | h18, 790 | i24, 790 | i24, 800 |
+|---|---:|---:|---:|
+| Logic self | 2912/3897 (74.72%) | 2879/3832 (75.13%) | 2917/3832 (76.12%) |
+| Logic C++ self | 2726/3897 (69.95%) | 2686/3832 (70.09%) | 2724/3832 (71.09%) |
+| Logic inclusive | 3865/3897 (99.18%) | 3781/3832 (98.67%) | 3789/3832 (98.88%) |
+| Guest self | 3660/12049 (30.38%) | 3649/11549 (31.60%) | 3687/11549 (31.92%) |
+| Guest inclusive | 8136/12049 (67.52%) | 7950/11549 (68.84%) | 7958/11549 (68.91%) |
+| EE self | 364/8751 (4.16%) | 362/8222 (4.40%) | 362/8222 (4.40%) |
+| EE inclusive | 4839/8751 (55.30%) | 4632/8222 (56.34%) | 4633/8222 (56.35%) |
+| Under guest incl. runtime | 14407/24350 (59.17%) | 14620/24578 (59.48%) | 14631/24578 (59.53%) |
+
+[F] The two i24 columns apply both catalogs to the same stacks. The 10 new entries account for 38 logic self samples, including 38 C++ leaves. They appear on 49 stacks, 8 without any earlier entry. This comparison cannot isolate changes to existing entries.
+
+[F] Across the separate captures, the changes are +1.40 points for self, +1.13 for C++ self and -0.30 for inclusive coverage. [I] Differences in gameplay and sampling affect the result. These figures measure coverage and do not estimate frame rate.
+
+[F] `logic-after-self.tsv` contains 441 candidates. The first three by self after the earlier exclusions are `AA1110` (17), `996190` (17), `C1E6E0` (15).
+
+[F] `logic-after-inclusive.tsv` contains 441 candidates. The first three by inclusive after the earlier exclusions are `B7A8A0` (129), `BFFA50` (94), `B67060` (39).
+
+## 56. Native variants of active rewrites (Track A round 8)
+
+[F] 23 new variants and the earlier BDB730 experiment share the
+existing slots. 800 active addresses, 801 registrations, unchanged
+catalogue and order. The top three self counts across h18 and i24 were
+285100 (432), 973EC0 (363) and 208210 (197). See
+[Native game logic](NATIVE_REWRITES.md#round-8-typed-match-calculations)
+for all PCs, contracts, fallbacks and measurements.
+
+* `nativepitch` and `nativeroster` cover geometry, proximity and player
+  eligibility. 592,805 identical checks.
+* `nativescan` and `nativefields` cover bounded lookups, button mapping,
+  timers, rotation keys and packet allocation. 196,124 identical checks.
+* `nativeball` and `nativeclip` cover forecasts, the stationary state,
+  replay query and actor clocks. 82,142 identical checks.
+
+[F] 871,071 comparisons through vb4800 with windowing, no differences,
+611,687 whole-RAM checks and 3,391 matching stops. Each group alone,
+the paired groups, the six together and the complete registry were
+IDENTICO on both pads. Full files matched c2_crossref (639 hashes and
+26 scenes) and wz_default3 (1,239 and 35). The j06 `all` matches counted
+31,095,175 / 61,301,516 direct JALs and 2,918,466 / 4,618,447 fallbacks
+to the prior entries. The exact slot must still be installed and the
+complete cost must fit before the next checkpoint. Keep the dispatch
+history and verifier contract. `all,legacy` selects the previous bodies.
+All 12 final port profiles passed. Logs under `work/codex/g8a`.
+
+[F] j06 same-binary medians over six trials per selection. Process M
+instructions and M cycles per LOGIC tick were 47.075 → 45.810 and
+10.435 → 10.060. Per Metal ×2 offscreen vblank they were 116.780 →
+115.980 and 34.945 → 36.305. Each set of 12 had identical scenes and
+final EE, SPR and IOP. An extra run with the asynchronous presenter on
+differed in final EE between two legacy controls. See NATIVE_REWRITES for
+the separate series and limits.
+
+[F] j05 human pad, 60 s at 1 ms. The 24 addresses accounted for 716 of
+3,542 logic leaves (20.21%). All active addresses covered 2,749 self
+(77.61%) and 3,501 inclusive (98.84%). The three new units accounted for
+0.48% self and 3.39% inclusive on the active game thread. The process
+exited normally at vb15500. [I] Lower instruction counts support inclusion
+in `all`. There is no demonstrated gain in rendered frame rate. The app
+default remains a separate decision.
+
+## 57. Moving ball forecasts (Track A round 9)
+
+[F] In j06 the previous integrator still ran 1,479,365 / 2,202,269
+rolling and 989,758 / 1,554,066 airborne predictions (human / CPU).
+The airborne counts include bounces. These are counts of steps, not kicks.
+
+`PES6_REWRITE=nativeforecast` selects 285100, four established helpers
+and three new functions. `all` includes the group. `all,legacy` leaves
+the three new entries translated and restores the old implementations.
+The same selector works with `PES6_REWRITE_VERIFY`. The old `nativeball`
+group alone retains the stationary path. No application defaults changed.
+
+### Contract
+
+* `nativeforecast` extends the existing 285100 slot. The live tick,
+  replay, contacts, bounces and unexpected argument layouts keep the
+  previous code. A8 still handles a stationary ball. The 284EA0 caller
+  passes addresses inside the 32-byte sample at ball +1440 (hex).
+  The sample holds spin, speed and vertical velocity at +0/+4/+8,
+  curl and direction at +12/+14, state at +15, heading at +16 and
+  x/y/z at +20/+24/+28 (decimal). Preserve the two padding bytes.
+  Reject overlap with tables, globals or stack. Read the current
+  coefficients, wind and table entries on every step.
+* On grass, exchange spin and speed, advance x/z, set y to −28, clear
+  curl, apply rolling resistance and drag, then stop below speed 256.
+  Keep vertical velocity and the fractional step. When airborne, apply
+  curl before the projections. Wind acts at y < −64. The contact test
+  includes a quarter tick of downward travel. Apply lift and gravity
+  before combining the speeds for drag. All float operations follow the
+  guest rounding order. Keep the signed low product before each shift.
+* Eleven loop edges and three calls cost 376 cycles on grass. Flight
+  takes 384 without wind, 424 with wind or 456 with a reflected bearing.
+  Check the complete budget and each installed target before writing.
+  Restore the 528-byte frame's spills, the local vector, the wind return
+  address below the frame and the wind step at +192 (decimal) when used.
+  Keep the dispatch order, FCR31, accumulator, HI/LO and all scratch
+  lanes. The ordinary verifier stays unchanged.
+* The three new entries are 2953D0 (wind direction via 1CD6B0, 16-byte
+  frame), 295540 (strength in f0) and 1CD9E0 (square root of f12 in f0).
+  The prediction also uses 2DCA30 and BBB990/BBB9C0. The forecast and
+  pitch calculations share one translation unit to reuse the existing
+  table projection and octant calculation.
+
+[F] `python3 -B tools/rewrite_roster_bench.py --forecast-test` uses
+synthetic RAM and linked recompiled functions. It checks the context,
+dispatch history, cost, sample and stack on each step, the entire RAM
+periodically and at the end. Separate calls check scratch values even
+when the parent would overwrite them. Rejection cases include exact
+deadlines, pending work, aliasing, a replaced callee, a modified branch
+table, replay and a possible bounce.
+
+### Tests
+
+[F] The explicit group ran on k02 through vb4800 with
+`PES6_REWRITE_VERIFY=nativeforecast` and `PES6_REWRITE_VERIFY_WINDOW=1`.
+All eight entries had comparisons. 518,073 identical, 123,968 whole-RAM
+checks, zero differences. No simultaneous stops were compared. All
+81,510 completed comparisons of 285100 checked the whole RAM. The direct
+edges included 12,807 roots and 6,291 wind calculations. The gate skipped
+6,923 entries and the adapter declined 1,243 before writing.
+
+[F] The standalone fixture passed 10,608 rolling and 10,672 airborne
+steps, plus 6,144 individual calls to the three helpers. The old and new
+adapters were also timed with the aistudy objects on synthetic RAM.
+Nine alternating pairs of 250,000 calls after one warm-up pair, including
+the same input setup, gave these medians in ns per step.
+
+| Path | Previous | With forecast |
+|---|---:|---:|
+| Stationary through the adapter | 127.22 | 137.46 |
+| Rolling | 836.27 | 196.32 |
+| Airborne | 830.94 | 248.97 |
+| Airborne with wind | 1,175.03 | 349.69 |
+
+[F] j06 made 8,547,927 stationary calls directly from 284EA0 across the
+two full matches. These avoid the slower stationary adapter. The
+remaining 45,522 went through the 285100 entry.
+
+[F] Both the standalone group on k02 and `all` on k05 matched both
+full LOGIC references with `cmp` on statehash.txt and scenes.txt.
+The human pad had 639 hashes and 26 scenes through vb32000, CPU had
+1,239 and 35 through vb62000. All eight entries completed calls on
+both pads. The registry has 804 entries at 803 addresses including
+the historical second registration at 9E1C90.
+
+| 285100 in full matches | Human | CPU |
+|---|---:|---:|
+| [F] Calls | 5,155,397 | 9,958,270 |
+| [F] j06 fallbacks | 2,562,318 | 3,957,900 |
+| [F] k05 fallbacks | 220,433 | 400,883 |
+| [I] Native stationary steps | 2,593,079 | 6,000,370 |
+| [I] Native rolling steps | 1,438,648 | 2,141,425 |
+| [I] Native airborne steps | 903,237 | 1,415,592 |
+| [I] Of which with wind | 560,954 | 850,619 |
+
+[I] Count one root per flight, one wind speed per windy flight, one
+projection pair per moving step and a second pair for wind. These
+account for 5,898,902 moving steps. [F] The old integrator ran 90.47%
+less often. Across the entire registry, direct calls rose from
+92,396,691 to 119,531,365.
+
+[F] The extra counter check in `rewrite_audit.py --all` flags a one-call
+difference on CPU. 1CD6B0 had 25,624,226 calls standalone and 25,624,227
+in `all`, with 30 resumptions each. A8 j03 standalone and j06 `all` have
+exactly the same counts. For all 801 historical entries, comparing k05
+`all` to j06 `all` changes only the 17A3C0 resumption counts (+4/+9).
+These are the calls missing an outcome at exit in j06. All 804 k05
+entries balance on both pads.
+
+[F] All 12 k05 port checks passed with `PES6_REWRITE=all` using the
+official references and a private output directory. Independent `cmp`
+confirmed all 30 files. All ten EE runs joined before the 804 final
+reports. Results are in `work/codex/g9a/port05.log` and
+`work/codex/g9a/finalcheck.log`. No app was installed or rebuilt.
+
+### Cost in a match
+
+[F] k03 compares `all` before promotion with `all,nativeforecast` on
+the same binary. Two series in opposite order (011001 and 100110)
+gave six trials per selection and mode. All 12 scene logs and final
+EE/SPR/IOP hashes agreed within each mode. Medians for the process
+per vblank and elapsed time per window follow.
+
+| Window | M instructions | M cycles | Seconds |
+|---|---:|---:|---:|
+| LOGIC 5000–10000 | 40.995 → 40.705 | 12.505 → 10.820 | 34.65 → 25.05 |
+| Metal ×2 offscreen 5000–7000 | 104.595 → 102.495 | 31.470 → 34.605 | 25.65 → 30.20 |
+
+[F] Metal game-thread instructions fell 0.25% and process cycles rose
+9.96%. Other emulator jobs ran concurrently. [I] The instruction saving
+and coverage support the opt-in registry change. Rendered performance
+remains uncertain. Repeat both orders with the machine idle before
+drawing a conclusion about frame rate.
+
+### Headless presentation control
+
+[F] The standard aistudy link used an older runtime. A j06 legacy control
+with the asynchronous presenter reported 801 final counters and then
+aborted on a mutex. k03 links the same game objects as k02 with the
+g7b runtime, IOP and raylib archives in a private executable. All six
+controls reached vb7000 and exited normally. Both offscreen runs matched
+in every hash and all 32 MiB of RAM. With presentation, SPR and IOP
+matched but `more` varied from vb150. Two of four runs also differed in
+EE RAM from vb4100. Of 82 and 79 changed bytes, 81 and 78 were in the
+image at 14FB6C0. Each had one more byte at 151BA0C in the last GS
+readback row, also present in the copied image (SPEED §3). The second
+EE hash, 7d7c8a1e39328d33, is the one observed with j06 `all,legacy`.
+No address was masked in the acceptance runs.
+
+[F] In nine further runs with the GS readback capture enabled, including
+two k05 `all` and two k05 `all,legacy`, all 265,216 captured bytes and
+the entire EE RAM matched the offscreen control. [I] The sporadic
+difference is consistent with the freeze frame. See §58 for the follow-up
+with forced Metal batch boundaries.
+
+## 58. Player ordering and model checks (Track A round 10)
+
+### Profile and remaining A9 controls
+
+[F] The 60 s k06 sample at 50 Hz stayed in scene 8. Of 32,770 active
+process samples, the leading registered function by self samples was
+973EC0 with 255. The 111 translated samples all came through
+`Guest::continueInOriginal`. Its only call site in the native function
+is the sort at 9741D0. Both 1420F0 and 1423D0 fell through to the
+translator on all 199,434 calls each. Their fixed checkpoint limits of
+2,000 and 3,000 cannot fit between probes spaced 1,024 checkpoints apart.
+
+[F] The k05 `rewrite_check.sh` pair matched on base, user and wide.
+Both the run without rewrites and the one with `all` also matched the
+official files. The check used private run directories and the shared
+port lock.
+
+[F] In a private Metal probe the presenter queued a snapshot between
+draws 408 and 409 at vb4083. The snapshot path calls `submit(false)`.
+With presentation off, a single extra submission in that interval
+reproduced both EE variants from §57. The offsets below count queued
+operations immediately before the extra submission. Comparisons cover
+all 32 MiB at vb7000 and all 139 EE, SPR and IOP records per run.
+
+| Submission | Matching A9 run | Bytes different from offscreen | Bytes different from matched run |
+|---|---|---:|---:|
+| None | Offscreen control | 0 | 0 |
+| After 234 operations | joined/3, also the A8 EE hash | 79 | 0 |
+| After 400 operations | joined/2 | 82 | 0 |
+
+[F] In the two comparisons with a presented run, `more` differed at
+137 of 139 records. The offscreen control matched all fields. Submitting
+after 814 operations, just before draw 409, matched the control through
+vb4200. [I] The position of the batch boundary suffices to explain the
+observed EE variants. The exact GPU operation and the original thread
+interleavings remain unknown. No renderer change or hash exclusion.
+
+### Player lists
+
+[F] `nativeorder` extends the existing native 973EC0 slot. The atomic
+sort remains in place. If it cannot fit, `game_native_order.cpp` uses
+two local ID lists and the player's 23 unsigned squares (GAME_AI §16.23).
+It bounds groups of up to 16 backward edges, charges only those taken
+and publishes the current list and scratch registers before a possible
+stop. The original loop remains available for an unexpected frame or
+malformed list and for resumption after a scheduler stop.
+
+[F] `python3 -B tools/rewrite_roster_bench.py --budget-test` compares
+5,579 synthetic orders with the translated entry at 9741D0. It covers
+702 swap stops, 1,868 pair stops, 633 pass stops, 36 team stops and
+2,340 returns, plus two invalid lists declined without mutation. It
+also checks the internal branch PC. The two branches with empty delay
+slots retain the last nonempty one, 9741E0 or 974258.
+
+[F] A direct comparison at that continuation used 256 synthetic lists,
+65,536 calls per trial and four measured trials per side. Median thread
+CPU time in ns per call fell from 2,577 to 447 for a complete sort,
+1,114 to 287 over mixed deadlines and 65.6 to 57.0 at the first edge.
+The measurement includes fixture setup and excludes the preceding
+atomic sort attempt.
+
+### Realtime model limits
+
+[F] `nativemodel` selects the two existing C++ bodies in `game_cull.cpp`.
+For 1420F0 the rigid case needs at most ten checkpoints. A skinned
+model needs three getters and at most 13 checkpoints per bone (one
+getter, four for the multiply, seven corner edges and one loop edge).
+For 1423D0 allow 14 for the prologue, five per matrix and the existing
+66-checkpoint getter bound when the camera is dirty. Unexpected counts
+retain the old limits. The cycle deadline and actual charges are unchanged.
+The budget fixture checks 2,119 model cases including the last allowed
+probe, a cycle deadline and the first disallowed probe where applicable.
+
+### Verification
+
+[F] Separate LOGIC windows at vb4800 compared 10,012 orders through
+the parent 973EC0, 16,181 culls and 14,539 matrix builds. All 40,732
+matched. All 10,012 parent comparisons used whole RAM. Of 2,946 common
+stops, 2,413 were in the new loop. With both selectors in `all` and
+the same three PCs under verification, 10,012 + 16,184 + 14,387 =
+40,583 comparisons matched. These windows test the two implementations
+at scheduler boundaries. Full match results are compared separately.
+
+[F] The extra vb9000 test used `PS2X_REALTIME=1` and the human LOGIC
+pad. The control explicitly selected 1420F0 and 1423D0 on the same
+binary. Their original limits skipped all 137,403 calls each. With
+`nativemodel`, 127,629 culls and 109,414 matrix calls were checked
+against the translation. No discrepancies or bound violations. These
+two verifier runs retained the original results and matched on 179
+state hashes and 26 scene records. The verifier measured 1,324 → 1,466
+ns per cull and 2,927 → 2,681 ns per matrix build. [I] The timings
+point in different directions. They do not establish an FPS change.
+
+[F] Both standalone selections matched `c2_crossref` through vb32000
+and `wz_default3` through vb62000. Each pair covered 639 + 1,239 full
+state hashes and 26 + 35 scene records, compared byte for byte.
+
+| LOGIC path | Human calls / rewritten | CPU calls / rewritten |
+|---|---:|---:|
+| 973EC0 | 677,199 / 677,100 | 1,311,938 / 1,311,749 |
+| 1420F0 | 715,428 / 681,139 | 1,326,548 / 1,272,039 |
+| 1423D0 | 715,428 / 611,475 | 1,326,548 / 1,132,769 |
+
+[F] Within 973EC0 the continuation completed 164,248 / 315,201 times,
+stopped 78 / 141 times and never declined. The LOGIC model runs
+exercise the same C++ bodies with realtime probes disabled.
+
+[F] A third realtime run used the new model bodies directly. Its
+127,629 culls and 109,414 matrix builds ran in C++, with zero declines.
+All 179 hashes and 26 scene records matched the legacy budget control.
+
+[F] The two full `all` matches also passed. All 804 end counter tuples
+(calls, rewritten, declined, gate and resumed) matched A9 k05 on each
+pad. The stricter `rewrite_audit.py --all` comparison of standalone
+versus combined runs flagged one extra gate for 1420F0 on the CPU pad
+(54,509 → 54,510). That difference first appears in the vb47000 report.
+All 56 periodic and final records for this function in the combined
+CPU match matched A9. No acceptance file was filtered.
+
+[F] The explicit 1420F0,1423D0 CPU control on A9 matched the same
+56 reports on the standalone A10 selection, including the 54,509 gates.
+The one-call difference between selections predates A10.
+
+### Return after a scheduler stop
+
+[F] The first 50 Hz run of the combined candidate ended after vb10508
+with a missing target at AA32A8. In the native AA3210 wrapper, the
+second call passes the delay slot AA32A0 as the instruction address.
+The JAL to 9B33A0 is at AA329C. Its saved return address must point to
+the load of the caller's return address at AA32A4. An uninterrupted
+native call restores that register itself, hiding the error. A stop in
+the child instead leaves the guest to resume through the dispatch table.
+AA32A4 is in that table and AA32A8 is absent.
+
+[F] Of 4,845 distinct literal target/site pairs in direct calls and
+`PES6_CALL`, 4,834 matched the generated JALs for the resident,
+game and training_free images. Eleven passed a delay slot. Three are
+in inactive bodies (m2 A11DD0, s5 97CD90 and w14 B04290). The first
+two PCs have replacement bodies. Those three old bodies remain unused.
+The inline `Guest::call` corrects only the eight affected pairs in
+active bodies. The translated return labels are listed below.
+
+| Caller | Return labels |
+|---|---|
+| 940D30, carrier shot | 941110, 941730, 9418A8 |
+| A09230, slot identity | A09304 |
+| AA3210, side cell | AA32A4 |
+| AA3980, turn clip | AA3B7C |
+| B863E0, focus | B865F0, B865FC |
+
+[F] The budget test uses the real AA3210 wrapper and translated entry
+with a stub for the first child. Deadlines at cycles 8 and 16 stop both
+implementations at the same dispatch with identical RAM, registers and
+branch PC. A 50 Hz rerun with just the AA3210 repair completed vb15500.
+It recorded one resumption in 1,390 calls to AA3210. [I] The interrupted
+call in the first run explains why the full LOGIC matches, with zero
+resumptions there, did not expose the failure.
+
+[F] For each of the eight JALs the test also forces the next dispatch
+to stop at cycle 8, both with the original JAL address and with its
+delay slot. It checks the callee PC, branch PC, clock, return address
+and membership of the return label in the correct translated function.
+
+[F] The final five-PC verification window at vb4800 compared 307 calls
+on full RAM and matched 75 common stops. Neither 940D30 nor B863E0
+ran in that window. Extending it to vb7000 gave the following results.
+Both windows had zero differences. A separate 940D30 check through
+vb11500 matched 11 of 11 calls on full RAM with five common stops.
+
+| Caller | Calls | Full RAM identical | Common stops |
+|---|---:|---:|---:|
+| 940D30 | 1 | 1 | 1 |
+| A09230 | 134 | 123 | 0 |
+| AA3210 | 881 | 817 | 10 |
+| AA3980 | 371 | 349 | 187 |
+| B863E0 | 2,791 | 2,592 | 92 |
+
+[F] A fresh `all` window with all eight PCs selected for verification
+matched 40,974 comparisons at vb4800, including 11,289 full RAM
+comparisons and 3,037 common stops. The two inactive PCs in that
+window were the same as in the five-PC check. The tests of individual
+return labels are separate from coverage in live matches.
+
+[F] Both complete five-PC LOGIC matches and the two final `all`
+matches were identical to the references. For the five entries the
+strict audit matched the final counters between selections, with 3,892
+identical comparisons using one window per address. The five-PC run
+completed all 29 human and 40 CPU calls to 940D30. AA3980 resumed once
+on the human pad and B863E0 once on CPU. The final `all` runs retained
+the same 804 end records per pad as A9, including the gate count
+discussed above.
+
+### Live check
+
+[F] The final 50 Hz headless run used presentation, speakers off and
+the basic AI. It reached vb15500 with 804 complete records after a
+60 s sample in scene 8. AA3210 resumed four times in 1,697 calls and
+AA3980 twice in 883. The ordering continuation completed 25,436 sorts
+and stopped 43 times without declining. Of 187,489 calls per model
+function, 180,909 culls and 153,515 matrix builds ran in C++.
+
+[F] Counting the translated 973EC0 symbol directly in active GameThread
+leaf samples gave 111 of 23,094 in A9, 7 of 23,915 with the first return
+repair and 0 of 21,101 in the final run. The latter still includes
+samples in the native `distances` and `continuePlayerOrder` functions.
+[I] This is consistent with the new continuation removing most of the
+translated sort work. The live matches and concurrent load differed.
+These coverage checks cannot establish an FPS change.
+
+### Reference profiles
+
+[F] The first final-candidate `port_check` returned DIVERSO. Eleven
+profiles passed. In `user` the only difference in 30 compared files
+was the `more` field at vb2650. The next sample matched. All 102 EE,
+SPR and IOP hashes, pictures and scenes matched. A fresh `user` run
+on the same executable and settings returned IDENTICO on all three
+files, including the original full state hash. This gives a clean
+comparison on each of the 12 profiles across two invocations.
+
+[F] The first difference was in menu scene 4. The game image was
+activated between vb3900 and vb3950. The 173 periodic rewrite records
+through vb4000 were identical across A9, the initial A10 build with
+both groups enabled, the final build and its repeat. None of the eight
+affected PCs had been called by then. [I] The isolated difference is
+consistent with the asynchronous VIF1, VU1 and GS worker in this
+profile (GS_OFF §14.6). Its exact cause is unconfirmed.
+
+[F] A separate `rewrite_check.sh` pair on the final executable passed
+`user`, `base` and `wide`. The two sides used fresh private directories,
+with rewrites disabled and with `PES6_REWRITE=all`. All files also matched
+the official references, including the full `user` hash at vb2650.

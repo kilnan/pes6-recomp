@@ -114,6 +114,12 @@ namespace
 
 namespace pes6
 {
+    static bool resumeCulling()
+    {
+        const char *v = std::getenv("PES6_WIDE_CULL_RESUME");
+        return v && !std::strcmp(v, "1");
+    }
+
     void installWideCulling(PS2Runtime &runtime)
     {
         // 16:9 (PES6_WIDE=1, docs/NATIVE_PORT.md §3.8): the renderer shows 4/3 more width, but the game culls whole models
@@ -153,8 +159,26 @@ namespace pes6
                 }
                 return on ? proj / (1.0f + s_margin) : proj;
             };
-            runtime.replaceFunction(0x00142B80u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
-                s_cullOrig(rdram, ctx, rt);
+            // Both JALs in 142B80 can yield. At the first one the frustums
+            // have not been built yet, at the second both are already stored.
+            // Apply the margin once, when this frame actually returns.
+            static const bool resumeCull = resumeCulling() &&
+                runtime.hasFunction(0x142B90) && runtime.hasFunction(0x142D34);
+            // A rewrite replaces the entry only. Calling it for a return PC
+            // would push another frame and repeat the JAL that just yielded.
+            static const auto afterView = resumeCull ? runtime.lookupFunction(0x142B90) : nullptr;
+            static const auto afterLog = resumeCull ? runtime.lookupFunction(0x142D34) : nullptr;
+            auto buildFrustums = [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                const uint32_t entry = ctx->pc;
+                const bool resumed = resumeCull && (entry == 0x142B90 || entry == 0x142D34);
+                const uint32_t callerSp = GPR_U32(ctx, 29) + (resumed ? 16u : 0u);
+                const auto handler = resumed ? (entry == 0x142B90 ? afterView : afterLog) : s_cullOrig;
+                handler(rdram, ctx, rt);
+                if (resumeCull && GPR_U32(ctx, 29) != callerSp)
+                    return;
+                if (resumeCull && resumed)
+                    std::fprintf(stderr, "[pes6:cull] resumed %x at vb%llu\n", entry,
+                                 (unsigned long long)rt->eeScheduler().currentVSyncTick());
                 const float xs = s_wideCullXs(rt);
                 for (uint32_t a : {0x004FDFF0u, 0x004FE030u})
                 {
@@ -163,7 +187,13 @@ namespace pes6
                     x *= xs;
                     std::memcpy(rdram + a, &x, 4);
                 }
-            });
+            };
+            runtime.replaceFunction(0x142B80, buildFrustums);
+            if (resumeCull)
+            {
+                runtime.replaceFunction(0x142B90, buildFrustums);
+                runtime.replaceFunction(0x142D34, buildFrustums);
+            }
             const float s_proj = s_pictureFactor;
             std::cerr << "[pes6] override 0x142B80: culling frustum widened (PES6_WIDE" << (src ? " from the game's projection" : "")
                       << ", picture factor " << s_proj << ", margin " << s_margin << ", x scale " << s_proj / (1.0f + s_margin) << ")" << std::endl;
@@ -351,10 +381,31 @@ namespace pes6
         const char *wc = std::getenv("PES6_WIDE_CULL");
         s_clipK = s_k / (wc && std::strcmp(wc, "0") == 0 ? 1.0f : 1.0f + wideMargin());
         static PS2Runtime::RecompiledFunction s_build = runtime.lookupFunction(game::fn::kCameraBuild);
-        runtime.replaceFunction(game::fn::kCameraBuild, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
-            s_build(rdram, ctx, rt);
-            if (!g_wideSourceActive)
+        // A suspension inside the builder may precede the store of the
+        // player clip matrix even if the screen projection is already valid.
+        // Match only the aliases of this builder, including its loop headers.
+        static constexpr uint32_t resumes[] = {
+            0x12A1F0, 0x12A23C, 0x12A2EC, 0x12A32C, 0x12A3CC, 0x12A440,
+            0x12A474, 0x12A4F0, 0x12A50C, 0x12A520, 0x12A5CC, 0x12A684
+        };
+        // The continuations must agree with each other. The entry may have
+        // been replaced independently by the camera rewrite.
+        static const auto resumeHandler = resumeCulling() && runtime.hasFunction(resumes[0])
+            ? runtime.lookupFunction(resumes[0]) : nullptr;
+        static bool resumeBuild;
+        resumeBuild = resumeHandler != nullptr;
+        for (auto pc : resumes)
+            resumeBuild = resumeBuild && runtime.hasFunction(pc) && runtime.lookupFunction(pc) == resumeHandler;
+        auto buildCamera = [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+            const uint32_t entry = ctx->pc;
+            const bool resumed = resumeBuild && entry != game::fn::kCameraBuild;
+            const uint32_t callerSp = GPR_U32(ctx, 29) + (resumed ? 0x160u : 0u);
+            (resumed ? resumeHandler : s_build)(rdram, ctx, rt);
+            if (!g_wideSourceActive || (resumeBuild && GPR_U32(ctx, 29) != callerSp))
                 return;
+            if (resumed)
+                std::fprintf(stderr, "[pes6:cull] camera resumed %x at vb%llu\n", entry,
+                             (unsigned long long)rt->eeScheduler().currentVSyncTick());
             using game::Mat4;
             const Mat4 view = game::guestRead<Mat4>(rdram, 0x003FB270u);
             // one view-screen matrix S and its world-screen P = view x S: P[i][0] = sum_j view[i][j] * S[j][0], so
@@ -371,7 +422,11 @@ namespace pes6
             }
             const float m00 = game::guestRead<float>(rdram, 0x003FB330u);
             game::guestWrite(rdram, 0x003FB330u, m00 * s_clipK);
-        });
+        };
+        runtime.replaceFunction(game::fn::kCameraBuild, buildCamera);
+        if (resumeBuild)
+            for (auto pc : resumes)
+                runtime.replaceFunction(pc, buildCamera);
         std::cerr << "[pes6] override 0x12A110: projection widened at the source in the pre-match and the match (PES6_WIDE, x scale "
                   << s_k << ", clip matrix " << s_clipK << ")" << std::endl;
     }

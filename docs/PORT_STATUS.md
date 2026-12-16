@@ -665,3 +665,1150 @@ dal pacchetto `0x1435B0` non si può saltare. Totale 2,5–3,5 settimane, come l
 - **port_check** base user wide **IDENTICO** (the build). **Control match** (`ctl.sh`, the user's settings +
   `PES6_CAM=player3rd`, to vb11,000): 221 s, audio 100%, 0 underruns, no crash. Minimal verification at the user's
   request (one scripted run `o3`, §11.6).
+
+### 7.19 Materiale e texture per ID, prova dei passi 2–4 (15/12)
+
+Con `PES6_NATIVE_NOPACKET`, sulle parti già accettate dal layer nativo e con un chiamante
+riconosciuto, `PES6_NATIVE_DRAW=1` lascia due tag per l'ordine di disegno e gli upload texture.
+Le luci e le matrici erano già lette dal layer nativo. Il nuovo percorso ricava il materiale
+dai dati della parte e dal template nello scratchpad a `0x70003000`. Aggiorna la parità dei
+buffer e i registri del materiale. Salta il corpo di `0x1435B0` e la costruzione VIF di
+`0x143EA0`. Mantiene il bind che modifica la LRU e i due helper dei mipmap. Se il cursore
+supera la soglia del ring, rientra nella coda DMA originale con il suo frame.
+
+`PES6_NATIVE_DRAW=textures` sposta anche gli upload dal flusso VIF alla lista host.
+Per ogni trasferimento riconosciuto copia la sorgente RAM prima di riutilizzare lo scratchpad.
+L'ultima versione cerca prima gli ID della texture e della palette nelle due liste per banco
+a `0x50AD90`. Se presenti entrambi, promuove i due nodi in testa come `0x1493F0`, compone
+TEX0 e salta `0x146CF0`. Se manca uno dei due, consegna entrambe le liste intatte al binder.
+Il worker applica i trasferimenti attraverso GIF nello stesso ordine del materiale. Metal usa la
+coppia di ID texture e palette per ritrovare una texture espansa, verificando la chiave completa
+del contenuto e della CLUT e scartando gli alias all'evizione. [F] Il passo 3 è parziale.
+Restano il bind originale sui miss e le scritture in memoria GS per gli upload non deduplicati.
+[I] Saltare queste scritture basandosi sul solo ID renderebbe obsolete pagine che possono essere
+rilette dal gioco, da una copia o da un altro materiale. Vedi anche `GS_OFF.md` §§10–12.
+
+[F] `ctrl2`, `direct2` e `tex2` in `work/codex/`, stesso binario, profilo grafico di §7.1,
+`PS2X_IOP_FRAME_CLOCK=1`, senza audio, fino a vb5200. Target ogni 50 vb da 4100 a 5150.
+Tutte le parti sono passate dal nuovo percorso, con 112 riprese, nessuna rimasta in sospeso
+e nessuna rifiutata. Nessun materiale mancante, nessun ritorno all'immagine GS. I contatori
+del censimento sulle parti native danno zero QWC di luci, controllo, materiale e UV.
+
+| Percorso | Parti | Flush nella coda comune | Immagini uguali su 22 | Pixel diversi in tutto | Δ massimo per canale |
+|---|---:|---:|---:|---:|---:|
+| Materiali | 310.302 | 14 | 20 | 2 | 3 |
+| Materiali e texture | 310.302 | 0 | 19 | 4 | 6 |
+
+[F] 130.026 bind in entrambe le prove. Con `textures` 35.925 upload staccati (27.122.430
+QWC di GIF), 0 rimasti sul VIF. Ultimo contatore Metal, 217.952 hit per ID e 23.314 ricerche
+per contenuto. Le 26 scene e i 103 hash IOP coincidono. **DIVERSO** sugli hash completi,
+con 22 differenze di RAM EE e scratchpad da vb4100. [I] La catena più corta e la diversa
+cadenza di svuotamento cambiano la memoria guest. La sola uguaglianza delle scene non
+dimostra l'equivalenza dello stato. Entrambe le opzioni restano spente.
+
+[F] Dopo la ricerca diretta nelle liste (`tex3`), 44.957 coppie residenti e 85.069 chiamate
+al binder. Stessi 35.925 trasferimenti fuori dal VIF, 0 sul VIF, 113 riprese e 0 pendenti.
+Contro `ctrl2`, 21/22 immagini identiche. Due pixel diversi a vb4300, massimo 3 per canale.
+Stesse 26 scene e 103 hash IOP, ma restano le differenze di RAM EE e scratchpad.
+
+[F] Ripetendo il controllo con lo stesso binario di `tex3` (`ctrl3`), il confronto
+`ctrl2` / `ctrl3` cambia tre pixel, due a vb4300 e uno a vb5000. Delle 22 immagini
+di `tex3`, 20 coincidono byte per byte con entrambi i controlli, una solo con il primo
+e una solo col secondo. Nessun pixel fuori dai valori osservati nei due controlli.
+
+#### 7.19.1 Partita, gol e replay
+
+[F] `goal0` e `goal1`, come §7.1 fino a vb23250 con il pad CPU, deterministiche senza
+pacing, orologio IOP normale e censimento ogni 250 vb. Unica opzione diversa tra le due
+prove, `PES6_NATIVE_DRAW=0` oppure `textures`. Uscita regolare in 375 e 349 s. Il carico
+degli altri processi variava, quindi questi tempi non misurano il guadagno del percorso.
+
+| Contatore | Spento | Acceso |
+|---|---:|---:|
+| Parti richieste e disegnate dal layer nativo | 4.642.595 | 4.642.493 |
+| QWC nel pacchetto della parte, luci / controllo | 39.605.767 / 22.080.409 | 0 / 0 |
+| QWC materiale / texture | 44.759.230 / 569.401.282 | 0 / 0 |
+| Pacchetti non analizzati / esecuzioni VU1 censite | 0 / 0 | 0 / 0 |
+| Materiali mancanti / immagini di ripiego dal GS | 0 / 0 | 0 / 0 |
+| Letture di texture da pagine saltate / dalla copia della scena a 22.500 frame | 5 / 480 | 5 / 480 |
+
+[F] 642.169 coppie residenti, 1.670.200 bind originali, 642.170 catene spostate su host,
+0 rimaste sul VIF, 0 rifiuti, 378 riprese e 0 pendenti. Ultimo contatore Metal, 3.749.762
+hit per ID e 426.266 ricerche per contenuto. I 570.672.002 QWC GIF spostati comprendono
+anche i TEXFLUSH che il censimento non classifica come texture.
+
+[F] 339 target ×2, uno ogni 50 vb da 6300 a 23200. `native_frame_cmp.py --prefix ot_ --box 96`
+trova 313 immagini identiche e 26 diverse, in totale 30 pixel con scarto massimo 6 per canale.
+Tre immagini hanno scarti fuori da un solo riquadro di 96 px, a vb9400, 11700 e 11900.
+Le 26 righe di scena coincidono. Su 464 hash, 339 differenze EE, SPR e `more` da vb6300
+e 329 IOP da vb6350. Le 102 parti in meno cadono tutte nella finestra 10750–11000,
+60 dei giocatori, 12 ombre e 30 dello stadio. **DIVERSO** per stato e immagini.
+[F] Secondo controllo spento `goal2` a vb23250, 353 s. Rispetto a `goal0`, stesse
+4.642.595 parti, 464/464 hash EE, SPR e IOP identici, `more` diverso a vb16750 e
+vb20600. Cambiano 26 pixel in 24 immagini, massimo 4 per canale. Contro `goal2`,
+`goal1` cambia 28 pixel in 25 immagini. Delle 339 immagini di `goal1`, 303 coincidono
+con entrambi i controlli e 21 con uno solo. Confrontando ogni singolo pixel con
+entrambi i controlli, 16 pixel in 14 immagini hanno un valore diverso da tutti e due,
+massimo 6 per canale a vb11900.
+
+[I] La cadenza può influire anche sulla simulazione. La variabilità dei controlli
+non basta a spiegare gli scarti di stato. Resta aperto il motivo delle 102 parti in
+meno. Prima di togliere la copia in VRAM occorre distinguere i lettori per pagina
+e conservare le invalidazioni anche sui trasferimenti evitati.
+
+### 7.20 Continuazioni EE (15/12)
+
+`PS2X_EE_CONTINUATIONS=1` riconosce le foglie SDK di quattro istruzioni nell'intervallo
+`0x104F40..0x10FBC0`, controllando forma e punti di ingresso. Le attese e le prelazioni
+riprendono sull'istruzione dopo la syscall. I callback RPC, IPU e gli override di syscall
+lasciano tornare i chiamanti generati fino al dispatcher. Solo allora il dispatcher inserisce
+le invocazioni o elimina il thread, così un riferimento al contesto corrente resta valido
+per tutta la risalita. Restano le eccezioni di sicurezza fuori dai punti riconosciuti,
+incluse le attese esterne. Il contatore le distingue per sito.
+
+[F] `ee3` e `ee4` in `work/codex/`, stesso binario, profilo base senza pacing, fino a
+vb5200. **IDENTICO** fra le due esecuzioni e col riferimento base, 103 hash completi e
+26 righe di scena con `cmp`. L'estrazione storica di `port_check` ha 102 hash, anch'essi
+identici. L'hash di vb550 segue un messaggio della carta sulla stessa riga in entrambi i log.
+81 foglie intercettate. In ciascuna run 55.719 attese, 45.222 prelazioni, 1.644 invocazioni,
+4 uscite, 0 sequenze multiple e **0 eccezioni** su tutti i siti. La prima implementazione
+copriva solo le syscall e lasciava 1.643 eccezioni sui callback. L'opzione resta sperimentale,
+in particolare per le sequenze multiple, assenti dalla prova.
+
+### 7.21 Servizio AUDIO e partita con le tre opzioni (15/12)
+
+[F] `PES6_AUDIO_RPC=1` gestisce il sid `0x770`. In due confronti a parità di moduli
+ha servito 477/477 e 473/473 richieste senza ricadute, inclusi i volumi effetti.
+**IDENTICO** per stato, scene, FIFO, tracce SPU2, PCM del core 0, WAV completo e stream
+CRI. Restano sul worker originale gli upload delle banche, l'allocazione delle voci
+e il sequencer. Cambiare separatamente `PES6_AUDIO_CRI` o `PES6_IOP_MODULES` dà
+**DIVERSO** sulla scelta delle frasi, rispettivamente agli eventi 41 e 32.
+Nessun cambio dei default. Prove e limiti in `IOP_AUDIO.md` §13.
+
+[F] `work/codex/liveB`, pad e impostazioni di §8, con `PES6_REWRITE` vuoto,
+`PES6_NATIVE_DRAW=textures PES6_AUDIO_RPC=1 PS2X_EE_CONTINUATIONS=1`, CRI nativo
+e moduli minimi. Scena 8 a vb8404, 1.959 tick in gioco, fine a vb12300 in 213 s.
+A 210 s audio al 100%, 0 underrun, 0 frame persi, altoparlanti spenti.
+756 RPC su 756 senza ricadute, 134.608 trasferimenti EE senza eccezioni,
+1.665.725 parti native, 0 rifiutate, 0 pendenti e 237.312 upload tolti dal VIF.
+Il log indica che il target è pronto, ma non stampa il contatore delle immagini
+presentate dal target. La verifica delle immagini e del ritorno al GS è quella di §7.19.1.
+
+[F] `liveB2`, stesse tre opzioni con CRI e moduli standard, `PES6_REWRITE=all` e
+`PS2X_VU1_VERIFY=1`. Scena 8 a vb8498, 2.765 tick in gioco, fine a vb13100.
+A 210 s audio al 100%, 0 underrun e 0 frame persi. 778/778 RPC, 115.008 trasferimenti
+EE senza eccezioni, 1.916.184 parti native, 0 rifiutate, 0 pendenti e 282.337 upload
+tolti dal VIF. Nessun errore del verificatore. L'ultimo contatore VU0 è a 65.536
+confronti. Nessuna esecuzione VU1 censita, quindi la prova non esercita casi residui VU1.
+
+### 7.22 Regressione a interruttori spenti (15/12)
+
+[F] **IDENTICO** per tutti gli 11 profili eseguiti con `port_check` sul binario headless
+di `work/harness-build`, `base user wide hud menus menushd native replay audio noraster gsoff`.
+Log in `work/codex/portlogB`. Copia dello script con risultati separati in `work/codex/offB`,
+controllo dello spazio a 6 GiB, stessi lock, riferimenti e confronti. Nessun riferimento
+riscritto. `PS2X_HEADLESS=1 PS2X_UNPACED=1`.
+
+[F] Verifica separata di `patch` in `work/codex/patchsanity.py` per evitare checkout
+e scritture sull'indice Git. Rigenerazione con `git diff --no-index` identica byte
+per byte. Le due patch applicate senza tolleranza alla revisione `e5636981` riproducono
+tutti i 110 file di `ext`. `tools/env_switches.py --check` trova 459/459 interruttori.
+
+### 7.23 Rendering e riprese EE (15/12, secondo giro)
+
+[F] `work/codex/g2/trace0` e `tracetextures`, stesso assetto di §7.19.1 con
+censimento a ogni vblank. La differenza di 102 parti si concentra a vb10797
+(20 giocatori, 4 ombre e 15 stadio) e vb10810 (40, 8 e 15). Su 390 fotogrammi
+sono i soli due con hash diversi dei piani di visibilità a `0x4FDFC0`. Vista,
+proiezione e 4.775 variazioni di `0x376A98` coincidono.
+
+[F] `PES6_WIDE_CULL_RESUME=1` in `pes6_camera.cpp` applica la scala al ritorno
+effettivo dei due costruttori, anche quando lo scheduler riprende una chiamata
+sospesa. Il solo aggancio a `0x142B80` riprende da `0x142B90` in cinque frame
+nel controllo e sette con i pacchetti ridotti. Correggendo solo questo punto
+nella seconda run si arriva a 4.642.694 parti. Restano interruzioni durante il
+calcolo della matrice per il test preliminare dei giocatori in `0x12A110`.
+Il secondo aggancio copre le dodici riprese del costruttore dopo averne
+controllato la destinazione.
+
+[F] Undici dei 16 pixel di §7.19.1 oscillavano di un livello a (403,675).
+`PES6_OT_STRICT_DEPTH=1` usa `depth(any)` nei due percorsi MSAA del target
+Metal. `depth0` e `depth1`, fino a vb23250, danno 339/339 PNG identici byte
+per byte e 26 scene identiche. Il primo usa le continuazioni EE e il secondo
+il solo aggancio di `0x142B80` con `PES6_NATIVE_DRAW=textures`.
+**DIVERSO** su stato, con scarti EE e SPR da vb6300, IOP da vb6350. A vb6300
+cambiano 20.751 parole EE, prevalentemente nel buffer circolare dei pacchetti
+da `0x43D1E0`, e il puntatore in `0x3E97FC` passa da `0x461D00` a `0x446300`.
+
+[I] Il valore Z calcolato al centro del pixel può superare quello interpolato
+per un campione MSAA coperto. In tal caso la promessa `depth(less)` consente
+uno scarto anticipato errato. **Il controllo storico cambia**. Fra `goal0`
+e `depth0` coincidono le 464 impronte EE, SPR e IOP, ma cambiano 269 hash
+`more` e 4.431 pixel in 77 immagini. I controlli storici restano intatti.
+
+[F] **Confronto simmetrico** con entrambi gli interruttori, normali tempi IOP,
+continuazioni EE spente, `cpu_vs_cpu.txt` fino a vb23250. Le run `camera0` e
+`cameratextures` (745 e 473 s, carico concorrente variabile) differiscono solo
+per `PES6_NATIVE_DRAW=0|textures`. **IDENTICO** per le 26 scene e 339/339
+PNG ×2 byte per byte, 0 pixel diversi. 4.642.838 parti in entrambe, +243 e +345
+sui due vecchi percorsi. Nella finestra del gol coincidono tutti i 390 record
+di vista e visibilità, 11.140 chiamate e 129.354 parti confrontate per frame,
+oggetto, tipo e modello. Con `textures`, 642.232 trasferimenti staccati,
+0 sul VIF, 0 rifiuti, 378 riprese, 0 pendenti, 0 immagini di ripiego dal GS.
+**DIVERSO** su 339 hash EE e SPR da vb6300, 329 IOP da vb6350, 343 `more`
+da vb2300 su 464. [I] La catena di pacchetti più corta resta osservabile e il
+lavoro del thread VU1 può variare quando si legge `more`. Nessun nuovo default.
+
+[F] `PES6_TEX_PAGES=verify|1`, prova breve a vb5200 con VU1 sincrona,
+clock IOP per frame, profondità rigorosa e texture dirette. **IDENTICO** in
+entrambi i confronti con l'opzione spenta, 103 hash completi, 26 scene e
+22 immagini. Ultimo contatore, 173.156 pagine verificate senza scarti, 4.128
+pagine materializzate per il solo hash completo, 0 per gli altri lettori.
+Restano 94.087 blocchi di upload ordinari. Mappa e limiti in `GS_OFF.md` §13.
+
+### 7.24 Continuazioni EE, verifica e costo
+
+[F] `PS2X_EE_CONTINUATIONS=1` da solo, prove in `work/codex/g2`.
+Il primo giro di `port_check` con `effB` dà **IDENTICO** per gli undici profili
+di esecuzione. Nei dieci che usano l'EE, 1.027.490 passaggi al dispatcher,
+0 eccezioni. Il profilo `replay` riproduce una traccia GS senza EE.
+
+- `longEE`, CPU contro CPU, LOGIC con `PS2X_IOP_FRAME_CLOCK=1` e
+  `PES6_REPLAY_SKIP=1` come `wa_ref`. A vb62000, **IDENTICO** su 1.239
+  hash completi e 35 scene. 568.659 passaggi, 0 eccezioni. Il pad automatico
+  dà START nel visore del replay e negli intervalli.
+- `save0/1`, due schede private vuote e `mc_save.txt` senza salto automatico
+  dell'introduzione. A vb2600, 51 hash e 15 scene **IDENTICO**, uguali i tre
+  file creati, incluse le opzioni da 1.191.936 byte. `savereload0/1` legge
+  tutti i 1.191.936 byte al riavvio e coincide su 35 hash e 15 scene a vb1800.
+  Con la selezione PAL automatica, lo stesso script controlla solo la presenza
+  delle schede.
+- `viewer0/1`, stesso pad CPU e clock di `longEE`, senza salto del replay,
+  fino a vb23250. **IDENTICO** per tutti i 464 hash, le 26 scene e i 72
+  cambi della parola a `0xCBBDE0`. L'ultimo ingresso nel visore (4,12,2)
+  è a vb21951 e lo stato rimane tale fino alla fine della prova. 259.909
+  passaggi con le continuazioni attive e 0 eccezioni.
+
+[F] `PS2X_BENCH`, ordine 0, 1, 1, 0, 0, 1. Mediane di tre run per modalità.
+Istruzioni e cicli del thread di gioco per vblank. Ogni gruppo di sei dà gli
+stessi hash finali EE, SPR e IOP. Eccezioni contate dall'avvio.
+
+| Prova | Eccezioni 0 → 1 | Milioni di istruzioni | Milioni di cicli | Secondi |
+|---|---:|---:|---:|---:|
+| GPU ×2, vb4400–5100 | 101.789 → 0 | 83,954 → 78,061 (−7,02%) | 25,563 → 28,958 | 11,5 → 12,3 |
+| LOGIC, vb6500–20000 | 233.921 → 0 | 38,289 → 31,856 (−16,80%) | 8,850 → 7,410 (−16,27%) | 37,0 → 29,3 |
+
+[F] Istruzioni dell'intero processo −6,28% e −16,66%. Tempi con GPU
+10,9–12,7 e 9,0–15,4 s, LOGIC 32,5–41,5 e 29,0–31,5 s.
+[I] Con carico concorrente variabile, il guadagno in tempo è visibile nella
+sola prova di logica. Restano da esercitare le invocazioni multiple e i siti
+non riconosciuti, per i quali rimane il percorso a eccezioni.
+
+**Proposta [I]**. Attivare `PS2X_EE_CONTINUATIONS` per default conservando
+la possibilità di spegnerlo e i percorsi a eccezioni per i casi non coperti.
+I controlli finali coincidono (§7.27), le istruzioni diminuiscono in entrambi
+i carichi e la prova LOGIC richiede meno cicli. Il default resta invariato.
+
+### 7.25 Worker audio e telecronaca
+
+[F] `PES6_AUDIO_WORKER=1` col provider AOT rigenerato sposta in C++ le fasi
+degli upload e le conferme, la ricerca e sostituzione delle voci, il ciclo
+delle tracce KDT1 e la selezione degli eventi. **IDENTICO** in 1.532 casi
+sintetici e nelle quattro prove di §14 di `IOP_AUDIO.md` a parità di moduli
+e CRI, compresi registri SPU2, posizione delle scritture, clip, PCM e hash.
+Nella prova standard, 50 invii, 41 completamenti, 44 assegnazioni di voci e
+975 eventi sul nuovo percorso. In 84.976 intervalli brevi riprende il codice
+AOT. Restano necessari AUDIO.IRX, import, helper delle note e kernel IOP.
+
+[F] Isolamento dei tempi in `IOP_AUDIO.md` §14.3. Con moduli minimi, ritardare
+di un vblank il solo stato di fine lettura numero 265 (indici da zero) ripristina
+tutte le 1.294 variazioni osservate del generatore casuale e le richieste 32
+e 41. **DIVERSO** dalla richiesta 59. Prova inversa con CRI emulato e moduli
+completi, ritardando di un vblank le sole letture 174 e 180 della scena 5.
+Si riproducono esattamente i 59 eventi del CRI nativo, inclusa la scelta
+8392 a vb4824. [I] La tempistica basta a spiegare le due divergenze. Le prove
+dipendono da tempi registrati e restano fuori dal runtime. Nessun cambio
+di default per CRI, moduli o worker.
+
+[F] `PES6_IOP_MODULES=min+usb` conserva USBD, USBKEYBD e le RPC della
+tastiera. Evita altri 11 moduli. A vb4180 lo stream 3 usa lo slot disco
+prima di 4/35, che termina a vb4182. Togliendo solo la coppia USB l'ordine
+si inverte e 4/35 termina a vb4181. In entrambi i casi 276 letture verificate
+byte per byte senza errori. Con `min+usb` e CRI emulato, **IDENTICO**
+per le 77 clip a tolleranza zero e le 26 scene del controllo. **DIVERSO**
+per stato e campioni. A parità di `min+usb` anche stato, SPU2 e file audio
+sono identici fra i due worker. Con CRI nativo resta la differenza all'evento
+41. Dettagli in `IOP_AUDIO.md` §14.4.
+
+### 7.26 Scadenze IOP e CD, vblank dal Mac
+
+[F] `PS2X_GUEST_DEADLINES=1` esegue un istante guest per gruppo di eventi.
+Il thread inattivo sceglie la prossima scadenza fra timer ed eventi per ciclo
+EE, attende il tempo reale solo ai bordi del vblank e disattiva il recupero
+di `PS2X_REALTIME`. Gli sforamenti delle interruzioni IOP vengono sottratti
+agli intervalli successivi. La copia dei dati CD è ancora immediata. Il segnale
+di fine lettura e il polling seguono i 128 cicli IOP del callback esistente,
+1.024 cicli EE. È un modello del runtime, senza simulazione meccanica del disco.
+Gli RPC sincroni conservano il proprio budget. `PS2X_IOP_FRAME_CLOCK` resta
+una prova separata.
+
+[F] `g2/cd.cpp` verifica il polling EE a 1.023 e 1.024 cicli, attesa bloccante,
+annullamento e seek IOP senza callback. Nella prima versione l'IOP inattivo
+raggiungeva il ciclo 128 ma rendeva visibile il segnale solo al turno seguente.
+Ora il segnale è assente a 127 e presente a 128 e 129, anche ripartendo
+dallo stato salvato. Con l'opzione spenta è subito presente.
+
+[F] `deadlinec` e `deadlined` a vb5400, deterministiche senza pacing, con
+audio, continuazioni EE e scadenze guest. **IDENTICO** fra loro su tutti i
+107 hash, 26 scene, 65 eventi clip, registri e tempi delle scritture, WAV e
+flusso CRI. Al contatore di vb5000, 388 letture CD EE e 412 poll occupati,
+0 attese bloccanti, 0 salti legati al Mac. Nessun callback CD IOP osservato
+in partita. Rispetto ad `aud0`, **DIVERSO** già a vb150, 100 hash su 107,
+clip diverse dall'evento 32 e stesse scene. Nessun cambio dei riferimenti.
+
+[F] `PS2X_MAC_VBLANK=1` richiede le scadenze guest, con pacing attivo e
+determinismo spento. Controlla l'orologio monotono ogni 1.024 checkpoint.
+Quando è scaduto un bordo del vblank, può avanzare fino alla prima scadenza,
+compresi i timer e il completamento CD EE. Recupero limitato per default a
+100 ms di ritardo oltre il periodo. `g2/mac`, prova headless con
+`match_cross_long`, `PES6_REWRITE=all`, continuazioni EE, moduli standard,
+`PS2X_REALTIME=0 PES6_LOAD_TURBO=0`. Scena 8 a vb8664, vb10200 in 205 s.
+Mediana 50,0 vb/s in 40 finestre da 5 s, intervallo 45,9–50,2. A vb10000,
+641 richieste CD, 665 poll occupati e 13.923 tentativi di recupero. 125.827
+passaggi EE, 0 eccezioni. Ultima misura a 180,7 s, audio 100%, 0 underrun,
+0 frame persi, altoparlanti spenti. [I] La prova verifica il ritmo della
+partita. I salti dipendono dal tempo dell'host e non garantiscono hash
+ripetibili. Le due opzioni restano spente.
+
+### 7.27 Verifica finale del secondo giro
+
+[F] `work/harness-build/bGuest` e `bReplay`, esiti in `work/codex/g2/off.log` e
+`on.log`. Stessa procedura isolata di §7.22, controlli originali. **IDENTICO**
+con i nuovi interruttori spenti e di nuovo con la sola opzione
+`PS2X_EE_CONTINUATIONS=1` per `base user wide hud menus menushd native replay
+audio noraster gsoff`. Confronto byte per byte fra `offB2` e `onB2` superato
+per tutti i file controllati, inclusi 489 hash del replay GS. Con le
+continuazioni attive, 9 × 102.589 più 104.189 passaggi del profilo audio,
+1.027.490 in tutto, 0 eccezioni.
+
+[F] Dopo l'aggiunta di `min+usb` al selettore dei moduli, ultimo controllo
+con `bFinal` e opzioni spente (`off3.log`). **IDENTICO** per tutti gli 11
+profili, inclusi i file confrontati direttamente con `onB2` e `offB2`.
+
+[F] Controllo `patch` separato per evitare il checkout. `patchsanity.py`
+ricostruisce 111 file da `e5636981`, 107 nella patch locale e 7 in quella
+audio, con sovrapposizioni. **IDENTICO** anche il file della patch locale
+rigenerato, 1.733.133 byte. `env_switches.py --check` 465/465.
+Nessuna modifica ai riferimenti, ai default o all'app.
+
+### 7.28 Materiali, profondità e VRAM (15/12, terzo giro)
+
+[F] `work/codex/g3`, `cpu_vs_cpu` a vb23250 con Metal ×2. Il controllo
+fissa `PES6_OT_STRICT_DEPTH=1 PES6_WIDE_CULL_RESUME=1 PS2X_VU1_THREAD=0`.
+Rispetto a `g2/camera0` con VU1 su un thread separato, 339 PNG, 26 scene e
+464 hash EE, SPR e IOP identici. Dodici hash `more` diversi da vb2300.
+
+[F] `PES6_NATIVE_DRAW=exact` legge il materiale dal modello e conserva le
+scritture nel buffer circolare EE, in SPR e nei registri, i ritorni e i
+punti di sospensione. Restano gli aggiornamenti LRU e le code speciali e DMA.
+Con `PES6_TEX_PAGES=check` e `all`, `exactcheck` ed `exactall` coincidono
+con `control` su tutti i 464 hash completi, 26 scene e 339 PNG byte per byte.
+4.642.838 parti, 0 scarti, 421 riprese, 0 sospese a fine prova. Con
+`textures` le differenze nei pacchetti di §7.23 restano reali.
+
+[F] Nella versione integrata `fullall` anche `PS2X_VIF1_DIRECT=1` e
+`PS2X_GS_HI_LAZY=sync` sono attivi. Ancora **IDENTICO** sui tre confronti
+e su tutte le righe raster, pagine omesse e target. A 1.380.000 blocchi,
+0 upload ordinari. Con la lettura diretta delle palette, 37.152 pagine
+copiate in VRAM per CLUT contro 1.390.531 prima (−97,33%). Restano 35.480
+pagine per la lettura di stato e 48.797 inizializzazioni di pagine parziali.
+Almeno 10,9 milioni di pacchetti PATH2 usati senza la copia nell'arbitro
+GIF. La copia DMA del worker rimane. Confrontando copia e vista sincrona
+nel replay ×2, 489/489 coppie di hash identiche. Entrambe le prove coincidono
+solo in 2/489 casi con la registrazione incorporata. Vedi GS_OFF §14.
+
+[F] Isolando la profondità, `oldDepth` contro `control` (VU1 sincrona,
+stesse riprese del culling), cambiano 4.426 pixel RGB su 78/339 immagini,
+massimo 26 livelli. Cambiano solo 262 hash `more` da vb10150. **IDENTICO**
+su EE, SPR, IOP e scene. La coppia storica di §7.23 usava anche impostazioni
+diverse per le continuazioni. Con profondità già corretta su entrambi i lati,
+`g2/camera0` contro `cameratextures` cambia 339 hash EE e SPR da vb6300,
+329 IOP da vb6350 e 343 `more` da vb2300. [I] Gli scarti del buffer circolare
+sono dovuti al pacchetto compatto. La correzione della profondità da sola
+non riproduce questi scarti.
+
+### 7.29 Telecronaca e servizio AUDIO.IRX
+
+[F] Con moduli standard, `PES6_AUDIO_CRI=native PES6_AUDIO_CRI_SYNC=guest`
+mantiene il mixer 3:0, restituisce lo spazio della musica allo scambio
+successivo e limita la risposta di completamento ADXF in base ai vblank
+guest. La folla usa il credito corrente. In `g3/guest` contro `g3/orig`,
+276/276 completamenti identici per vblank, stato, quantità e FNV. La prima
+richiesta parte a vb125 invece di 126. Entrambe terminano a vb128. 11.130
+settori verificati, 0 errori. La folla prende il turno disco a vb4180,
+4/35 termina a vb4182. Coincidono 1.294 variazioni osservate di `376A98`,
+26 scene e **77/77 eventi senza tolleranza**, inclusi 10970 a vb4911 e
+7223 a vb5071. Anche senza sonde, tutti i tempi coincidono nel log clip.
+
+[F] Rispetto al CRI emulato, **DIVERSO** su 107/107 hash completi, 10/477
+record RPC, tempi e registri SPU2, WAV e flusso CRI. La seconda esecuzione
+nativa `unprobed` riproduce esattamente hash, registri e audio di `guest`.
+[I] La stima del primo turno e la fase dello scambio della musica sono
+empiriche. La prova copre il pad breve con il servizio ADXF originale e
+l'orologio storico. Dettagli e limiti in IOP_AUDIO §15.
+
+[F] `PES6_AUDIO_WORKER=service` con il provider rigenerato include transazioni
+delle banche, allocazione, selezione del core e della voce per ENVX, tick a
+budget ridotto, programma, note e rilascio KDT1. 3.772 verifiche differenziali
+e 30.176 prove a budget variabile, nessun errore. Con RPC nativo, tutte e sei
+le coppie di IOP_AUDIO §15.1.1 sono **IDENTICHE** al proprio provider di
+controllo per stato, scene, RPC, FIFO, SPU2, eventi e file audio. Nel caso
+standard 603.325 letture ENVX e 975 eventi KDT1. Da 84.976 a 1.471 riprese
+brevi AOT. Con `min+usb` resta anche un RPC delegato. Restano necessari
+il modulo, gli import e LIBSD.
+
+### 7.30 Integrazione e proposte del terzo giro
+
+[F] Con `PES6_REWRITE=all` e `PES6_WIDE_CULL_RESUME=1` il wrapper del
+giro 2 richiamava il prologo riscritto di 142B80 anche dalle due riprese.
+Il gioco restava ai loghi, 154.553.200 chiamate entro vb10400. Ora
+`pes6_camera.cpp` conserva la funzione originale di ciascun ritorno
+e distingue le riprese di 12A110 dal suo ingresso. In `g3/longCtl` e
+`longOn`, stesso eseguibile b3resume, tutte le riscritture attive su entrambi
+i lati e VU1 sincrona, **IDENTICO** fino a vb23250 su 464 hash completi,
+26 scene, 339 PNG e tutti i rapporti di rasterizzazione, culling, target,
+pagine omesse e riscritture. Coincidono anche con il controllo corretto
+di §7.28 per stato, scene e PNG. 4.642.838 parti completate, nessuno
+scarto e nessun materiale pendente. Durate 853 e 838 s con carico variabile.
+
+[F] In tempo reale con VU1 su thread separato, continuazioni EE,
+`PES6_REWRITE=all`, tutti i percorsi grafici in prova e servizio audio,
+`fieldGuest` e `fieldService` hanno giocato rispettivamente 1.657 e 2.270
+tick effettivi. 180 s al 100%, 0 underrun e 0 frame audio persi in entrambe.
+Pad `full_match_entrance`, turbo spento e ingresso saltato. Le due prove
+con il turbo e `match_cross_long` non erano arrivate al calcio d'inizio
+a vb12200. Con il CRI nativo, una delle 542.330 parti costruite era ancora
+in corso all'uscita a vb9000. Con il CRI emulato, completate 832.708 su
+832.708. Picchi della presentazione 113,2 e 129,0 ms sotto carico.
+La modalità diagnostica `PS2X_HEADLESS_PRESENT=join` ordina l'uscita
+prima dei distruttori, 10/10 uscite regolari dopo un arresto anomalo
+con la vecchia modalità. Vedi GS_OFF §14.5 e IOP_AUDIO §15.3.
+
+[F] `g3/postOff.log` e `postOn.log` con `b3resume` e `b3Replay`.
+La copia isolata di `port_check` usa i riferimenti esistenti, con controllo
+di spazio, app e timeout. **IDENTICO** per base, user, wide, hud, menus,
+menushd, native, replay, audio, noraster e gsoff sia a opzioni spente sia
+con `PES6_NATIVE_DRAW=exact PES6_TEX_PAGES=all PS2X_VIF1_DIRECT=1
+PS2X_GS_HI_LAZY=sync`. Profondità e culling storici, continuazioni spente,
+CRI e provider storici nelle due serie. I profili che forzano le texture
+native a zero non esercitano la cache delle pagine. In gsoff, 310.302
+parti e 0 upload ordinari.
+
+[F] Con VU1 su thread separato, `threaded` e `threadCtl` differiscono
+solo in 9 hash `more`. Fra i due controlli `threadCtl` e `g2/camera0`
+ne cambiano 13. **DIVERSO** senza attesa. La nuova diagnostica
+`PS2X_STATE_HASH_SYNC=1` aspetta i lavori VIF1 già inviati prima di
+leggere lo stato. Nessuna esclusione. In `snapCtl` e `snapOn` 133 e 174
+campioni trovano VIF1 occupata. **IDENTICO** fra loro e rispetto alla VU1
+sincrona su 464 hash completi, 26 scene e 339 PNG. Coincide con
+`g2/camera0` anche il file di visibilità del gol, 390 fotogrammi,
+11.140 chiamate e 129.354 parti. Vedi GS_OFF §14.6.
+
+[F] Dopo l'aggiunta della diagnostica, `b3snapshot`, `snapshotOff.log` e
+`snapshotOn.log`. Di nuovo **IDENTICO** per tutti gli 11 profili in entrambe
+le serie. La seconda ripete `postOn` con `PS2X_STATE_HASH_SYNC=1`.
+In user 15 campioni con VIF1 occupata, 102/102 hash identici. Verifica
+patch separata per rispettare il vincolo Git, `patchlast.log` **IDENTICO**
+su 111 file e 1.743.852 byte rigenerati, catalogo 467/467.
+
+[I] Proposte al coordinatore. Nessun default cambiato.
+
+| Opzione | Proposta | Prova o limite |
+|---|---|---|
+| `PS2X_EE_CONTINUATIONS=1` | Confermare la candidatura del giro 2 | §7.24, istruzioni host −7,02% GPU e −16,80% LOGIC. Nessuna nuova misura di costo |
+| `PES6_NATIVE_DRAW=exact` e `PES6_TEX_PAGES=all` | Candidati per la configurazione GPU verificata | Coppie lunghe, 3.066.457 verifiche di pagina, nessuno scarto. Resta il traffico VIF dei pacchetti originali |
+| `PES6_OT_STRICT_DEPTH=1` e `PES6_WIDE_CULL_RESUME=1` | Decisione visiva separata | Il controllo cambia. La profondità da sola cambia 78 immagini. La ripresa del culling corregge la visibilità e ora convive con le riscritture |
+| `PS2X_VIF1_DIRECT=1` e `PS2X_GS_HI_LAZY=sync` | Candidati per equivalenza, misurare il costo prima della promozione | Prove integrate e replay ×2 a coppie. Restano copie e picchi della presentazione |
+| `PES6_AUDIO_WORKER=service` | Solo con provider rigenerato e ricaduta AOT | Sei coppie identiche. 1.471 riprese brevi nel controllo standard e un RPC delegato con min+usb |
+| CRI nativo con `PES6_AUDIO_CRI_SYNC=guest` | Tenere sperimentale | 77/77 eventi, ma stato, RPC e PCM diversi dal CRI emulato |
+| `PES6_NATIVE_DRAW=textures` | Lasciare spento | Scarti EE e SPR da vb6300 |
+| `PS2X_STATE_HASH_SYNC=1` e `PS2X_HEADLESS_PRESENT=join` | Solo per le prove pertinenti | Lettura dello stato a worker fermo e uscita ordinata del presentatore |
+
+### 7.31 EE continuations by default and headless shutdown (15/12, round 4)
+
+[F] The app and the headless harness share `EeScheduler::run`. With
+`PS2X_EE_CONTINUATIONS` unset, both now use the continuations described
+in §7.20. Set `PS2X_EE_CONTINUATIONS=0` to restore the previous dispatcher
+and SDK stubs. Unrecognized transfers still have the exception fallback.
+No other switch default changed.
+
+[F] The installed binary from §7.18, copied to `work/codex/g4b/old`,
+reproduced the profiling crash with rewrites off. In `oldGame`, scene 8
+started at vb9282. The game reached vb14000 with 2,328 ticks in play,
+then aborted during exit. The log reports `mutex lock failed: Invalid
+argument`. Both this crash and the track A `f14` report show the main
+thread in `encodePresentHi +160` at `mutex::lock` while the EE thread
+is running static destructors via `EeScheduler::processEvent → exit`.
+
+[I] The last presentation can outlive the function-local `planMutex`.
+[F] With headless presentation enabled and `PS2X_EXIT_AT_VB` reached,
+the EE now requests a stop. The main thread finishes its latch, joins
+the EE and waits for pending VIF1 work before running exit handlers.
+This covers both `PS2X_HEADLESS_PRESENT=1` and the earlier `=join` test
+mode. Window shutdown and runs without the headless presenter are unchanged.
+
+[F] Private build in `work/codex/g4b`. The game sources and CMake list
+match `e11bb6f`, excluding track A work in progress. The runtime includes
+the track B patches. Release, FFmpeg and aggressive logs off, main
+plus 22 offline overlays. The clean build matched the preliminary link byte for
+byte on all 836 objects and both executables. Both passed code signature
+verification. The 17 compiler warnings came from unchanged code. The local
+patch regenerated identically (1,743,924 bytes), both patches reproduced
+111 files at zero fuzz, and the switch catalogue passed 467/467.
+
+[F] `port_check` with isolated output as in §7.27 and explicit process
+exit status checks. **11/11 IDENTICO** with the variable unset and
+**11/11 IDENTICO** with `=0`. Profiles were base, user, wide, hud, menus,
+menushd, native, replay, audio, noraster and gsoff. All 22 processes exited
+0. All 30 compared files per series matched both the existing references
+and each other by `cmp`, including 412 state hashes, 260 scene records,
+64 image checksums and 489 GS replay hashes. With the new default, the
+ten EE profiles recorded 1,027,490 transfers and zero transfer exceptions.
+The GS replay does not run the EE. See `default.log`, `legacy.log` and
+`compared.txt` in the build directory's parent.
+
+#### Real-time controls
+
+[F] Byte-identical copy of the installed game and the new build, one
+process at a time. Both used the installed disc and AOT libraries, the
+user's read-only settings including fast loading, a fresh copy of the
+card and the saved camera choice. Headless Metal presentation at ×2,
+50 Hz, no speakers. `toward_goal_usercard` played through vb14000.
+The menu pad alternated up and down every 500 vblanks until vb19000.
+The first menu probe lasted only 102 s in scene 4 and was extended.
+
+[F] Whole-process counters from `perf_procstat`, sampled about twice
+per second and matched to logged pad events. Mc/img means millions of
+CPU cycles per game vblank. Cores are CPU seconds divided by wall time.
+The menu samples span vb8000–17500 and the match samples vb11068–13950.
+
+| Run | Scene | Time in scene (s) | Mc/img | Cores | Ticks in play | Exit |
+|---|---|---:|---:|---:|---:|---|
+| oldMenuLong | 4 | 319.5 | 18.63 | 0.502 | — | 0 |
+| newMenu | 4 | 327.6 | 19.05 | 0.486 | — | 0 |
+| oldGame | 8 | 94.6 | 33.44 | 0.858 | 2,328 | SIGABRT after vb14000 |
+| oldGameRepeat | 8 | 92.9 | 27.61 | 0.722 | 2,320 | 0 |
+| newGame | 8 | 97.4 | 29.66 | 0.754 | 2,473 | 0 |
+
+[F] All five runs reported 100% audio, zero underruns and zero dropped
+audio frames. The candidate joined the EE before final reports in both
+controls, with 177,572 menu and 102,843 match transfers, zero throws.
+No stall observed. Complete 5 s windows in the new menu and match had
+median 50.0 vb/s, ranges 49.3–50.6 and 49.7–50.3. Peak presentation
+latches were 89.9 and 60.7 ms. The candidate built 1,110,804 player
+parts versus 787,864 in oldGameRepeat. At the hard stop 11 built player
+parts had no draw recorded, with zero material or build failures.
+[I] The cutoff can interrupt a frame as in GS_OFF §14.5. The matches and
+concurrent host loads differed. These values do not isolate the cost of
+EE continuations.
+
+#### Shutdown stress and repeatability
+
+[F] With `PES6_REWRITE=all`, the main thread reported the join before
+all 622 final counters in **16/16** runs (14 with `=1`, two with `=join`,
+split evenly between the EE modes). The exit callback wrote 32 MiB to
+a pipe with a 250 ms delay on the reader. Each run finished the write
+and exited 0. Four controls without presentation also exited 0.
+
+[F] The extra unpaced tests use a wall-clock presentation loop during
+state sampling, unlike `port_check`. With presentation off, the pairs
+at vb1450 and vb5200 were **IDENTICO** on 28 and 103 complete hashes,
+15 and 26 scene entries, and the final RAM. With presentation on, both
+vb5200 pairs were **DIVERSO** on `more`. One legacy run also differed
+on 22 EE samples from vb4100 and on the final RAM. The same 22 changes
+appeared between two runs **both with `=0`**. Both default runs and the
+other legacy run matched the RAM from the controls. At fixed EE mode
+the repetitions differed on 38 and 37 `more` samples respectively.
+No SPR, IOP or scene differences. See `variance5200.txt`.
+
+[I] Waiting for VIF1 before the hash does not synchronize the separate
+host presentation loop. The origin of the differing RAM bytes in the
+one legacy run remains open. These stress runs verify shutdown ordering.
+The deterministic comparisons above use the original reference profiles.
+
+[F] `profileEnd` exercised the reported vb13500 cutoff in real time with
+`PES6_REWRITE=all` and ordinary headless presentation. The clean build
+has 622 registered rewrites, so the count differs from track A's later
+snapshot. The join preceded all 622 final counters. Exit 0 after 223.8 s,
+2,954 ticks in play, 123,219 EE transfers, zero throws. All seven audio
+reports showed 100%, zero underruns and zero drops. Peak latch 171 ms.
+
+#### Release decision
+
+**Installation withheld.** The first old-binary match failed the requested
+crash-free control at shutdown. The repeat and the candidate both passed,
+but the initial SIGABRT remains a failed control. The separate asynchronous
+test also has the unresolved variance described above. No backup rotation
+or installation was performed. The installed game still matches §7.18,
+and the settings, original card and AOT libraries passed their initial
+checksum checks. The verified candidate is `work/codex/g4b/build/pes6_headless`,
+SHA-256 `1a7d69b9f7d7d170046106613fb857358e20f3350e6fdb16188d198254285716`.
+
+### 7.32 Native materials and texture pages by default (15/12, round 5)
+
+[F] The app and headless build share the GPU configuration tested in
+§§7.28–30. The fast renderer must be selected, with `PES6_NATIVE=all`,
+`PES6_NATIVE_SKIN=all`, `PES6_NATIVE_GPU=all`, `PES6_OWN_TARGET=1`,
+`PES6_WIDE=1` and `PS2X_GS_SCALE=2`. Outside that combination the two
+switches still require explicit opt-in. The launcher expands the user's
+own renderer setting to both GPU switches.
+
+| Unset on this configuration | Additional conditions | Restore the previous path |
+|---|---|---|
+| `PES6_NATIVE_DRAW=exact` | Native objects, GPU transform, NOPACKET, no native verification | `PES6_NATIVE_DRAW=0` |
+| `PES6_TEX_PAGES=all` | Native textures, deduplication off, uploads enabled, GPU plane mirroring at ×2 | `PES6_TEX_PAGES=0` |
+
+The overrides are independent. Exact mode preserves EE packet writes
+and resumptions. Unsupported transfers retain the ordinary uploader.
+EE continuations stay at the §7.31 default. Strict depth and the culling
+resume fix remain opt-in.
+
+[F] Local review in `work/codex/depth_review/`. The 12 before/after
+pairs are byte copies of the §7.28 depth-only comparison. Verified all
+678 source checksums and compared the 24 selected PNGs with `cmp`.
+The 12 pairs contain 523 changed pixels. The largest change is 26/255
+at vb11900 where the net crosses the bar. The README lists coordinates
+and the offline viewer shows both 17×17 details with their RGB values.
+
+#### Pilot and headless shutdown
+
+[F] All 36 configuration cases in `work/codex/g5b/guards.py` selected
+the expected paths. The first pilot passed 11/11 profiles with the new
+defaults. Two rollback series each had one failure. First, the timeout
+stopped `wide` at vb4268 after a one-hour gap also seen in an independent
+build. Then `wide` passed, but `gsoff` reached vb5200 and died with
+SIGSEGV. Its pictures, counters and scenes matched. One extra `more`
+sample at vb2350 differed between the two runs with both options at 0.
+This field is outside the `gsoff` reference set, see §7.30.
+
+[F] On that crash, VIF1 was in `dispatchTag` while the EE ran static
+destructors via `exit`. The final counters showed 54 built parts still
+undrawn. [I] Native records could be destroyed while VIF1 consumed them.
+The §7.31 shutdown sequence now covers headless vblank limits even
+without a presenter. The main thread joins the EE and drains VIF1 before
+exit. This leaves windowed play and in-game scheduling unchanged.
+
+#### Deterministic checks after the fix (16/12)
+
+[F] Repeated both complete series using isolated `port_check` output
+and the original profiles, locks and references. All processes exited 0.
+The join preceded the exit reports in all 20 EE runs. In `wide` and
+`menushd` with both switches at 0, VIF1 still had work at the drain.
+
+| Graphics options | Profiles | EE transfers | Exceptions |
+|---|---:|---:|---:|
+| Both unset | 11/11 IDENTICO | 1,027,490 | 0 |
+| Both explicitly 0 | 11/11 IDENTICO | 1,027,490 | 0 |
+
+[F] All 30 reference files also matched between the two runs of each
+profile. This covers 412 state hashes, 260 scene rows, 64 PNG hashes,
+489 GS replay entries, counters and the native output hash. See
+`work/codex/g5b/{doneOn.log,doneOff.log,compared.txt}`.
+
+[F] Exact mode ran in `user`, `wide`, `hud`, `menus`, `menushd`,
+`noraster` and `gsoff`. It handled 2,208,038 parts, 1,847,744 materials
+and 758 resumptions with zero rejections or pending parts. Only `gsoff`
+also used pages. Its last periodic report counted 155,237 merges,
+486,890 palette loads and zero ordinary chunks. Neither path ran with
+both switches at 0.
+
+#### App build and controls
+
+[F] Built the game executable using the §7.31 source snapshot and the
+round 5 runtime changes. This excludes concurrent rewrite work. All 836
+fresh objects matched the pilot. The first link differed in Mach-O
+stubs, UUID and signature. Repeating the link from the fresh objects
+reproduced both tested binaries byte for byte. Verified their signatures
+and used only the matching build for real-time controls. The game is
+`work/codex/g5b/build/pes6_headless`, SHA-256
+`77c66f97af59d3382ef401694a9c0cdd758a8279856ea579c27d86283c6d1715`.
+
+[F] Compared with a byte copy of §7.18 using the same procedure as
+§7.31. Settings read only, load turbo on, fresh card per run, installed
+disc and AOT libraries, headless Metal with sound processing and no
+speakers. Match pad `toward_goal_usercard` through vb14000. Menu with
+alternating up/down through vb19000. Whole-process CPU cycles per game
+vblank, matched to the pad log, sampled at about 2 Hz.
+
+[F] On the first attempt the old game stayed in scene 2/3 from vb2580.
+It logged the end of logo 0 at vb2613, then no further scene transition.
+The host kept presenting at about 300 vb/s under load turbo and reached
+vb14000 in 53.12 s, exit 0. No tick in play. This attempt failed the
+control and supplies no match timing. [I] Apparent startup stall on the
+installed version. The underlying cause is unknown.
+
+[F] Measured in scene 8 at vb11068–13950 (vb11069 start on the aborted
+run) and in scene 4 at vb8000–17500. Duration covers the entire scene.
+
+| Run | Scene | Seconds | Mc/img | Cores | Ticks in play | Exit |
+|---|---:|---:|---:|---:|---:|---|
+| oldGameRepeat | 8 | 109.32 | 38.58 | 0.936 | 2,765 | SIGABRT after vb14000 |
+| newGame | 8 | 93.99 | 39.65 | 0.961 | 2,767 | 0 |
+| oldGameThird | 8 | 107.38 | 37.90 | 0.911 | 4,409 | 0 |
+| newGameRepeat | 8 | 107.55 | 33.63 | 0.804 | 3,059 | 0 |
+| oldMenu | 4 | 334.29 | 23.47 | 0.585 | — | 0 |
+| newMenu | 4 | 344.53 | 18.50 | 0.410 | — | 0 |
+
+[F] The second attempt on the old binary reached vb14000, then aborted
+with `mutex lock failed: Invalid argument`. macOS report
+`old-2026-12-16-015051.ips` shows the main thread in
+`PlanPlanesInterleaved` under `encodePresentHi` while the EE was in
+`__cxa_finalize_ranges` under `exit`. [I] Same shutdown race as §7.31.
+
+[F] The last match pair and both menu runs passed the complete checks
+in `g5b/final_verify.log`, including all 38 audio reports at 100%, zero
+underruns and drops. Both candidate matches and its menu exited 0 with
+no observed stalls. The median was 50.0 vb/s in each. Complete 5 s
+windows ranged from 49.7 to 50.2 vb/s, peak latch 98.2 ms across these
+three runs. All 25 candidate audio reports were at 100% with no loss.
+Both matches drew all built parts (1,578,532 and 2,169,250), with no
+rejections or pending templates. [I] Different play and concurrent CPU
+loads prevent assigning a speedup to the new defaults.
+
+#### Release decision
+
+**Installation withheld.** The crash-free and stall-free condition
+applies to the whole comparison, as in §7.31. The old binary failed
+twice before the successful pair. The verified build remains available
+locally. The installed binary still matches §7.18. Verified settings,
+original card, AOT libraries, launcher, configuration panel and plist
+against the initial SHA-256 manifest.
+
+### 7.33 Repeated texture uploads on Metal (16/12, round 6)
+
+[F] Rechecked the §7.32 candidate with four fresh private copies of the
+user card. Both logos completed each time. Scene 4 started at vb1604,
+1747, 1882 and 2203. All four runs joined the EE and exited normally at
+vb5200. [I] The old startup stall remains unexplained. These controls
+do not establish a fix for it.
+
+`PES6_TEX_MIRROR_REUSE=1` reuses a complete, byte-checked texture when
+all destination pages still own their previous high-resolution copies.
+`=verify` compares the actual Metal planes at the same queue position.
+See GS_OFF §15 for guards, invalidation and the discarded CPU verifier.
+
+[F] Isolated §7.32 sources with the new runtime. A second build matched
+all 836 objects and both signed executables byte for byte. Test outputs
+under `work/codex/g6b`. Installed app and settings unchanged.
+
+| Mirror reuse | port_check | EE transfers | Exceptions |
+|---|---:|---:|---:|
+| Unset | 11/11 IDENTICO | 1,027,490 | 0 |
+| 1 | 11/11 IDENTICO | 1,027,490 | 0 |
+
+[F] Each series matched all 30 files in both the official references
+and `g5b/doneOn`. All 20 EE runs joined with VIF1 drained. Only `gsoff`
+used the page cache. At its last report `=1` avoided 23,041 of 119,999
+copies (19.2%) and 1,294,606,336 bytes of staging. Both modes reported
+155,237 merges, 486,890 palette loads and zero ordinary upload chunks.
+
+[F] Three threaded runs to vb23250 with `PES6_REWRITE=all` and
+`PS2X_STATE_HASH_SYNC=1`. Strict depth and resumed culling held at 1 for
+this comparison only, as in GS_OFF §14.6. `long0`, `long1` and
+`longVerify` matched on 464 full hashes, 26 scene entries, 339 PNGs
+compared byte for byte, 328 renderer reports, 11,475 rewrite messages and
+34 culling messages. Each completed 4,642,838 parts with zero rejections
+and zero outstanding templates. No GS picture fallbacks through frame
+22,500. The same stale-page diagnostics counted 5 texture reads from
+omitted raster pages and 480 from omitted scene copies in all three runs.
+
+[F] The last report counted 227,991 of 1,379,999 copies avoided (16.52%),
+saving 7,450,378,240 bytes of cumulative staging. The verifier checked
+2,728,365 plane pages with zero differing words. At that sample 45 more
+page comparisons were queued. These are periodic counts, excluding work
+after the last report. See `long.log` and `long.cmp`.
+
+[F] Eight runs over vb4400–6100 in order 01/10/10/01 with the same
+final EE, SPR and IOP hashes. Median process Mcycles per vblank were
+32.95 disabled and 33.13 enabled. Median process Minstr per vblank were
+113.595 and 113.005. Wall time ranged from 16.5 to 29.4 s disabled
+and 20.4 to 30.3 s enabled. Each mode won two pairs. [I] Concurrent
+load makes the speed effect inconclusive.
+
+[F] Three real-time headless matches with private copies of the user
+card reached vb14000, stopped presentation and joined the EE. All 24
+audio reports showed 100%, speakers off, zero underruns and zero drops.
+No rejected or pending parts. Median vblank rate during play was 50.0/s.
+
+| Run | Reuse | Ticks in play | Peak in-game latch |
+|---|---:|---:|---:|
+| live1 | 1 | 3,284 | 750.4 ms |
+| repeat0 | 0 | 3,973 | 134.4 ms |
+| repeat1 | 1 | 2,729 | 50.8 ms |
+
+[I] The first long latch did not recur. Play differed across these runs
+and its cause remains open. **Keep reuse off by default.** The measured
+benefit is less staging and fewer GPU dispatches. Keep the §7.32 defaults
+and the existing depth and culling settings. Candidate in
+`work/codex/g6b/build/pes6_headless`. No installation.
+
+### 7.34 Native texture lookup and binding (16/12, round 7)
+
+`PES6_TEX_LRU=1` moves eight functions to C++ in exact draw mode.
+The new code searches both pools, promotes images and palettes, reads
+mipmap and TEX0 fields, binds textures and builds transfer headers.
+It preserves guest-visible writes, split transfers, scheduler costs and
+the original allocators. See GS_OFF §16 for guards and differential tests.
+
+[F] Isolated §7.32 game sources, 622 rewrites. The pilot and clean build
+matched on 836 objects and both signed executables. Logs under
+`work/codex/g7b`. Both series matched all 30 files against the reference
+and `g5b/doneOn`. Each includes 412 state hashes, 260 scene entries,
+64 picture hashes, 396 counters, the native part digest and 489 replay
+frames. All 20 EE runs joined with VIF1 drained.
+
+| LRU | port_check | EE transfers | Exceptions |
+|---|---:|---:|---:|
+| Unset | 11/11 IDENTICO | 1,027,490 | 0 |
+| 1 | 11/11 IDENTICO | 1,027,490 | 0 |
+
+[F] Across the seven exact profiles with the switch on, 1,349,289
+image hits in 2,912,995 searches, 401,752 palette hits in 1,787,297,
+671,534 promotions, 3,380 resumed walks, no guarded handbacks and
+358,684 upload headers. No parts rejected or left pending. The first
+active series also matched. Its shell wrapper failed after the verdict
+when edited during execution. The table uses the clean rerun.
+
+[F] All 1,034 raw EE, SPR and IOP hashes matched. Outside the scored
+files the `more` field at vb2350 differed in `noraster` and `gsoff`.
+The repeat also differed in `menus` and `menushd`. With
+`PS2X_STATE_HASH_SYNC=1` on both sides those four profiles matched
+on all 412 full hashes, 104 scenes, 75 counters, 148 renderer reports
+and 56 PNG files. [I] Consistent with GS_OFF §14.6. No reference changes.
+
+[F] Four runs to vb23250 with strict depth, resumed culling, threaded
+VU1, synchronized hashes and `PES6_REWRITE=all`. `drainLong` adds the
+final Metal check to §7.33. `longCtl`, `longLru` and `longBoth` use the
+new executable with both trials off, native lookup alone and native
+lookup plus mirror verification. Each matched §7.33 on all 464 full
+hashes, 26 scenes, 339 PNGs, 328 renderer reports, 11,475 rewrite messages
+and 34 culling messages. Each had 259,913 EE transfers, zero throws and
+4,642,838 parts with none rejected or pending. No GS picture fallbacks
+through frame 22,500. The stale-page counters still show 5 texture
+reads from omitted raster pages and 480 from omitted scene copies.
+
+The two enabled runs matched on 9,416,413 searches, 1,287,648 promotions,
+921 resumed walks, zero handbacks, 2,312,530 binds and 990,389 uploads.
+No transfer split occurred in the match. Both Metal checks compared
+all 2,733,615 expected plane pages with zero word differences, including
+the outstanding work from §7.33. See GS_OFF §16.1.
+
+#### Active CPU samples [F]
+
+Two 60 s samples at 1 ms, starting 20 s into scene 8. Same binary, user settings,
+`match_cross_long.txt` and `PES6_REWRITE=all`. Raw samples, options, logs
+and tables under `work/codex/prof/b70` and `b71`. The catalog in each
+directory is the registration list for this build. Two registrations
+share game address `0x9E1C90`. Tail calls still hide some wrapper PCs.
+
+| LRU | Active samples | Native | Recompiled | Emulated | Common |
+|---|---:|---:|---:|---:|---:|
+| 0 | 33,315 | 26.09% | 33.59% | 24.69% | 15.64% |
+| 1 | 33,784 | 28.73% | 31.56% | 24.62% | 15.09% |
+
+On the game thread, the eight generated functions had 771 self samples
+off and four on. The four were in the binder and two mipmap getters.
+Their native implementations had 399 self samples on. The generated
+search alone went from 617 to zero, with 326 in the native search.
+[I] This measures coverage. The real-time matches differed in play.
+
+#### Deterministic timing [F]
+
+Eight `PS2X_BENCH=4400:6100` runs in order 01/10/10/01. All 26
+scene entries, scheduler totals and final EE, SPR and IOP hashes matched.
+
+| Median per vblank | 0 | 1 |
+|---|---:|---:|
+| Game thread, million instructions | 76.7310 | 75.8315 |
+| Game thread, million cycles | 27.2570 | 27.2485 |
+| Process, million instructions | 112.845 | 110.465 |
+| Process, million cycles | 43.945 | 42.940 |
+
+The game thread retired fewer instructions in all four pairs, a 1.17%
+reduction between medians. Wall time ranged from 14.5 to 30.8 seconds
+off and 24.6 to 46.7 seconds on. Medians were 28.75 and 28.35 seconds.
+Each mode was faster twice. [I] No reliable elapsed-time gain.
+
+#### Real-time checks [F]
+
+Six headless runs with fresh private copies of the user card, presentation
+and silent SPU2 reached vb14000. All passed both logos, stopped presentation,
+joined the EE and exited 0. No rejected or pending parts, delegated cache
+requests or EE exceptions. Median 50.0 vb/s in each match. All 48 audio
+reports at 100%, zero underruns and drops. The mirror pair used
+`toward_goal_usercard.txt` with §7.33 reuse enabled. The other four used
+`match_cross_long.txt` and all rewrites. The repeat pair ran without sampling.
+
+| Run | LRU | Menu vb | Match vb | Ticks in play | Peak in-game latch |
+|---|---:|---:|---:|---:|---:|
+| sample0 | 0 | 1,596 | 8,507 | 3,356 | 31.5 ms |
+| sample1 | 1 | 1,592 | 8,726 | 3,303 | 328.6 ms |
+| mirror1 | 1 | 1,666 | 8,636 | 3,019 | 77.7 ms |
+| mirror0 | 0 | 1,576 | 8,349 | 4,100 | 111.3 ms |
+| repeat1 | 1 | 1,646 | 8,631 | 4,337 | 113.8 ms |
+| repeat0 | 0 | 1,756 | 8,418 | 4,461 | 81.9 ms |
+
+The 328.6 ms maximum occurred in the last five-second report of
+`sample1` after profiling ended. That window had 50.1 vb/s and 46.3
+latches/s. [I] No cause established for this peak, the §7.33 peak or
+the old startup stall. **Keep both trials off by default.** Next, time
+the individual waits inside the presentation latch when a long frame
+occurs. Candidate in `work/codex/g7b/build/pes6_headless`. No installation.
+
+### 7.35 Native frame wait and presentation timing (16/12, round 8)
+
+[F] In §7.34 sample b71, the frame packet function and vblank reader
+accounted for 2,226 and 717 generated self samples out of 33,784 active
+samples (8.71%). This includes the rest of the packet function.
+`PES6_FRAME_WAIT=1` replaces repeated polling between scheduler boundaries
+with a single cycle and clock update. See SPEED §4.1. GS_OFF §17 describes
+the separate `PS2X_PRESENT_STATS=detail` diagnostics.
+
+[F] The ASan and UBSan fixture in `work/codex/g8b` ran the generated
+loops, counter reader and inline dispatcher, stopping at the first slow
+checkpoint or loop exit. All 300,000 cases matched the full CPU context,
+dispatch history, cycles, probe and stop point. 61,985 stopped on a call,
+161,073 on a back edge and 76,942 exited. Of 37,427,404 combined trips,
+14,723,542 used real-time accounting.
+A further 20,000 guarded entries left all state unchanged. These tests
+used no asynchronous producer.
+
+[F] Headless `cross1` used the §7.34 game objects, user options, a
+private card, `match_cross_long`, all 622 rewrites, LRU on and mirror
+reuse off. Both logos ended at vb950 and 952, menu at 1581, scene 8 at
+8474. Exit 0 at vb14000 with presenter and EE joined. 3,787 ticks in play,
+145,511 EE transfers without throws, 1,982,737 parts with none rejected
+or pending. Audio 8/8 at 100% with no speakers, underruns or drops.
+The hook charged 49,117,203,680 cycles for 1,227,930,092 trips across
+6,150,384 groups. All used real-time accounting.
+
+[F] 60 s CPU sample at 1 ms starting 20 s into scene 8, archived in
+`work/codex/prof/b81`. The two generated PCs had 34 and 5 self samples
+out of 30,398 active. The native wait had 15. Dispatcher self samples
+went from 3,645 in b71 to 999 here. [I] This measures coverage. The
+matches and host load differed, so no speedup is inferred.
+
+[F] In 21 full play windows, median 50.0 vb/s and 48.4 latches/s.
+The outer latch peak was 37.9 ms. Of 15 in-game traces over the 20 ms
+threshold, 10 spent the longest interval entering the GS state lock,
+three in Present and two reacquiring the state lock for debug history.
+At vb10267 the first lock took 32.960 of 37.481 ms. Before play it took
+54.312 of 54.413 ms at vb4188. [I] No recurrence or established cause
+for the older 328.6 ms and 750.4 ms peaks or the §7.32 logo stall.
+
+[F] The private harness used the reference comparisons from port_check.
+Only the `user` profile ran. With the wait on, IDENTICO, 1,949,398
+groups and 636,763,051 trips. With the option unset the first check was
+DIVERSO at vb4200 in `more` only. All EE, SPR and IOP hashes, 26 scenes
+and eight picture hashes matched. The unchanged retry was IDENTICO.
+
+[F] With `PS2X_STATE_HASH_SYNC=1`, both off and on were IDENTICO to
+the reference. The two runs also matched byte for byte on all 102
+complete hashes, 26 scenes and eight PNG files. VIF1 was still working
+at 17 and 56 snapshots respectively, including vb4200 in both. All five
+checks completed 102,589 EE transfers each with zero throws.
+
+[I] The first difference is consistent with the sampling race in
+GS_OFF §14.6. The synchronized checks do not replace the ordinary
+comparison. Keep the wait off. Repeat the ordinary control and run
+the full 11-profile suite in both modes before considering promotion.
+
+## 8. Partita con pad umano e PES6_REWRITE=all (15/12)
+
+[F] Campione macOS di 60 s a intervallo nominale 1 ms, dalle 11:27:24, circa vb9700–12750.
+`match_cross_long.txt`, ingresso in scena 8 a vb8705, squadra 0 col pad e squadra 1 con
+`PES6_AIAPI_VS=basic`. Nessun cambio scena nella finestra. In tutta la run 3.916 tick in gioco
+su 4.574, possesso 1.173 / 789. Fine regolare a vb13500 in 237 s, audio a 210 s al 100%,
+0 underrun e 0 frame persi. Headless con presentazione, audio senza altoparlanti, carta di test copiata.
+Impostazioni utente lette il 15/12, ×2, MSAA 2 sul target, wide, HUD e menu nostri, VU1 worker fast,
+skin e GPU all, IOP AOT, CRI emulato. Rispetto alla misura di §1 il file di configurazione
+non imposta più `PES6_INTERP=1`. Nessuno dei nuovi interruttori della traccia B attivo.
+
+[F] Harness in `work/harness-build`, con `-fno-optimize-sibling-calls` sul solo oggetto di
+`rewrite.cpp` per conservare i frame `slot<N>`. La build è quella disponibile durante il lavoro
+contemporaneo sulla traccia A. Campione grezzo, opzioni e log in `work/codex/prof/clean/`.
+La prima prova in `work/codex/prof/` aveva il logging DMA dettagliato ed è esclusa.
+Per riprodurre le tabelle dalla radice del progetto si usa
+
+```sh
+p=work/codex/prof
+python3 tools/port_sample.py "$p/clean/sample.txt" --log "$p/clean/log" --catalog "$p/catalog2.tsv" --details
+```
+
+### 8.1 CPU attiva di tutti i thread
+
+[F] 34.816 campioni attivi su 172.702, esclusi 137.886 in attesa, sonno o yield.
+GameThread attivo per 24.983/29.890 (83,6%). [I] Classificazione per simbolo della foglia,
+con lo stack per l'unwind. Copie e servizi generici sono separati per non imputarli arbitrariamente
+a un sottosistema. Le chiamate al driver includono tempo in kernel. Il polling EE resta attivo
+come in §7.4. Nessuna conversione in cicli basata su misure di altre build.
+
+[F] Ricalcolo del 16/12 sui campioni originali. Il classificatore ora riconosce le funzioni
+di `pes6::native` anche quando la firma contiene `PS2Runtime*`. Dal dispatch EE passano
+agli oggetti nativi 48 campioni qui e 93 in §8.3. La copertura in §8.2 è invariata.
+
+| Area e dettaglio | Self | % attivo |
+|---|---:|---:|
+| **Comune** | 4416 | 12.68% |
+| · memoria e contenitori | 2772 | 7.96% |
+| · altro | 1406 | 4.04% |
+| · log e scritture | 238 | 0.68% |
+| **Emulato** | 10627 | 30.52% |
+| · EE / dispatch | 4528 | 13.01% |
+| · memoria GS | 2051 | 5.89% |
+| · EE unwind | 1691 | 4.86% |
+| · IOP / kernel | 806 | 2.32% |
+| · VIF / DMA | 689 | 1.98% |
+| · SPU2 | 553 | 1.59% |
+| · GS frontend | 300 | 0.86% |
+| · VU0/VU1 | 9 | 0.03% |
+| **Nativo** | 7672 | 22.04% |
+| · riscritture e wrapper | 2814 | 8.08% |
+| · Metal / driver | 2303 | 6.61% |
+| · renderer | 1672 | 4.80% |
+| · oggetti nativi | 840 | 2.41% |
+| · altro codice host del gioco | 42 | 0.12% |
+| · presentazione | 1 | 0.00% |
+| **Ricompilato** | 12101 | 34.76% |
+| · EE | 10843 | 31.14% |
+| · IOP AOT | 1228 | 3.53% |
+| · VU1 AOT | 30 | 0.09% |
+
+[F] `dispatchGuestBranch` da solo pesa 3.522 campioni (10,12% dell'attivo).
+`0x13E310` e `0x14AAA0` insieme pesano 3.220 campioni self (9,25% dell'attivo, 23,58% del guest).
+[I] Gran parte di questo tempo è l'attesa attiva del frame, sensibile al carico della macchina.
+Ridurre i cicli host di questa attesa non implica lo stesso guadagno di tempo per frame.
+
+### 8.2 Copertura del catalogo e priorità della traccia A
+
+[F] Catalogo congelato in `catalog2.tsv`, 584 PC attivi tutti registrati. Per 17 funzioni
+del modulo `training_free` catalogate sotto `game` coincidono indirizzo e nome. Il log registra
+630 slot, 629 PC distinti, inclusi 45 fuori dal catalogo. Non li conto né tra gli attivi del
+catalogo né tra i PC da riscrivere. Il guest qui comprende le foglie `img_*` e il codice C++
+`pes6::rewrite` sul GameThread. Self attribuisce la foglia a un solo PC, inclusivo conta
+una volta ogni stack con almeno un PC attivo, anche se annidato o rientrato nell'originale.
+
+| Denominatore | Campioni | Self attivi | Inclusivi attivi |
+|---|---:|---:|---:|
+| Guest, comprese le riscritture e i wrapper | 13.657 | 2.664 (19,51%) | 6.938 (50,80%) |
+| Solo foglie di codice EE ricompilato | 10.843 | 89 (0,82%) | 4.183 (38,58%) |
+| Tutto il tempo attivo sotto il guest, runtime incluso | 24.688 | — | 8.714 (35,30%) |
+
+[F] Altri 314 campioni guest self sono su PC registrati fuori catalogo. Ne restano 10.679 su
+PC privi di riscrittura installata. [I] Copertura inclusiva e guadagno di una nuova riscrittura
+sono grandezze diverse. Una ripresa dopo checkpoint può aver perso i chiamanti dallo stack.
+
+Prime 30 funzioni senza riscrittura per self. La colonna inclusiva comprende anche il lavoro
+host sotto il PC, quindi non si somma tra righe. Nomi da `function_names.tsv` e dalle mappe del progetto.
+
+| Modulo | PC | Funzione | Self | % guest | Inclusivi |
+|---|---|---|---:|---:|---:|
+| main | `0x13E310` | Pes6Display_SendFramePacket | 2481 | 18.17% | 7703 |
+| main | `0x14AAA0` | Vblank poll | 739 | 5.41% | 739 |
+| main | `0x1493F0` | Texture LRU lookup | 402 | 2.94% | 581 |
+| main | `0x1435B0` | Model part packet | 247 | 1.81% | 1750 |
+| main | `0x103BB8` | — | 145 | 1.06% | 216 |
+| main | `0x144470` | Model part loop | 114 | 0.83% | 3057 |
+| main | `0x143EA0` | Material | 95 | 0.70% | 1213 |
+| main | `0x149530` | Texture cache | 76 | 0.56% | 178 |
+| main | `0x17B6B0` | World and model draw | 73 | 0.53% | 3240 |
+| main | `0x144920` | VIF packet copy | 69 | 0.51% | 162 |
+| main | `0x145D70` | Texture cache | 68 | 0.50% | 291 |
+| main | `0x15B028` | ADX stereo | 54 | 0.40% | 59 |
+| main | `0x105CF0` | _InvalidDCache | 53 | 0.39% | 77 |
+| main | `0x149E40` | Pes6TexCache_EnsureImageResident | 47 | 0.34% | 68 |
+| main | `0x142030` | — | 45 | 0.33% | 45 |
+| main | `0x1454C0` | Texture cache | 43 | 0.31% | 51 |
+| main | `0x146CF0` | Texture bind | 42 | 0.31% | 828 |
+| main | `0x142090` | Model culling | 42 | 0.31% | 184 |
+| game | `0x936BC0` | Pes6Player_SampleMotionMovement | 41 | 0.30% | 183 |
+| main | `0x1D2F90` | Pes6Draw_ProjectPrimitiveVertices | 41 | 0.30% | 117 |
+| main | `0x1530D0` | atanf | 38 | 0.28% | 38 |
+| main | `0x1C48E8` | — | 37 | 0.27% | 46 |
+| main | `0x1ED030` | — | 36 | 0.26% | 59 |
+| main | `0x1D2030` | Pes6Draw_EmitTexturedQuads | 36 | 0.26% | 85 |
+| main | `0x144200` | Pes6Model_BuildLightingPacket | 33 | 0.24% | 186 |
+| main | `0x1040A0` | — | 33 | 0.24% | 48 |
+| main | `0x1EFBE0` | Pes6Draw_UpdatePrimList | 33 | 0.24% | 145 |
+| main | `0x105BB0` | _SyncDCache | 32 | 0.23% | 46 |
+| main | `0x146E90` | Texture transfer | 31 | 0.23% | 41 |
+| main | `0x144CA0` | DMA queue | 31 | 0.23% | 844 |
+
+### 8.3 Campione di controllo con i tre interruttori accesi
+
+[F] `work/codex/prof/on/sample.txt`, 60 s di `liveB2` da 20 s dopo l'ingresso in scena 8.
+31.810 campioni attivi su 165.578. Nativo 25,34%, ricompilato 33,21%, emulato 27,46%,
+comune 13,99%. Nessun campione con `__cxa_throw` o `_Unwind_` nello stack, contro
+1.691 in §8.1. Nessuna occorrenza di `0x1435B0` e `0x143EA0` negli stack attivi.
+Restano 5 campioni self in `0x144920`, 23 in `0x146CF0` e 406 in `0x1493F0`.
+
+[I] Prova di copertura, non una stima del guadagno. Il verificatore VU è acceso,
+le azioni in partita e il carico della macchina variano. La build ordinaria contiene
+632 registrazioni e ottimizza le chiamate in coda. Per 2.002 campioni di riscrittura
+non si ricostruisce il PC dal frame del wrapper. Per la copertura del catalogo usare §8.2.
+
+### 8.4 Native wait sample (16 Dec, B8)
+
+[F] See §7.35 for the live setup. The raw sample, frozen B7 catalog,
+log and report are in `work/codex/prof/b81`. The classifier counted
+30,398 active samples and excluded 162,742 waiting samples.
+
+| CPU class | Self | Active share |
+|---|---:|---:|
+| Native | 10,140 | 33.36% |
+| Recompiled | 9,320 | 30.66% |
+| Emulated | 5,349 | 17.60% |
+| Common | 5,589 | 18.39% |
+
+[F] 621 active catalog entries, 622 registered hooks. Of 10,814 guest
+samples, 438 (4.05%) could be attributed directly to an active PC and
+5,315 (49.15%) included at least one such frame. Among 8,234 recompiled
+EE leaves the corresponding counts were 260 (3.16%) and 4,010 (48.70%).
+Of 18,918 active samples under guest code including runtime calls,
+10,029 (53.01%) included an active PC. The optimized build left 2,402
+rewrite leaves without a recoverable PC. [I] Treat catalog attribution
+as a lower bound. The next table ranks unregistered PCs by self samples.
+Inclusive counts overlap.
+
+| Module | PC | Function | Self | % guest self | Inclusive (active stack) |
+|---|---|---|---:|---:|---:|
+| main | `0x103BB8` | — | 180 | 1.66% | 269 |
+| main | `0x144470` | Model part loop | 159 | 1.47% | 4243 |
+| main | `0x149530` | Texture cache | 127 | 1.17% | 335 |
+| main | `0x17B6B0` | World and model draw | 95 | 0.88% | 3393 |
+| main | `0x144920` | VIF packet copy | 92 | 0.85% | 220 |
+| main | `0x145D70` | Texture cache | 83 | 0.77% | 286 |
+| main | `0x105CF0` | _InvalidDCache | 82 | 0.76% | 91 |
+| main | `0x142030` | — | 77 | 0.71% | 77 |
+| main | `0x142090` | Model culling | 59 | 0.55% | 284 |
+| main | `0x1435B0` | Model part packet | 54 | 0.50% | 396 |
+| main | `0x1530D0` | atanf | 51 | 0.47% | 52 |
+| main | `0x1D2030` | Pes6Draw_EmitTexturedQuads | 51 | 0.47% | 126 |
+| main | `0x1D2F90` | Pes6Draw_ProjectPrimitiveVertices | 51 | 0.47% | 109 |
+| main | `0x144200` | Pes6Model_BuildLightingPacket | 48 | 0.44% | 258 |
+| main | `0x1454C0` | Texture cache | 47 | 0.43% | 110 |
+| main | `0x149E40` | Pes6TexCache_EnsureImageResident | 45 | 0.42% | 84 |
+| main | `0x17B2C0` | — | 45 | 0.42% | 962 |
+| main | `0x103ED8` | sceVu0SinCos | 43 | 0.40% | 46 |
+| main | `0x105BB0` | _SyncDCache | 41 | 0.38% | 54 |
+| main | `0x144CA0` | DMA queue | 39 | 0.36% | 1139 |
+| main | `0x1040A0` | — | 39 | 0.36% | 67 |
+| main | `0x152EA0` | Pes6Math_Atan2 | 38 | 0.35% | 123 |
+| main | `0x139C70` | — | 36 | 0.33% | 36 |
+| main | `0x139220` | Pes6Dma_AllocPacketBlock | 36 | 0.33% | 56 |
+| main | `0x145050` | Pes6DmaQueue_OnTransferEnd | 36 | 0.33% | 46 |
+| main | `0x1C48E8` | — | 35 | 0.32% | 67 |
+| main | `0x142320` | — | 34 | 0.31% | 118 |
+| main | `0x1EFBE0` | Pes6Draw_UpdatePrimList | 34 | 0.31% | 139 |
+| main | `0x13E310` | Pes6Display_SendFramePacket | 34 | 0.31% | 1083 |
+| main | `0x1C6158` | qsort | 33 | 0.31% | 39 |

@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <string>
 
@@ -36,9 +37,9 @@ namespace pes6::rewrite
             std::vector<std::string> names; // groups
             std::vector<uint32_t> addrs;
             bool any() const { return all || !names.empty() || !addrs.empty(); }
-            bool has(const Rewrite &r) const
+            bool has(const Rewrite &r, bool includeInAll) const
             {
-                if (all)
+                if (all && includeInAll)
                     return true;
                 for (const std::string &n : names)
                     if (n == r.group || (n == "aiclassic" && isClassicAi(r.group)))
@@ -103,7 +104,10 @@ namespace pes6::rewrite
             Rewrite r;
             PS2Runtime::RecompiledFunction orig = nullptr;
             bool verify = false;
+            bool modelBudget = false;
             Stats st;
+            RewriteFn fallback = nullptr;
+            uint64_t direct = 0, fallbackCalls = 0;
         };
         std::vector<Rewrite> &registry()
         {
@@ -113,6 +117,8 @@ namespace pes6::rewrite
         constexpr int kSlots = 1024; // (64 until 14/12: PES6_REWRITE=all needs more)
         std::array<Entry, kSlots> g_entries;
         int g_count = 0;
+        bool g_nativeOrder = false;
+        uint64_t g_orderDone = 0, g_orderStopped = 0, g_orderDeclined = 0;
 
         // which leg of a differential check is running: nested rewritten functions follow it (the original's leg
         // runs the originals all the way down, the rewrite's leg the rewrites)
@@ -201,6 +207,42 @@ namespace pes6::rewrite
             return (deadline == 0u || next < deadline) && next < *k.sliceEnd;
         }
 
+        // The fixed model limits (2000 and 3000) always cross the realtime
+        // probe at 1024. Bound the same loops as game_cull.cpp's cyclesFor.
+        // The existing cycle check and every actual charge still apply.
+        uint32_t modelCheckpoints(const Rewrite &r, const uint8_t *ram, const R5900Context *ctx)
+        {
+            if (r.addr == game::fn::kModelCull)
+            {
+                const auto gp = GPR_U32(ctx, 28);
+                if (!game::guestRead<uint32_t>(ram, gp - 23428)) return 10; // three getters, seven corners after the first
+                const auto bones = game::guestRead<uint32_t>(ram, gp - 32572);
+                // Three getters, then a getter, one multiply (four checkpoints),
+                // seven corner edges and at most one loop edge per bone.
+                return bones <= 64 ? 3 + 13 * bones : r.maxCheckpoints;
+            }
+            const auto count = game::guestRead<uint32_t>(ram, GPR_U32(ctx, 4) + 12);
+            if (count > 1024) return r.maxCheckpoints;
+            // GetView, three multiplies, GetSkinned. Reserve the complete
+            // camera getter bound on a dirty view (game_camera.cpp).
+            const bool dirty = game::guestRead<int8_t>(ram, game::kCameraModule + offsetof(game::CameraModule, dirty));
+            return 14 + (dirty ? 66 : 0) + 5 * count;
+        }
+
+        uint32_t checkpointBound(const Entry &e, const uint8_t *ram, const R5900Context *ctx)
+        {
+            if (e.modelBudget && g_ps2xCheckpointFast.realtime)
+                return modelCheckpoints(e.r, ram, ctx);
+            return e.r.maxCheckpoints;
+        }
+
+        bool fits(const Entry &e, const uint8_t *ram, const R5900Context *ctx)
+        {
+            const auto &r = e.r;
+            const auto cycles = r.cyclesFor ? r.cyclesFor(ram, ctx) : r.maxCycles;
+            return fastPathFor(cycles, checkpointBound(e, ram, ctx));
+        }
+
         // ---------------------------------------------------------------------------------------- the context
         struct CtxDiff
         {
@@ -285,6 +327,9 @@ namespace pes6::rewrite
             {
                 const Entry &e = g_entries[i];
                 const Stats &s = e.st;
+                if (final && (e.fallback || e.direct))
+                    std::fprintf(stderr, "[native-rewrite] 0x%X %s direct %llu fallback %llu\n", e.r.addr, e.r.group,
+                                 (unsigned long long)e.direct, (unsigned long long)e.fallbackCalls);
                 if (!s.calls && !final)
                     continue;
                 std::fprintf(stderr, "[rewrite] %svb%llu 0x%X %s: calls %llu", final ? "end " : "", (unsigned long long)vb, e.r.addr,
@@ -338,6 +383,10 @@ namespace pes6::rewrite
             if (!g_rt)
                 return;
             report(g_rt->eeScheduler().currentVSyncTick(), true);
+            if (g_nativeOrder)
+                std::fprintf(stderr, "[native-order] 0x9741D0 done %llu stopped %llu declined %llu\n",
+                             (unsigned long long)g_orderDone, (unsigned long long)g_orderStopped,
+                             (unsigned long long)g_orderDeclined);
             // PES6_REWRITE_EXITDUMP=<file>: the EE RAM as it is at the end of the run (with PS2X_EXIT_AT_VB, the vblank
             // where [statehash] is taken), to find the bytes behind a different hash
             if (const char *f = std::getenv("PES6_REWRITE_EXITDUMP"))
@@ -364,7 +413,12 @@ namespace pes6::rewrite
         {
             Guest g(rdram, ctx, rt);
             g.setOriginal(e.orig);
-            const Result res = e.r.run(g);
+            Result res = e.r.run(g);
+            if (res == Result::Declined && e.fallback)
+            {
+                ++e.fallbackCalls;
+                res = e.fallback(g);
+            }
             if (res == Result::Declined)
                 e.orig(rdram, ctx, rt);
             return res;
@@ -372,7 +426,7 @@ namespace pes6::rewrite
 
         void replace(Entry &e, uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         {
-            if (e.r.atomic && !fastPathFor(e.r.cyclesFor ? e.r.cyclesFor(rdram, ctx) : e.r.maxCycles, e.r.maxCheckpoints))
+            if (e.r.atomic && !fits(e, rdram, ctx))
             {
                 ++e.st.gate;
                 e.orig(rdram, ctx, rt);
@@ -498,7 +552,7 @@ namespace pes6::rewrite
             Stats &s = e.st;
             applyVerifyPokes(rdram); // (before the gate: its bound may read what is poked)
             uint64_t windowEnd = 0, savedDeadline = 0;
-            if (!fastPathFor(e.r.cyclesFor ? e.r.cyclesFor(rdram, ctx) : e.r.maxCycles, e.r.maxCheckpoints))
+            if (!fits(e, rdram, ctx))
             {
                 if (!g_windowed || e.r.atomic || !(windowEnd = fastWindowEnd()))
                 {
@@ -574,6 +628,7 @@ namespace pes6::rewrite
             const Ps2xDispatchHistory hist0 = g_ps2xDispatchHistory;
 
             const uint32_t bound = e.r.cyclesFor ? e.r.cyclesFor(rdram, ctx) : e.r.maxCycles; // (from the state before)
+            const uint32_t probes = checkpointBound(e, rdram, ctx);
             // the original's leg
             const auto t0 = clock::now();
             g_leg = Leg::Original;
@@ -602,6 +657,9 @@ namespace pes6::rewrite
                 std::fprintf(stderr, "[rewrite] 0x%X: the original took %llu cycles, over the bound %u: raise maxCycles\n", e.r.addr,
                              (unsigned long long)(cycOrig - cyc0), bound);
             const uint32_t probeOrig = k.realtimeProbe;
+            if (e.modelBudget && k.realtime && probeOrig - probe0 > probes && s.vOverBound++ < 3)
+                std::fprintf(stderr, "[rewrite] 0x%X: original used %u checkpoints, over the bound %u\n",
+                             e.r.addr, probeOrig - probe0, probes);
             const Ps2xDispatchHistory histOrig = g_ps2xDispatchHistory;
 
             // back to the state before, the rewrite's leg
@@ -855,6 +913,37 @@ namespace pes6::rewrite
         cycles_ += 32u * n; // PS2Runtime::eeCheckpointDue's default
         checkpoints_ += n;
     }
+    bool Guest::canCharge(uint32_t edges, uint32_t calls) const
+    {
+        return fastPathFor(cycles_ + 32 * edges + 8 * calls, checkpoints_ + edges + calls);
+    }
+
+    bool Guest::linked(const NativeVariant &child) const
+    {
+        if (child.slot < 0 || child.pc < g_ps2RecompiledFunctionTableBase ||
+            child.pc >= g_ps2RecompiledFunctionTableEnd)
+            return false;
+        const uint32_t index = (child.pc - g_ps2RecompiledFunctionTableBase) >> 2;
+        // A probe, overlay replacement or verifier stop target must see the call.
+        // Never bypass a child's own check outside a parent's differential leg.
+        const Entry &e = g_entries[child.slot];
+        return index < g_ps2RecompiledFunctionTableSlotCount &&
+               g_ps2RecompiledFunctionTable[index] == kSlotFns[child.slot] &&
+               g_leg != Leg::Original && (!e.verify || g_leg == Leg::Rewrite);
+    }
+
+    void Guest::direct(const NativeVariant &child)
+    {
+        inlinedCall(child.pc);
+        Entry &e = g_entries[child.slot];
+        ++e.direct;
+        if (g_leg == Leg::None)
+        {
+            ++e.st.calls;
+            ++e.st.done;
+        }
+    }
+
     void Guest::flush()
     {
         if (!cycles_)
@@ -871,17 +960,39 @@ namespace pes6::rewrite
         ctx_->pc = resumePc;
         return rt_->eeCheckpointDue();
     }
-    bool Guest::call(uint32_t target, uint32_t callSite)
+    bool Guest::dispatchCall(uint32_t target, uint32_t callSite)
     {
         flush();
         SET_GPR_U32(ctx_, 31, callSite + 8u);
         ctx_->pc = target;
         return rt_->dispatchGuestBranch(rdram_, ctx_, target, callSite, callSite + 8u, PS2Runtime::GuestBranchKind::DirectCall, "JAL");
     }
+    // The open-play unit can extend a decision at a former EE boundary.
+    // Unknown labels leave the machine untouched and follow the old path.
+    Result continuePlayerDecision(Guest &, uint32_t label);
+    Result continueMatchChoice(Guest &, uint32_t label);
+    Result continueMatchStep(Guest &, uint32_t label);
+
+    Result continuePlayerOrder(Guest &);
+
     Result Guest::continueInOriginal(uint32_t label)
     {
         flush();
         ctx_->pc = label;
+        if (label == 0x9741D0 && g_nativeOrder)
+        {
+            const auto next = continuePlayerOrder(*this);
+            if (next == Result::Done) ++g_orderDone;
+            else if (next == Result::Resumed) ++g_orderStopped;
+            else ++g_orderDeclined;
+            if (next != Result::Declined) return next;
+        }
+        if (const auto next = continuePlayerDecision(*this, label); next != Result::Declined)
+            return next;
+        if (const auto next = continueMatchChoice(*this, label); next != Result::Declined)
+            return next;
+        if (const auto next = continueMatchStep(*this, label); next != Result::Declined)
+            return next;
         orig_(rdram_, ctx_, rt_);
         return ctx_->pc == entryRa_ ? Result::Done : Result::Resumed;
     }
@@ -912,6 +1023,13 @@ namespace pes6::rewrite
     {
         registry().push_back(r);
     }
+
+    void addMatchChoiceRewrites(); // game_match_choices.cpp
+    void addMatchFollowupRewrites(); // game_match_followup.cpp
+    // game_native_forecast.cpp
+    void addForecastRewrites();
+    NativeVariant *forecastHelper(uint32_t pc);
+    Result nativeForecastStep(Guest &);
 
     void installRewrites(PS2Runtime &runtime)
     {
@@ -955,9 +1073,20 @@ namespace pes6::rewrite
         addLogic4Rewrites();
         addClass12Rewrites();
         addM1Rewrites();
-        addRunMotionRewrites();
+        addRunDecisionRewrites();
+        addLocomotionRewrites();
+        addMotionKeyRewrites();
+        addSequenceCheckRewrites();
+        addMatchMetricRewrites();
+        addMatchStepRewrites();
+        addPlayerSampleRewrites();
+        addChaserPairRewrites();
+        addPlayDecisionRewrites();
+        addControlRewrites();
+        addMatchChoiceRewrites();
+        addMatchFollowupRewrites();
         addMotionStartRewrites();
-        addInterveneRewrites();
+        addInterventionDecisionRewrites();
         addKeeper10Rewrites();
         addKeeper9Rewrites();
         addKeeper8Rewrites();
@@ -982,7 +1111,7 @@ namespace pes6::rewrite
         addPlan0Rewrites();
         // addPlan12Rewrites(); // parked 15/12: plan 12 never runs in the two reference matches, so it is not verified
         addPlanPickRewrites();
-        addPlan2Rewrites();
+        addBuildUpDecisionRewrites();
         addC07Rewrites();
         addC06Rewrites();
         addC05Rewrites();
@@ -990,28 +1119,202 @@ namespace pes6::rewrite
         addC03Rewrites();
         addC02Rewrites();
         addC01Rewrites();
+        // Keep the original declarations together in each sweep file. Only
+        // explicitly verified entries survive here, including when a future
+        // sweep adds more functions to the same group. Check the names too
+        // so an address moved to a different role cannot silently get in.
+        using Verified = std::pair<const char *, uint32_t>;
+        auto recover = [](void (*lot)(), std::initializer_list<Verified> verified) {
+            auto &entries = registry();
+            const auto first = entries.size();
+            lot();
+            const auto drop = [&](const Rewrite &candidate) {
+                return std::none_of(verified.begin(), verified.end(), [&](const Verified &item) {
+                    return candidate.addr == item.second && std::strcmp(item.first, candidate.name) == 0;
+                });
+            };
+            entries.erase(std::remove_if(entries.begin() + first, entries.end(), drop), entries.end());
+        };
         addW29Rewrites();
         addW28Rewrites();
         addW27Rewrites();
         addW26Rewrites();
         addW25Rewrites();
-        // addW24Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
+        // addW24Rewrites(); // parked as a whole, verified entries below (REWRITE.md §49)
+        recover(addW24Rewrites, {
+            // 0x9B6C40 Check proximity to two slots after gating on forecast height.
+            {"Pes6Match_ProbeTwoSlotsByDistance", 0x9B6C40},
+            // 0x9F4330 Update the cooldown at +0x51 using the button state at +0xB4.
+            {"Pes6Player_UpdateCooldownByte", 0x9F4330},
+            // 0xA2D930 Classify predicted ball X into a team-relative defensive zone.
+            {"Pes6Ai_ClassifyDefensiveBallZone", 0xA2D930},
+            // 0xB84BA0 Update contact state from the two records in the holder.
+            {"Pes6Player_RefreshContactState", 0xB84BA0},
+            // 0xBA1DF0 Step the target point stored at +0x6C and +0x70.
+            {"Pes6Ai_StepTargetPoint", 0xBA1DF0},
+            // {"Pes6Match_TrackBucketMinima", 0xBBD840}, // excluded
+            // 0xBBD840 905 mismatches in 905 comparisons from vb5741.
+
+            // 0xBFB240 Scan the available match slots after the eligibility check.
+            {"Pes6Match_PickBestRecordSlot", 0xBFB240},
+        });
         addW23Rewrites();
         addW22Rewrites();
-        // addW21Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
+        // addW21Rewrites(); // parked as a whole, verified entries below (REWRITE.md §49)
+        recover(addW21Rewrites, {
+            // 0x984AD0 Count down the strategy-9 timer and clear expired team flags.
+            {"Pes6Match_ExpireStrategyNine", 0x984AD0},
+            // 0xBF0580 Validate the last toucher and second record against the match table.
+            {"Pes6Match_ValidateRecordPairGate", 0xBF0580},
+            // The three non-leaf entries use corrected frames in game_locomotion.cpp.
+        });
         addW20Rewrites();
         addW19Rewrites();
-        // addW18Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
-        // addW17Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
+        // addW18Rewrites(); // parked as a whole, verified entries below (REWRITE.md §49)
+        recover(addW18Rewrites, {
+            // {"Pes6Player_ClassifyRecord", 0x967560}, // excluded
+            // 0x967560 23 cycle mismatches from vb5494.
+
+            // 0xA09230 Match the id and side of a player against the slot tables.
+            {"Pes6Player_TestSlotIdentity", 0xA09230},
+            // {"Pes6Obj_ClampAndDecrementCounter", 0xB54990}, // excluded
+            // 0xB54990 Zero calls on the CPU pad at 62000, 250 on the human pad.
+
+            // 0xB64FD0 Refresh the state record and clamp its speed around the target.
+            {"Pes6Match_ClampAndRefreshRecord", 0xB64FD0},
+            // 0xBBBC10 Dispatch the camera sequence step by the mode at 0x5E24B0.
+            {"Pes6Cam_UpdateSequenceMode", 0xBBBC10},
+            // 0xBFB3B0 Advance the setup counters and dispatch the next action codes.
+            {"Pes6Match_AdvanceSetupPhase", 0xBFB3B0},
+            // 0xC679C0 Test the entity id against 0xCB5301 before updating the player.
+            {"Pes6Player_UpdateOnKindMatch", 0xC679C0},
+            // 0xC8AB20 Update the HUD halfword counter and its derived byte.
+            {"Pes6Hud_StepCounter", 0xC8AB20},
+        });
+        // addW17Rewrites(); // parked as a whole, verified entries below (REWRITE.md §49)
+        recover(addW17Rewrites, {
+            // 0x96D0A0 Clear the two flags and write the code table entry.
+            {"Pes6Player_WriteCodeEntry", 0x96D0A0},
+            // {"Pes6Match_ClassifyAttackingZone", 0x992DF0}, // excluded
+            // 0x992DF0 219 cycle mismatches from vb5365.
+
+            // {"Pes6Geom_TetrahedronGate", 0x9A9B30}, // excluded
+            // 0x9A9B30 f12/f14 differ from vb5569.
+
+            // 0xA1B390 Check whether a candidate id differs from the current holder.
+            {"Pes6Match_GateOnByte", 0xA1B390},
+            // 0xAB4370 Update the indexed player from the projected intervention point.
+            {"Pes6Match_IndexedRowUpdate", 0xAB4370},
+            // {"Pes6Player_RangeCheckEntry", 0xB9ECE0}, // excluded
+            // 0xB9ECE0 missing 32 cycles from vb9895.
+
+            // 0xBF65B0 Gate the phase-5 row action by time, mode and action class.
+            {"Pes6Match_RowActionGate", 0xBF65B0},
+            // 0xC76950 Read the zone attribute when both tracked slots are populated.
+            {"Pes6Match_ZoneAttributeLookup", 0xC76950},
+        });
         addW16Rewrites();
         addW15Rewrites();
         addW14Rewrites();
         addW13Rewrites();
-        // addW12Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
+        // addW12Rewrites(); // parked as a whole, verified entries below (REWRITE.md §49)
+        recover(addW12Rewrites, {
+            // 0x9840C0 Apply the kind-7 set-piece target for the eligible action class.
+            {"Pes6Ai_ApplySetPieceTargetKind7", 0x9840C0},
+            // 0x98F620 Compare the play reference point with the own-half cutoff.
+            {"Pes6Ai_IsPlayDeepInOwnHalf", 0x98F620},
+            // 0x9960C0 Update the play-event tracker referenced by gp-31080.
+            {"Pes6Match_UpdatePlayEventFlags", 0x9960C0},
+            // 0x9A01D0 Compute the period scale from the match clock constants.
+            {"Pes6MatchClock_ComputePeriodScale", 0x9A01D0},
+            // 0xA099C0 Check the heading gap before changing motion 0x11F to 0x12F.
+            {"Pes6Anim_SwitchMotion11FTo12F", 0xA099C0},
+            // 0xB046A0 Store the turn count derived from the motion record.
+            {"Pes6Player_StoreIndexedCount", 0xB046A0},
+            // 0xBC54E0 Choose the flag test using the mode byte at 0x591C09.
+            {"Pes6Match_ProbeModeFlag", 0xBC54E0},
+            // {"Pes6Player_KindInPairTableTest", 0xC12860}, // excluded
+            // 0xC12860 698 cycle mismatches in 701 comparisons.
+
+            // 0xC22E20 Update the countdowns of 22 slots with a 64-byte stride.
+            {"Pes6Match_TickCountdownSlots", 0xC22E20},
+            // 0xC76ED0 Compute the ratio selected by two byte indices.
+            {"Pes6Player_RatioFromTwoByteIndices", 0xC76ED0},
+            // 0xC7D750 Release the flagged slot and clear its record.
+            {"Pes6Match_ReleaseSlotWhenFlagged", 0xC7D750},
+            // 0xC7F0D0 Call the handlers for the two slots at 0xCCC070.
+            {"Pes6Match_CallSlotHandlers", 0xC7F0D0},
+            // 0xC81BF0 Advance the component-7 fade while its global flag is set.
+            {"Pes6Hud_UpdateComponent7Fade", 0xC81BF0},
+        });
         addW11Rewrites();
         addW10Rewrites();
-        // addW09Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
-        // addW08Rewrites(); // parked 14/12: the full match with a human player diverges with this lot (REWRITE.md)
+        // addW09Rewrites(); // parked as a whole, verified entries below (REWRITE.md §49)
+        recover(addW09Rewrites, {
+            // 0x98F290 Check the foul band using signed pitch X and absolute Z.
+            {"Pes6Player_IsInFoulDistanceBand", 0x98F290},
+            // 0x993860 Look up the current holder's row and test its role flag.
+            {"Pes6Squad_IsSlotRoleFlagged", 0x993860},
+            // 0x997EF0 Test for the first chaser or any of the eight cursor selections.
+            {"Pes6Player_IsFirstChaserOrSelected", 0x997EF0},
+            // 0xAABCE0 Refresh the intercept prediction when ball control changes.
+            {"Pes6Ball_RefreshInterceptIfNeeded", 0xAABCE0},
+            // 0xAB3870 Choose the speed limit by distance, using agility in the middle band.
+            {"Pes6Player_ResolveDistanceValue", 0xAB3870},
+            // 0xBC6E90 Dispatch replay mode 6 or capture an armed highlight.
+            {"Pes6Replay_DispatchByMode", 0xBC6E90},
+            // {"Pes6MatchFlow_IsSetPieceReady", 0xBD96F0}, // excluded
+            // 0xBD96F0 3 cycle mismatches at vb4228–4230.
+
+            // 0xBD9C30 Check the whistle and flag combination for an offside restart.
+            {"Pes6MatchFlow_IsOffsideFreeKick", 0xBD9C30},
+            // 0xBD9D90 Test flow 4 and the two throw-in flags.
+            {"Pes6MatchFlow_IsThrowInArmed", 0xBD9D90},
+            // 0xBD9E70 Test flow 4 and the corner or goal-kick flag combination.
+            {"Pes6MatchFlow_IsCornerRestartArmed", 0xBD9E70},
+            // 0xC047D0 Update the elapsed and remaining timers of ten 64-byte slots.
+            {"Pes6Match_AdvanceSlotTimers", 0xC047D0},
+            // 0xC10410 Count a cell event in the 756-byte statistics row.
+            {"Pes6Stats_CountCellEvent", 0xC10410},
+            // 0xC76C90 Check both tracked slots and the active byte of their record.
+            {"Pes6Match_IsTrackedFlagSet", 0xC76C90},
+            // 0xC820D0 Reset the HUD on request and copy the current mode byte.
+            {"Pes6Hud_SyncModeByte", 0xC820D0},
+        });
+        // addW08Rewrites(); // parked as a whole, verified entries below (REWRITE.md §49)
+        recover(addW08Rewrites, {
+            // 0x963450 Check the loose ball against the first height and lateral window.
+            {"Pes6Match_TestSpeedWindowA", 0x963450},
+            // 0x9634B0 Check the loose ball against the second height and lateral window.
+            {"Pes6Match_TestSpeedWindowB", 0x9634B0},
+            // 0x96B4A0 Advance the player's timers, saturating the byte at +0x1DA.
+            {"Pes6Player_StepTimers", 0x96B4A0},
+            // 0x9975E0 Check the active motion record and the player's action code.
+            {"Pes6Player_IsCodeOutsideSet", 0x9975E0},
+            // 0x99F3A0 Test bit 0x100 in the slot's 24-byte virtual pad record.
+            {"Pes6Pad_IsSlotMaskSet", 0x99F3A0},
+            // 0xA9DFF0 Use the motion id at +0x30 to scale a value by its table entry.
+            {"Pes6Match_ScaledRatioByTable", 0xA9DFF0},
+            // 0xAB4460 Bound the slot index using the last available table entry.
+            {"Pes6Match_ClampSlotToTableCount", 0xAB4460},
+            // 0xB26D20 Consume bit 0 of the HUD request at 0xCBBE64.
+            {"Pes6Hud_ConsumeRequestFlag", 0xB26D20},
+            // {"Pes6Match_ProbeSequenceTenFour", 0xBD9610}, // excluded
+            // 0xBD9610 3 cycle mismatches at vb4228–4230.
+
+            // {"Pes6Match_CheckSequenceFlag", 0xBD97D0}, // excluded
+            // 0xBD97D0 3 cycle mismatches at vb4228–4230.
+
+            // {"Pes6Match_ProbeSequenceTwoThree", 0xBD99D0}, // excluded
+            // 0xBD99D0 corrected in game_sequence_checks.cpp. Kept off: 724 human calls and zero CPU calls in d03.
+
+            // 0xC0F040 Split the packed command into a flag and a five-bit index.
+            {"Pes6Record_ApplyPackedByte", 0xC0F040},
+            // 0xC724A0 Update both HUD player panels via the slot table at 0xCCBD28.
+            {"Pes6Hud_UpdatePlayerPanels", 0xC724A0},
+            // 0xC7F450 Update the two component-5 slots at 0xCCC070.
+            {"Pes6Hud_UpdateComponent5", 0xC7F450},
+        });
         addW07Rewrites();
         addW06Rewrites();
         addW05Rewrites();
@@ -1067,11 +1370,58 @@ namespace pes6::rewrite
         addAiThreatRewrites();
         addAiFreekickRewrites();
         addAiAssignRewrites();
-        for (const Rewrite &r : registry())
+        addForecastRewrites();
+        const auto named = [](const Selection &s, const char *name) {
+            return std::find(s.names.begin(), s.names.end(), name) != s.names.end();
+        };
+        // A/B on one executable: "all,legacy" keeps the previous entries.
+        // An explicitly named native group remains selectable on either side.
+        const bool runAllNative = run.all && !named(run, "legacy");
+        const bool verifyAllNative = check.all && !named(check, "legacy");
+        // Each selector reuses existing slots, including in standalone checks.
+        const bool models = runAllNative || named(run, "nativemodel");
+        const bool checkModels = verifyAllNative || named(check, "nativemodel");
+        const bool order = runAllNative || named(run, "nativeorder");
+        const bool checkOrder = verifyAllNative || named(check, "nativeorder");
+        g_nativeOrder = order || checkOrder;
+        // The moving forecast also selects its callees.
+        const bool forecast = runAllNative || named(run, "nativeforecast");
+        const bool checkForecast = verifyAllNative || named(check, "nativeforecast");
+        for (const Rewrite &base : registry())
         {
-            const bool v = check.has(r), x = run.has(r);
+            NativeVariant *variant = nativeMatch(base.addr);
+            if (!variant) variant = nativeTables(base.addr);
+            if (!variant) variant = nativeClock(base.addr);
+            const bool member = base.addr == 0x285100 || base.addr == 0x2DCA30 ||
+                                base.addr == 0xBBB990 || base.addr == 0xBBB9C0 || base.addr == 0x1CD6B0;
+            const bool proximity = base.addr == 0x973EC0;
+            const bool verifyNative = variant && (verifyAllNative || named(check, variant->group) ||
+                                                  (checkForecast && member) || (checkOrder && proximity));
+            const bool runNative = variant && (runAllNative || named(run, variant->group) ||
+                                               (forecast && member) || (order && proximity));
+            // These three entries have no legacy implementation in the registry.
+            // Keep the original table under all,legacy and honor explicit PCs.
+            auto *helper = forecastHelper(base.addr);
+            const bool model = base.addr == game::fn::kModelCull || base.addr == 0x1423D0;
+            const bool v = check.has(base, !helper || checkForecast) || verifyNative || (checkModels && model);
+            const bool x = run.has(base, !helper || forecast) || runNative || (models && model);
             if (!v && !x)
                 continue;
+            Rewrite r = base;
+            if (helper && g_count < kSlots && runtime.hasFunction(base.addr))
+                helper->slot = g_count;
+            if ((runNative || verifyNative) && g_count < kSlots && (r.image || runtime.hasFunction(r.addr)))
+            {
+                variant->slot = g_count;
+                g_entries[g_count].fallback = r.run;
+                r.run = variant->run;
+                r.group = g_nativeOrder && proximity ? "nativeorder" : variant->group;
+                if ((forecast || checkForecast) && base.addr == 0x285100)
+                {
+                    r.run = nativeForecastStep;
+                    r.group = "nativeforecast";
+                }
+            }
             if (r.image && g_count < kSlots) // an overlay's: installed when the overlay is activated
             {
                 Entry &e = g_entries[g_count++];
@@ -1089,6 +1439,7 @@ namespace pes6::rewrite
             Entry &e = g_entries[g_count];
             e.r = r;
             e.verify = v;
+            e.modelBudget = model && (models || checkModels);
             e.orig = runtime.lookupFunction(r.addr);
             runtime.replaceFunction(r.addr, kSlotFns[g_count]);
             ++g_count;

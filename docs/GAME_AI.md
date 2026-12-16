@@ -764,7 +764,7 @@ Called once per tick for the carrier; returns the plan code (1..15), kept per si
 - **The special plans**, a chain of dice in this order: 13; 8 (wider than 20.2 m, by the wing tactic byte); 9 or 14
   (second half on, minute 31+, level or ahead); 12, 11, 15, 10; none -> plan 2.
 
-### 16.5 Plan 2, the cautious build-up `0x954910` `Pes6Ai_CarrierPlan2Tick` (rewrite `game_plan2.cpp`, group `p2x`) [V: both full matches identical; runs rarely, 26 and 30 calls]
+### 16.5 Plan 2, the cautious build-up `0x954910` `Pes6Ai_CarrierPlan2Tick` (rewrite `game_decide_plan2.cpp` with `game_plan2.cpp`, group `p2x`) [V: both full matches identical; runs rarely, 26 and 30 calls]
 
 Each tick: aim snapped to a free 45 deg sector (`0x967760`); the action chooser `0x95BCD0` may shoot or pass (done);
 team phase 4 (all-out attack) -> plan 3; else the per-tick pass dice (`0x95C5E0`). With fewer than 3 opponents in the
@@ -949,10 +949,9 @@ The keeper step (§16.13) only executes; these choose:
   keeper point against the opposing first man (hold, tackle class 13, or the loose-ball control) and **how far the
   keeper may come out toward the first man: a probe walked out along the aim from 0.25 m until he could no longer get
   there in time, at most 16 m**.
-- **The ball intervention** `0xA26180` `Pes6Player_TryBallIntervention` (2169 instructions; `game_intervene.cpp`, group `ivx`)
-  [V: windowed check 362 / 362 identical, both full matches identical, 22863 / 39115 calls; a first attempt was an
-  instruction-by-instruction transcription and was discarded; this one is structured in named steps but its bodies stay
-  close to the registers, the least readable of the AI rewrites]: the
+- **The ball intervention** `0xA26180` `Pes6Player_TryBallIntervention` (2169 instructions, `game_decide_intervention.cpp` with `game_intervene.cpp`, group `ivx`)
+  [V: windowed check 373 / 373 identical, both full matches identical, 22863 / 39115 calls. The revised decision separates goal defence,
+  chaser priority and challenge selection. The lower-level actions still preserve register values at checkpoints]: the
   ball must be in play or last touched by an opponent; nothing if the opposing selected man is already in line with the
   ball; a reach gate (out of reach, too high at y -624); with nobody on the ball a slide tackle first, a header / volley
   within about 2 m; a squad attribute against the ball height and the own-goal distance may start the sliding
@@ -960,7 +959,223 @@ The keeper step (§16.13) only executes; these choose:
   opponent's action class and his predicted kick heading; the ball projected 5 / 8 / 10 / 17 ticks ahead, a speed band
   and random dice choose; the tackle is built with motion 727 / 729 / 733 and class 13.
 
-Open: who fills the per-player caches +0x128/+0x158; `0x957D00` / `0x950B20` (the mate chosen with `random` and the
-plan); the big plan handlers `0x94CD70` (3256), `0x942A90` (2032), `0x9552B0` (1132), `0x9699C0`, `0x94A8C0`,
-`0x954910`, and the request handlers `0xC07A70` / `0xC08A80` / `0xC05470`.
+### 16.17 Where the two chasers get their measurements (15/12)
 
+[F] `0x973EC0` in `game_logic1.cpp` writes the two per-player arrays used by the intervention and
+restart decisions. The origin is the player at `0x58E5B0 + 0x240 * id`. The update takes the live
+ball's bearing (+0x10C) every tick. It takes the square (+0x110) and linear range (+0x114) from
+the X/Z trajectory sample selected by `0x5926DC`. Do not treat +0x110 as a countdown.
+
+The remaining measurements alternate by player id and tick parity. A forced update or selection
+in the side's pair at `0x591E4F + 2 * side` bypasses that throttle. The two goal bearings and their
+squares occupy +0x118..+0x124. For each other eligible id, +0x128 + 2 × id holds the bearing from
+truncated X and inverted-Z deltas. +0x158 + 4 × id holds a square computed from the **unrounded**
+deltas. The two lists at +0x1B4 are sorted by those squares. The strict comparison preserves ties.
+
+| Consumer or related producer | Observed use [F] |
+|---|---|
+| `BDB730`, `BDB8B0` | Roster availability uses the actor and squad flags. The on-pitch variant also excludes class 255. |
+| `944A50` | Score restart targets against the ten opposing outfield players, using the taker's bearing and distance arrays. Candidate +0x202 holds the score and +0x20C a mode. |
+| `A26180` | Beyond 2048 units an outfield player needs a place in the pair. After `987BF0` refreshes it, the second yields if the first is tackling (class 13) and either before frame 3 or within a squared distance of 65536. |
+| `954910` | If the pass heading is 0xFFFF, try the sector and current aim, then scan eight directions at each of three thresholds. The two rows at 0xCB5408 have stride 9. |
+| `AF8870`, `930240` | The run chooser steers by at most 512 units, caps speed and continues the clip or picks a transition. The movement sampler applies heading, travel and speed from frame keys. See GAME_ANIM_MAP §6. |
+| `99DCB0`, `99D5E0` | Build eight virtual pads of 24 bytes (four button words and eight analog bytes) and refresh formation coordinates for the ten outfield roles on each side, respectively. |
+| `9B4D70`, `208210` | Each replay entry is 852 bytes. Resource lookup searches 205 ids, with 205 as the miss value. |
+| `12B220` | A geometric test outside the overlay. Reject a near-zero determinant, then a point outside the triangle. Optional u, v and t outputs are written even for a final negative t. |
+
+[I] The throttling favours the players who may have to act on this tick. A stored range and the
+live ball heading can refer to different positions even when refreshed together.
+
+Open follow-ups include the plan-12 paths without match coverage and the original tail of the
+kind-3 request in §16.12.
+
+### 16.18 From team strategy to the player closest to the ball (15/12)
+
+[F] `984E90` samples manual strategy input once per frame. The first four buttons
+of each team select up to four entries at `CB52BF + 4 * team`. Strategy 11
+selects formation 2 when available. Strategy 10 can override it with formation 1.
+`290C00` reads one of the 82-byte rows at `5A2020 + 360 * team`, copies three
+settings per player and translates the marking index to a slot on the opposite
+side. An index of 255 clears the mark. Team (`P+12`) and side (`P+13`) are hex
+offsets and have distinct uses.
+
+[F] `906220` runs in `training_free`. It keeps a signed anchor at `CB5312` per
+side and keeps the previous value for changes of at most 1024 units. It combines
+the direction of attack, tactic and phase with the ball and team positions.
+The line at `CB530E` moves by one eighth or one quarter of the distance to the
+new target, depending on direction. The final limit applies after this smoothing.
+
+[F] `988E10` updates the two bytes at `591E4F + 2 * side`. Normally it scans ten
+outfield players. Possession, action 11 or an existing keeper selection can bring
+the keeper into the scan. The owned and loose ball paths have different eligibility
+and ordering rules. `997D60` checks possession, then the control state, first
+chaser and up to eight 40-byte cursor records. The failed side test at `997DFC`
+is a scheduling point. Its cursor flag test copies the full vector on MOVN.
+
+[F] `A14EC0` publishes a cached intercept before returning whether it can be reused.
+`B0FA80` uses bits 16 and 17 at `P+238` for the checked and blocked states.
+`282F80` tests 22 actors. It filters by availability, side and possession,
+then dispatches a contact test using the mode at `P+66` and ball speed.
+`9CD440` dispatches keeper action classes, including `C1E010` for class 130.
+The latter keeps target coordinates at `P+1CE/+1D0`, projects them into the
+ball record in some modes and limits the target along the goal axis.
+
+[I] The four formation bytes copied after the player loop appear to be team
+settings. The two chaser indices are candidate roles, with pad ownership and the
+ball state influencing which candidate actually acts. See REWRITE §51 for checks.
+
+### 16.19 Who can meet the ball (15/12, Track A round 4)
+
+[F] In `game_play_decisions.cpp`, the team and squad slot address the
+ratings, while the side indexes the two chaser pairs. The player record
+has a bearing at +0x10C, squared and linear distances at +0x110 and
++0x114, and decision flags at +0x238. The following offsets are hexadecimal.
+
+* `A1DB30` sets bit 0x40000 once per player. With the normal flow query,
+  state 5 keeps the existing assignment. Otherwise it compares the previous
+  touch, control mode and the side-relative predicted ball position.
+  `A2C060` can ask it to reassign the chase before requesting a new action.
+* `A18050` tests bit 4 for a cached answer and bit 8 for a positive answer.
+  It can select the current owner or call `987A90` for the other side. Its
+  four tests of rating 112 add (99 minus rating) / 20 to a delay of 12, 18
+  or 32 before conversion by `2AE670`.
+* `B17570` checks two future ball positions and the nearest opponent.
+  `B00DF0` handles the first reception decisions and the excluded `A46AB0` dispatches
+  class 27. The latter can ask `A02250` to change action, then try
+  `B17570` if that fails. `A02250` reads the live 24-entry table at
+  `CAAC60` and checks +1A for a pending action. Four destinations with a
+  pending action defer before any writes. `A35BF0` handles the initial
+  challenge for classes 15 and 67, including the cost of pressing.
+* `AEA150` checks a possible duplicate slide within 384
+  units (squared distance at most 147456), then tests speed,
+  direction, ratings and difficulty. `AAE520` sets +32 to the intended
+  heading and can clear the fast approach before calling `AAC150`.
+* `90AD50` in training_free reads the sprint bit 0x800 at +B0 first.
+  Otherwise it considers +201, geometry, `90B0A0` and the limit derived
+  from the square root of the squared distance. It returns 0, 1, 3 or 4.
+
+[I] The role names describe the observed decisions. Some paths continue
+in translated code with a live guest frame. See REWRITE §52 for boundaries
+and test coverage.
+
+### 16.20 Cursor switching, chasing and keeper movement (15/12, Track A round 5)
+
+[F] In `game_control.cpp`, offsets below are bytes in decimal.
+
+- `999150` decrements 22 individual delays at `592800+323` and updates two team
+  counters at +345 every 30 ticks. Eight 40-byte rows at `592800` carry the
+  pad (+0), enable (+3), switch request (+13), delays (+14/+15) and player
+  (+16). The manual pass checks bit `400` hex at `CB62B0 + 24 × pad`. The
+  automatic pass visits alternate rows on successive ticks. The phase table
+  at `CAA260` can lock switching to a particular player. The three ranking
+  searches resume in EE at `999B94`, `99A07C` and `99A3E4`. `C76CF0` builds
+  the separate 24-byte HUD record at `CCBDE0`.
+- `270630` updates attention for 22 players. The auxiliary countdown at +8
+  distinguishes values below 128, the decision point at 128 and a long
+  cooldown starting at 255. The two team scans each visit ten players.
+  `908560` reads the initial free-run conditions and a random tick threshold.
+  Role-specific adjustments resume at `9086A4`.
+- `A1DB30` now continues at `A1DF80` in C++. The keeper and the first chaser
+  have separate tests. The second chaser repeats the intercept probe on a
+  scheduled tick using `591DC4` and `5926E4`. Later decisions still enter
+  EE at `A1E150`, `A1E364` or `A1E968`. `A2C060` continues at `A2C514`
+  through the cover, proximity and challenge checks. If these do not settle
+  the action it proceeds to the timing test at `A2C830`.
+- `A315B0` adjusts the intercept point along the chosen bearing, then
+  limits it near the goal and touchlines. `A14020` checks the projected
+  point, last touch, facing, speed and nearest opponent. One early success
+  writes the sampling frame at player +68. Later tests resume at `A14650`.
+- `9DA300` selects a reference point and keeper mode 21–25. `C552F0`
+  adjusts depth and width from the goal, ball and marked player.
+  `C20600` dispatches locomotion using the **separate** mode at player
+  +58 and the nine entries at `CB3700`. One alignment branch checks
+  both target headings against the facing before requesting clip 701.
+- `BA74A0` follows phase and ball changes, chooses referee movement and
+  blends a clip over eight frames. Gestures and new steering choices
+  still use EE. `BC44F0` tests two end zones and the score difference
+  before the outcomes at `BC46F8`.
+
+[I] L1, attention and the names of the tactical decisions describe the
+observed control flow. The tests in REWRITE §53 cover the paths reached
+by the two pads.
+
+### 16.21 Team lines, phases and chasing (Track A round 6)
+
+[F] `907230` in training_free scans eleven players on each side for the
+three deepest X positions. It records the second and third ids in
+`591EE8` and `591EEC` plus side. The outfield players determine the
+width. A second scan splits that width into three bands and computes X
+limits in each. The two sides reverse both the inequalities and the
+order of the bands. The phase updater `98ED90` visits 22 players and
+writes +525, read by `98ED30`. A loose ball changes the choice of
+reference record. The test for phase zero uses the midpoint of the
+reference X and the live or saved ball X. Other phases use absolute
+coordinates, including a central range up to 2304.
+
+[F] Two pairs have different purposes. `987210` writes `591E53/54`
+plus twice the side. It projects positions by 16 ticks, applies role
+and action filters and scores squared distance to a point. Branch
+`9873AC` skips the replacement when the radius is already at least
+2560. This corrects the reversed bound in the excluded h7 rewrite.
+`987EB0` updates `591E4F/50` plus twice the side. It first ranks
+ten outfield players and then omits the winner while scoring the
+second player. Its second scan includes a periodic incumbent discount,
+goal-angle scaling and a class-67 override. A tie can replace the
+second player, while the first scan requires a strict improvement.
+
+[F] `985350` consumes changes to `591EEE + team` from the designated
+controller or up to eight assignments. Values saturate at 0 and 4.
+The button still counts at a limit. The resulting level is one of
+the cached fields displayed by `C72620`. See REWRITE §54 for scope
+and verification. [I] The three bands describe the shape of the team.
+Their tactical use is a separate question.
+
+### 16.22 From a chase to a ball action (Track A round 7)
+
+[F] `A2C060` continues the timing draw at `A2C830`. It can latch
+`player+72`, then compares the goal bearing with the approach angle.
+The pressure level selects different tests of the projected X coordinate,
+lateral gap, cover and opponent bearing. A successful challenge writes
+class 15 and substate 4. The fallback can call `AF6840`. The two
+versions of the close-range alignment test have distinct call sites.
+
+[F] `A06F90` returns the choice used in several branches of `A02250`.
+The same code can cause a direct change at `+22/+24`, a pending request
+at `+26` or a remapping to class 5. `A01560` saves nine quadwords for
+a speculative request. Rejection can restore the movement parameters
+while retaining the retry counts. `A14020` checks the projected point
+and timing, writing the accepted coordinates at `+108/+112` and a
+possible hold count at `+68`.
+
+[F] `A9E2C0` preserves ball fields `+5204/+5212` across eleven candidate
+slots. Its class-69 branch stores the initiating player at `+72` and the
+initiator's class at `+144`. One path also stores a projected point at
+`+148/+152`. [I] These are responses to a nearby contest. The fields
+have other uses in different classes.
+
+[F] `908560` now handles twenty tactical modes after `9086A4`, including
+the squad attribute adjustments to `+0x201`. Other modes still use the
+training overlay. In `BC44F0`, two signed score cases feed stack flags
+at +160 and +176. The elapsed counter at `CBD2CC` is compared with
+120 times the tick scale. The detailed expiry rules can still run at
+`BC4920`. See REWRITE §55 for the remaining boundaries.
+
+[F] `A10C50` tests the two rival chasers and calls `A14EC0` on
+the selected one. When the actor is second in its own pair, the
+first player can still win the comparison against the saved point.
+The final decision can set class 27, set class 15 or increment +78
+if the player is already in class 15.
+
+### 16.23 Player proximity lists, 973EC0 (Track A round 10)
+
+[F] Each player has 23 unsigned squared distances at +0x158, indexed
+by player ID. The two 11-byte lists at +0x1B4 and +0x1BF contain IDs.
+The producer visits roster slots in order, skips the current player
+and unavailable players, and fills the tail of each list with 255.
+
+[F] From 9741D0 each side gets ten passes over a shrinking prefix.
+The first 255 on the right ends the pass. A pair exchanges only when
+the right square is strictly smaller, so equal distances retain roster
+order. A stop at 974220 sees both IDs exchanged and the old pair index.
+The other possible stops are 9741E8 (advance), 9741D8 (next pass) and
+9741D0 (second team). See REWRITE §58 for the scheduler checks.

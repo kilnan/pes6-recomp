@@ -230,10 +230,10 @@ index d37a0de..7726d90 100644
                      }
 diff --git a/ps2xIOP/src/emulator/spu2/spu2.cpp b/ps2xIOP/src/emulator/spu2/spu2.cpp
 new file mode 100644
-index 0000000..c02b2f6
+index 0000000..6db44e4
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/spu2/spu2.cpp
-@@ -0,0 +1,1373 @@
+@@ -0,0 +1,1396 @@
 +// pes6-recomp audio: register-level SPU2 emulation. See spu2.h.
 +//
 +// Sources for the behaviour: the PS1 SPU (whose voice, envelope, ADPCM and reverb design the SPU2 keeps; register
@@ -548,6 +548,10 @@ index 0000000..c02b2f6
 +        if (m_prof)
 +        {
 +            ++m_profWrites;
++            if (m_traceRegs)
++                std::fprintf(stderr, "[spu2:at] cycle=%llu sample=%llu %03x <- %04x\n",
++                             static_cast<unsigned long long>(m_cycle),
++                             static_cast<unsigned long long>(m_samples), phys - RegBase, value);
 +        }
 +        if (m_traceRegs && m_regTraceCount < 200000u)
 +        {
@@ -1119,6 +1123,21 @@ index 0000000..c02b2f6
 +        outR = c.revOutR;
 +    }
 +
++    // Diagnostic tap before the external-input mix on core 1. Captures the
++    // effect signal without changing CRI, MMIX, reverb or block boundaries.
++    static void captureCoreZero(int32_t left, int32_t right)
++    {
++        static FILE *out = []() -> FILE * {
++            const char *path = std::getenv("PS2X_SPU2_CORE0_OUT");
++            return path && *path ? std::fopen(path, "wb") : nullptr;
++        }();
++        if (out)
++        {
++            const int16_t pair[2] = {static_cast<int16_t>(left), static_cast<int16_t>(right)};
++            std::fwrite(pair, sizeof(pair), 1, out);
++        }
++    }
++
 +    void Spu2::mixSample(int16_t &outL, int16_t &outR)
 +    {
 +        int32_t extL = 0, extR = 0;
@@ -1158,6 +1177,8 @@ index 0000000..c02b2f6
 +            c.mvolXR = sweepVolume(masterReg(core, 1), c.mvolSweepR);
 +            extL = clamp16(mulVol(mixL, c.mvolXL));
 +            extR = clamp16(mulVol(mixR, c.mvolXR));
++            if (!core)
++                captureCoreZero(extL, extR);
 +        }
 +        outL = static_cast<int16_t>(extL);
 +        outR = static_cast<int16_t>(extR);
@@ -1415,6 +1436,8 @@ index 0000000..c02b2f6
 +                const int32_t dryL = clamp16(m_voiceMix[core * 4][s]), dryR = clamp16(m_voiceMix[core * 4 + 1][s]);
 +                const int32_t wetL = clamp16(m_voiceMix[core * 4 + 2][s]), wetR = clamp16(m_voiceMix[core * 4 + 3][s]);
 +                mixCoreTail(core, dryL, dryR, wetL, wetR, extL, extR);
++                if (!core)
++                    captureCoreZero(extL, extR);
 +            }
 +            emitSample(static_cast<int16_t>(extL), static_cast<int16_t>(extR));
 +        }

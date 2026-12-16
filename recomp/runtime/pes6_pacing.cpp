@@ -49,6 +49,97 @@ namespace pes6
         }
     }
 
+    namespace frameWait
+    {
+        constexpr uint32_t counterPC = 0x14AAA0u;
+        constexpr uint64_t lapCycles = 32 + 8; // back edge, then dispatchGuestBranch(JAL)
+
+        // Enter and leave just after the counter read. Only combine whole laps
+        // for which both eeCheckpointDue calls would take the inline path.
+        static uint32_t availableLaps(const Ps2xCheckpointFast &k, const uint32_t *gif)
+        {
+            if (!k.leaf || !k.eeCycle || !gif || (*gif & 0x1F000000u) ||
+                k.pending->load(std::memory_order_acquire) || k.stop->load(std::memory_order_acquire))
+                return 0;
+            uint64_t limit = std::min(k.fastLimit, *k.sliceEnd);
+            if (const auto deadline = k.nextDeadline->load(std::memory_order_acquire))
+                limit = std::min(limit, deadline);
+            const uint64_t now = *k.eeCycle;
+            if (limit <= now)
+                return 0;
+
+            // Check for new async events at least once per 512 laps even
+            // with the IOP frame clock. Checkpoint 1024 must probe the host.
+            const uint32_t cap = k.realtime ? (1023u - std::min(k.realtimeProbe, 1023u)) / 2 : 512u;
+            return static_cast<uint32_t>(std::min<uint64_t>(cap, (limit - now - 1) / lapCycles));
+        }
+
+        static uint32_t advance(const uint8_t *ram, R5900Context *ctx)
+        {
+            const auto ra = GPR_U32(ctx, 31);
+            const bool interval = ra == 0x13E630u || ra == 0x13E660u;
+            if ((!interval && ra != 0x13E610u) || ctx->pc != ra || GPR_U32(ctx, 28) != 0x3EF370u)
+                return 0;
+
+            // The vblank handler on the EE increments *(gp - 0x5B40).
+            // The only other inputs are the frame interval and last tick.
+            uint32_t last = 0;
+            const uint8_t frames = ram[0x4FDC11u];
+            if (interval)
+            {
+                std::memcpy(&last, ram + 0x4FDC14u, sizeof(last));
+                if (GPR_U32(ctx, 2) - last >= frames) // subu, sltu against a byte
+                    return 0;
+            }
+            else if (GPR_U64(ctx, 16) != GPR_U64(ctx, 2))
+                return 0;
+
+            auto &k = g_ps2xCheckpointFast;
+            const uint32_t laps = availableLaps(k, g_ps2xGifStatFastSlot);
+            if (!laps)
+                return 0;
+            if (interval)
+            {
+                // First lap can change these two scratch registers. The next
+                // JAL restores v0 to the counter and records the same PC.
+                SET_GPR_S32(ctx, 4, last);
+                SET_GPR_ZE32(ctx, 3, frames);
+            }
+            *k.eeCycle += laps * lapCycles;
+            if (k.realtime)
+                k.realtimeProbe += 2 * laps;
+            auto &h = g_ps2xDispatchHistory;
+            const auto count = std::min(laps, 64u);
+            const auto first = std::min(count, 64u - h.next);
+            std::fill_n(h.pcs + h.next, first, counterPC);
+            std::fill_n(h.pcs, count - first, counterPC);
+            h.wrapped |= h.next + laps >= 64;
+            h.next = (h.next + laps) & 63u;
+            return laps;
+        }
+
+        static void install(PS2Runtime &runtime)
+        {
+            static PS2Runtime::RecompiledFunction readCounter = runtime.lookupFunction(counterPC);
+            static uint64_t batches = 0, skipped = 0, realtime = 0;
+            runtime.replaceFunction(counterPC, [](uint8_t *ram, R5900Context *ctx, PS2Runtime *rt) {
+                readCounter(ram, ctx, rt); // includes PES6_FRAME_INTERVAL_MAX when installed
+                if (const auto laps = advance(ram, ctx))
+                {
+                    ++batches;
+                    skipped += laps;
+                    if (g_ps2xCheckpointFast.realtime)
+                        realtime += laps;
+                }
+            });
+            std::atexit([] {
+                std::fprintf(stderr, "[pes6:wait] %llu batches, %llu laps (%llu real-time), %llu cycles\n",
+                             (unsigned long long)batches, (unsigned long long)skipped,
+                             (unsigned long long)realtime, (unsigned long long)(skipped * lapCycles));
+            });
+        }
+    }
+
     // PES6_SPIN_SKIP=1 (fast checks, docs/SPEED.md §4): the main loop's frame wait (0x13E5C8..0x13E680) calls 0x14AAA0
     // (the vblank counter, gp-relative, raised by the vblank interrupt) again and again until it moves. Every lap is
     // the same: the call's checkpoint, the counter read, the back edge's checkpoint. While all of a lap's checkpoints
@@ -63,7 +154,11 @@ namespace pes6
     {
         const char *e = std::getenv("PES6_SPIN_SKIP");
         if (!e || !*e || std::strcmp(e, "0") == 0)
+        {
+            if (const char *v = std::getenv("PES6_FRAME_WAIT"); v && std::strcmp(v, "1") == 0)
+                frameWait::install(runtime);
             return;
+        }
         static PS2Runtime::RecompiledFunction s_orig = runtime.lookupFunction(0x0014AAA0u);
         runtime.replaceFunction(0x0014AAA0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
             s_orig(rdram, ctx, rt);

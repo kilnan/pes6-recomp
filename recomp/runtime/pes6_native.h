@@ -4,6 +4,7 @@
 #include "runtime/ps2_native_hooks.h"
 
 #include <atomic>
+#include <vector>
 #include <cstdint>
 
 struct GSPrimitiveBatch;
@@ -45,6 +46,7 @@ namespace pes6::native
     bool objectWants(uint8_t *rdram, uint32_t model, uint32_t part);
     bool objectPrepare(uint32_t seq, uint8_t *rdram, uint32_t model, uint32_t part);
     void objectFinish(uint32_t seq, uint8_t *rdram, uint32_t begin, uint32_t end);
+    void objectFinishDirect(uint32_t seq, const uint8_t *material, uint64_t textureId, std::vector<uint8_t> uploads);
     void objectAbort(uint32_t seq);
 #if PS2X_NATIVE_HOOKS_VERSION >= 2
     void dispatchTag(uint32_t vifcode, struct Ps2xNativeOut *out); // worker: a tagged VIF1 NOP
